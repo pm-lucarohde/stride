@@ -62,7 +62,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
 
     private sealed class LightSurfelGIShaderGroup(RenderLight light) : LightShaderGroup(new ShaderClassSource("LightSurfelGIShader"))
     {
-        private string compositionName;
+        private ProbeClipmap.SamplingKeys probeKeys;
         private ValueParameterKey<float> intensityKey;
         private ValueParameterKey<int> useSurfelIndirectKey;
         private ObjectParameterKey<Graphics.Texture> surfelIndirectKey;
@@ -78,7 +78,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
         public override void UpdateLayout(string compositionName)
         {
             base.UpdateLayout(compositionName);
-            this.compositionName = compositionName;
+            probeKeys = ProbeClipmap.CreateSamplingKeys(compositionName);
             intensityKey = LightSurfelGIShaderKeys.Intensity.ComposeWith(compositionName);
             useSurfelIndirectKey = LightSurfelGIShaderKeys.UseSurfelIndirect.ComposeWith(compositionName);
             surfelIndirectKey = LightSurfelGIShaderKeys.SurfelIndirectTexture.ComposeWith(compositionName);
@@ -90,7 +90,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             var clipmap = ProbeClipmap.GetCurrent(context.RenderContext);
             var surfelGI = SurfelGIPipeline.GetCurrent(context.RenderContext);
             parameters.Set(intensityKey, clipmap is not null && ViewIndices.Contains(viewIndex) ? light.Intensity : 0);
-            clipmap?.SetSamplingParameters(parameters, compositionName);
+            clipmap?.SetSamplingParameters(parameters, in probeKeys);
             var indirect = surfelGI?.IndirectDiffuse;
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
             if (indirect is not null)

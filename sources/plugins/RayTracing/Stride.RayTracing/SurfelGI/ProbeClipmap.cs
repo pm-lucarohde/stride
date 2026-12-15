@@ -98,19 +98,62 @@ internal sealed class ProbeClipmap : IDisposable
         }
     }
 
+    /// <summary>Builds cached composed keys for <c>ProbeClipmapSampling</c> to avoid per-frame key composition.</summary>
+    public static SamplingKeys CreateSamplingKeys(string compositionName) => new()
+    {
+        ProbeGrid = Compose(ProbeClipmapAddressingKeys.ProbeGrid, compositionName),
+        ProbeOrigins = Compose(ProbeClipmapAddressingKeys.ProbeOrigins, compositionName),
+        ProbeSpacing = Compose(ProbeClipmapAddressingKeys.ProbeSpacing, compositionName),
+        ProbesPerRow = Compose(ProbeClipmapAddressingKeys.ProbesPerRow, compositionName),
+        ProbeIrradianceTexelSize = Compose(ProbeClipmapAddressingKeys.ProbeIrradianceTexelSize, compositionName),
+        ProbeDepthTexelSize = Compose(ProbeClipmapAddressingKeys.ProbeDepthTexelSize, compositionName),
+        ProbeIrradiance = Compose(ProbeClipmapSamplingKeys.ProbeIrradiance, compositionName),
+        ProbeDepth = Compose(ProbeClipmapSamplingKeys.ProbeDepth, compositionName),
+        ProbeStates = Compose(ProbeClipmapSamplingKeys.ProbeStates, compositionName),
+        ProbeSampler = Compose(ProbeClipmapSamplingKeys.ProbeSampler, compositionName),
+    };
+
+    private static readonly SamplingKeys DefaultSamplingKeys = CreateSamplingKeys(null);
+
+    /// <summary>Sets what <c>ProbeClipmapSampling</c> reads using cached keys.</summary>
+    public void SetSamplingParameters(ParameterCollection parameters, in SamplingKeys keys)
+    {
+        parameters.Set(keys.ProbeGrid, new Int4(GridSize.X, GridSize.Y, GridSize.Z, Levels));
+        parameters.Set(keys.ProbeOrigins, origins);
+        parameters.Set(keys.ProbeSpacing, Spacing);
+        parameters.Set(keys.ProbesPerRow, ProbesPerRow);
+        parameters.Set(keys.ProbeIrradianceTexelSize, new Vector2(1.0f / irradiance.Width, 1.0f / irradiance.Height));
+        parameters.Set(keys.ProbeDepthTexelSize, new Vector2(1.0f / depth.Width, 1.0f / depth.Height));
+        parameters.Set(keys.ProbeIrradiance, irradiance);
+        parameters.Set(keys.ProbeDepth, depth);
+        parameters.Set(keys.ProbeStates, states);
+        parameters.Set(keys.ProbeSampler, device.SamplerStates.LinearClamp);
+    }
+
     /// <summary>Sets what <c>ProbeClipmapSampling</c> reads, in the composition of a light or in a compute effect.</summary>
     public void SetSamplingParameters(ParameterCollection parameters, string compositionName = null)
     {
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeGrid, compositionName), new Int4(GridSize.X, GridSize.Y, GridSize.Z, Levels));
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeOrigins, compositionName), origins);
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeSpacing, compositionName), Spacing);
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbesPerRow, compositionName), ProbesPerRow);
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeIrradianceTexelSize, compositionName), new Vector2(1.0f / irradiance.Width, 1.0f / irradiance.Height));
-        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeDepthTexelSize, compositionName), new Vector2(1.0f / depth.Width, 1.0f / depth.Height));
-        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeIrradiance, compositionName), irradiance);
-        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeDepth, compositionName), depth);
-        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeStates, compositionName), states);
-        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeSampler, compositionName), device.SamplerStates.LinearClamp);
+        if (compositionName is null)
+        {
+            SetSamplingParameters(parameters, in DefaultSamplingKeys);
+            return;
+        }
+        var keys = CreateSamplingKeys(compositionName);
+        SetSamplingParameters(parameters, in keys);
+    }
+
+    internal struct SamplingKeys
+    {
+        public ValueParameterKey<Int4> ProbeGrid;
+        public ValueParameterKey<Int4> ProbeOrigins;
+        public ValueParameterKey<float> ProbeSpacing;
+        public ValueParameterKey<int> ProbesPerRow;
+        public ValueParameterKey<Vector2> ProbeIrradianceTexelSize;
+        public ValueParameterKey<Vector2> ProbeDepthTexelSize;
+        public ObjectParameterKey<Texture> ProbeIrradiance;
+        public ObjectParameterKey<Texture> ProbeDepth;
+        public ObjectParameterKey<Buffer> ProbeStates;
+        public ObjectParameterKey<SamplerState> ProbeSampler;
     }
 
     /// <summary>Traces the rays of the next probes in turn and blends them into their tiles.</summary>
