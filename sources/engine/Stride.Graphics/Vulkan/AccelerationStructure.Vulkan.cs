@@ -14,42 +14,52 @@ namespace Stride.Graphics
 
         // The memory of the structure: a buffer of its own
         private VkBuffer nativeBuffer;
+        private bool memoryUsageRegistered;
 
         private unsafe partial ulong InitializeImpl()
         {
             var device = GraphicsDevice;
-            var bufferCreateInfo = new VkBufferCreateInfo
+            try
             {
-                sType = VkStructureType.BufferCreateInfo,
-                size = (ulong) SizeInBytes,
-                usage = VkBufferUsageFlags.AccelerationStructureStorageKHR | VkBufferUsageFlags.ShaderDeviceAddress,
-            };
-            device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out nativeBuffer));
+                var bufferCreateInfo = new VkBufferCreateInfo
+                {
+                    sType = VkStructureType.BufferCreateInfo,
+                    size = (ulong) SizeInBytes,
+                    usage = VkBufferUsageFlags.AccelerationStructureStorageKHR | VkBufferUsageFlags.ShaderDeviceAddress,
+                };
+                device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out nativeBuffer));
 
-            device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, nativeBuffer, out var memoryRequirements);
-            AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memoryRequirements, deviceAddress: true);
-            device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, nativeBuffer, NativeMemory, 0));
+                device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, nativeBuffer, out var memoryRequirements);
+                AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memoryRequirements, deviceAddress: true);
+                device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, nativeBuffer, NativeMemory, 0));
 
-            var createInfo = new VkAccelerationStructureCreateInfoKHR
+                var createInfo = new VkAccelerationStructureCreateInfoKHR
+                {
+                    sType = VkStructureType.AccelerationStructureCreateInfoKHR,
+                    buffer = nativeBuffer,
+                    size = (ulong) SizeInBytes,
+                    type = ToNative(Level),
+                };
+                VkAccelerationStructureKHR structure;
+                device.CheckResult(device.NativeDeviceApi.vkCreateAccelerationStructureKHR(device.NativeDevice, &createInfo, &structure));
+                NativeAccelerationStructure = structure;
+                SetDebugName();
+
+                device.RegisterBufferMemoryUsage(SizeInBytes);
+                memoryUsageRegistered = true;
+
+                var addressInfo = new VkAccelerationStructureDeviceAddressInfoKHR
+                {
+                    sType = VkStructureType.AccelerationStructureDeviceAddressInfoKHR,
+                    accelerationStructure = structure,
+                };
+                return device.NativeDeviceApi.vkGetAccelerationStructureDeviceAddressKHR(device.NativeDevice, &addressInfo);
+            }
+            catch
             {
-                sType = VkStructureType.AccelerationStructureCreateInfoKHR,
-                buffer = nativeBuffer,
-                size = (ulong) SizeInBytes,
-                type = ToNative(Level),
-            };
-            VkAccelerationStructureKHR structure;
-            device.CheckResult(device.NativeDeviceApi.vkCreateAccelerationStructureKHR(device.NativeDevice, &createInfo, &structure));
-            NativeAccelerationStructure = structure;
-            SetDebugName();
-
-            device.RegisterBufferMemoryUsage(SizeInBytes);
-
-            var addressInfo = new VkAccelerationStructureDeviceAddressInfoKHR
-            {
-                sType = VkStructureType.AccelerationStructureDeviceAddressInfoKHR,
-                accelerationStructure = structure,
-            };
-            return device.NativeDeviceApi.vkGetAccelerationStructureDeviceAddressKHR(device.NativeDevice, &addressInfo);
+                Destroy();
+                throw;
+            }
         }
 
         /// <inheritdoc/>
@@ -59,13 +69,23 @@ namespace Stride.Graphics
             if (NativeAccelerationStructure != VkAccelerationStructureKHR.Null)
             {
                 GraphicsDevice.Collect(NativeAccelerationStructure);
-                GraphicsDevice.Collect(nativeBuffer);
-                GraphicsDevice.Collect(NativeMemory);
-                GraphicsDevice.RegisterBufferMemoryUsage(-SizeInBytes);
+                NativeAccelerationStructure = VkAccelerationStructureKHR.Null;
             }
-            NativeAccelerationStructure = VkAccelerationStructureKHR.Null;
-            nativeBuffer = VkBuffer.Null;
-            NativeMemory = VkDeviceMemory.Null;
+            if (nativeBuffer != VkBuffer.Null)
+            {
+                GraphicsDevice.Collect(nativeBuffer);
+                nativeBuffer = VkBuffer.Null;
+            }
+            if (NativeMemory != VkDeviceMemory.Null)
+            {
+                GraphicsDevice.Collect(NativeMemory);
+                NativeMemory = VkDeviceMemory.Null;
+            }
+            if (memoryUsageRegistered)
+            {
+                GraphicsDevice.RegisterBufferMemoryUsage(-SizeInBytes);
+                memoryUsageRegistered = false;
+            }
 
             base.OnDestroyed(immediately);
         }
