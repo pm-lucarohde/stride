@@ -540,13 +540,16 @@ namespace Stride.Graphics
 
         private readonly List<VkCopyDescriptorSet> copies = new();
 
-        // A shader reads the top level: an unset or bottom-level structure would be an invalid descriptor
-        private static VkAccelerationStructureKHR GetBoundTopLevelAccelerationStructure(object value) => value switch
+        // A shader reads the top level: an unset, disposed or bottom-level structure would be an invalid descriptor
+        private static VkAccelerationStructureKHR GetBoundTopLevelAccelerationStructure(object value)
         {
-            AccelerationStructure { Level: AccelerationStructureLevel.Top } topLevel => topLevel.NativeAccelerationStructure,
-            AccelerationStructure => throw new InvalidOperationException("A shader reads a bottom-level acceleration structure: set a top-level one, built from instances."),
-            _ => throw new InvalidOperationException("A shader reads an acceleration structure that is not set: set it in the parameters of the effect before the draw or dispatch."),
-        };
+            if (value is not AccelerationStructure structure)
+                throw new InvalidOperationException("A shader reads an acceleration structure that is not set: set it in the parameters of the effect before the draw or dispatch.");
+            ObjectDisposedException.ThrowIf(structure.LifetimeState == GraphicsResourceLifetimeState.Destroyed || structure.NativeAccelerationStructure == VkAccelerationStructureKHR.Null, structure);
+            if (structure.Level != AccelerationStructureLevel.Top)
+                throw new InvalidOperationException("A shader reads a bottom-level acceleration structure: set a top-level one, built from instances.");
+            return structure.NativeAccelerationStructure;
+        }
 
         public void SetStencilReference(int stencilReference)
         {
