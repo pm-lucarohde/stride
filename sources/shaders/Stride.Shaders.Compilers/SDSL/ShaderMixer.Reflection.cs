@@ -330,12 +330,15 @@ public partial class ShaderMixer
                 {
                     LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.StructuredBuffer,
                                Specification.StorageClass.ShaderRecordBufferKHR, isBlock: true);
+                    var (recordSize, _) = StructLayout(recordStruct, SpirvBuilder.AlignmentRules.StructuredBuffer);
+                    globalContext.Reflection.ShaderRecordSize = Math.Max(globalContext.Reflection.ShaderRecordSize, recordSize);
                 }
                 // A bindless table is bound by the device, not by the effect: every table of a set aliases its binding 0
                 else if (variableType.GetBindlessDescriptorSet() is { } bindlessSet)
                 {
                     if (options.ResourcesRegisterSeparate)
                         throw new NotSupportedException($"{context.Names[variable.ResultId]}: bindless tables (unbounded resource arrays) are not supported on Direct3D 11.");
+                    globalContext.Reflection.UsesBindlessResources = true;
                     context.Add(new OpDecorate(variable.ResultId, Specification.Decoration.DescriptorSet, [bindlessSet]));
                     context.Add(new OpDecorate(variable.ResultId, Specification.Decoration.Binding, [0]));
                     if (variableType is ArrayType { BaseType: StructuredBufferType tableElement })

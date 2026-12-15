@@ -62,6 +62,12 @@ namespace Stride.Shaders
 
         public List<ShaderInputAttributeDescription> InputAttributes { get; set; }
 
+        /// <summary>Gets or sets whether this effect accesses the global bindless texture or buffer tables.</summary>
+        public bool UsesBindlessResources { get; set; }
+
+        /// <summary>Gets or sets the byte size of inline shader-binding-table record data declared by this ray tracing library, or 0.</summary>
+        public int ShaderRecordSize { get; set; }
+
         /// <summary>
         /// Finds a resource group by name, with fallback for the default set slot ("Globals").
         /// </summary>
