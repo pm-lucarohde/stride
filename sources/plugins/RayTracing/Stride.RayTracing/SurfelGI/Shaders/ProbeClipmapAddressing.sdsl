@@ -1,0 +1,98 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Finds the probes of the clipmap: levels of probe grids around the view, each twice as coarse as the one before.</summary>
+    /// <remarks>A grid wraps around: the world cell of a probe picks its slot modulo the grid size, so moving the view keeps the probes it still covers.</remarks>
+    shader ProbeClipmapAddressing
+    {
+        static const int MaxProbeLevels = 4;
+        static const int RaysPerProbe = 64;
+        // Interior texels of a probe tile along each axis; tiles add a border of one texel
+        static const int ProbeIrradianceTexels = 4;
+        static const int ProbeDepthTexels = 12;
+
+        cbuffer PerView.Lighting
+        {
+            // Probes along x, y and z of a level, and the number of levels
+            int4 ProbeGrid;
+            // World cell of the first probe of each level
+            int4 ProbeOrigins[MaxProbeLevels];
+            float ProbeSpacing;
+            int ProbesPerRow;
+            float2 ProbeIrradianceTexelSize;
+            float2 ProbeDepthTexelSize;
+        }
+
+        int ProbesPerLevel()
+        {
+            return ProbeGrid.x * ProbeGrid.y * ProbeGrid.z;
+        }
+
+        float LevelSpacing(int level)
+        {
+            return ProbeSpacing * (float)(1 << level);
+        }
+
+        int3 PositiveModulo(int3 value, int3 modulus)
+        {
+            return ((value % modulus) + modulus) % modulus;
+        }
+
+        int ProbeIndex(int level, int3 cell)
+        {
+            int3 slot = PositiveModulo(cell, ProbeGrid.xyz);
+            return level * ProbesPerLevel() + slot.x + ProbeGrid.x * (slot.y + ProbeGrid.y * slot.z);
+        }
+
+        int3 ProbeCell(int index, out int level)
+        {
+            level = index / ProbesPerLevel();
+            int local = index - level * ProbesPerLevel();
+            int3 slot = int3(local % ProbeGrid.x, (local / ProbeGrid.x) % ProbeGrid.y, local / (ProbeGrid.x * ProbeGrid.y));
+            int3 origin = ProbeOrigins[level].xyz;
+            return origin + PositiveModulo(slot - origin, ProbeGrid.xyz);
+        }
+
+        float3 ProbePosition(int level, int3 cell)
+        {
+            return float3(cell) * LevelSpacing(level);
+        }
+
+        int2 ProbeTile(int index, int tileSize)
+        {
+            return int2(index % ProbesPerRow, index / ProbesPerRow) * tileSize;
+        }
+
+        float2 SignNotZero(float2 value)
+        {
+            return float2(value.x >= 0 ? 1 : -1, value.y >= 0 ? 1 : -1);
+        }
+
+        float2 OctahedralEncode(float3 direction)
+        {
+            direction /= abs(direction.x) + abs(direction.y) + abs(direction.z);
+            if (direction.z >= 0)
+                return direction.xy;
+            return (1 - abs(direction.yx)) * SignNotZero(direction.xy);
+        }
+
+        float3 OctahedralDecode(float2 encoded)
+        {
+            float3 direction = float3(encoded, 1 - abs(encoded.x) - abs(encoded.y));
+            if (direction.z < 0)
+                direction.xy = (1 - abs(direction.yx)) * SignNotZero(direction.xy);
+            return normalize(direction);
+        }
+
+        /// <summary>Gets ray i of n spread evenly over the sphere.</summary>
+        float3 SphericalFibonacci(uint i, uint n)
+        {
+            float phi = 2 * 3.14159265 * frac(i * 0.61803399);
+            float cosTheta = 1 - (2 * i + 1) / (float)n;
+            float sinTheta = sqrt(saturate(1 - cosTheta * cosTheta));
+            return float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+        }
+    };
+}

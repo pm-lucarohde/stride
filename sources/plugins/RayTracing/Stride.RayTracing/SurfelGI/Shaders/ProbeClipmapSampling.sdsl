@@ -1,0 +1,73 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Gets the irradiance at a surface from the eight probes around it, in the finest level that covers it.</summary>
+    /// <remarks>Probes behind the surface or hidden from it by their depth moments weigh less; probes not updated yet are left out.</remarks>
+    shader ProbeClipmapSampling : ProbeClipmapAddressing
+    {
+        rgroup PerView.Lighting
+        {
+            Texture2D<float4> ProbeIrradiance;
+            Texture2D<float4> ProbeDepth;
+            StructuredBuffer<int4> ProbeStates;
+            SamplerState ProbeSampler;
+        }
+
+        float2 ProbeUV(int index, float3 direction, int interiorTexels, float2 texelSize)
+        {
+            float2 texel = float2(ProbeTile(index, interiorTexels + 2)) + 1 + (OctahedralEncode(direction) * 0.5 + 0.5) * interiorTexels;
+            return texel * texelSize;
+        }
+
+        /// <summary>Gets the irradiance over pi at a surface point, so albedo times it is the radiance the point reflects.</summary>
+        float3 SampleProbeIrradiance(float3 position, float3 normal)
+        {
+            for (int level = 0; level < ProbeGrid.w; level++)
+            {
+                float spacing = LevelSpacing(level);
+                float3 biased = position + normal * (0.25 * spacing);
+                float3 local = biased / spacing - float3(ProbeOrigins[level].xyz);
+                if (any(local < 0) || any(local >= float3(ProbeGrid.xyz - 1)))
+                    continue;
+
+                int3 baseCell = ProbeOrigins[level].xyz + int3(floor(local));
+                float3 alpha = frac(local);
+                float3 sum = 0;
+                float weightSum = 0;
+                for (int i = 0; i < 8; i++)
+                {
+                    int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);
+                    int3 cell = baseCell + offset;
+                    int index = ProbeIndex(level, cell);
+                    if (any(ProbeStates[index] != int4(cell, 1)))
+                        continue;
+
+                    float3 toProbe = ProbePosition(level, cell) - biased;
+                    float distance = length(toProbe);
+                    toProbe /= max(distance, 0.0001);
+                    float3 trilinear = lerp(1 - alpha, alpha, float3(offset));
+                    float facing = (dot(toProbe, normal) + 1) * 0.5;
+                    float weight = facing * facing + 0.2;
+
+                    float2 moments = ProbeDepth.SampleLevel(ProbeSampler, ProbeUV(index, -toProbe, ProbeDepthTexels, ProbeDepthTexelSize), 0).xy;
+                    if (distance > moments.x)
+                    {
+                        float variance = abs(moments.y - moments.x * moments.x);
+                        float delta = distance - moments.x;
+                        float chebyshev = variance / (variance + delta * delta);
+                        weight *= max(chebyshev * chebyshev * chebyshev, 0.05);
+                    }
+
+                    weight *= trilinear.x * trilinear.y * trilinear.z;
+                    sum += weight * ProbeIrradiance.SampleLevel(ProbeSampler, ProbeUV(index, normal, ProbeIrradianceTexels, ProbeIrradianceTexelSize), 0).rgb;
+                    weightSum += weight;
+                }
+                if (weightSum > 0)
+                    return sum / weightSum;
+            }
+            return 0;
+        }
+    };
+}

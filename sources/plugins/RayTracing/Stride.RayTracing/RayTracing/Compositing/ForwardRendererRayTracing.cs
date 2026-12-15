@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System.Collections.Generic;
 using System.ComponentModel;
 using Stride.Core;
 using Stride.Core.Diagnostics;
@@ -10,10 +11,12 @@ using Stride.Graphics;
 using Stride.Rendering.Compositing;
 using Stride.Rendering.ComputeEffect;
 using Stride.Rendering.Images;
+using Stride.Rendering.Lights;
+using Stride.Rendering.RayTracing.SurfelGI;
 
 namespace Stride.Rendering.RayTracing;
 
-/// <summary>A forward renderer that keeps a ray tracing scene of the models it renders.</summary>
+/// <summary>A forward renderer that keeps a ray tracing scene of the models it renders, and lights it with surfel GI.</summary>
 /// <remarks>On a device without inline ray tracing it renders like <see cref="ForwardRenderer"/> and logs why once.</remarks>
 [Display("Forward & ray tracing renderer")]
 public class ForwardRendererRayTracing : ForwardRenderer
@@ -21,7 +24,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private const int DebugThreads = 8;
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ForwardRendererRayTracing));
 
+    private readonly RayTracingLighting lighting = new();
     private RayTracingScene scene;
+    private ProbeClipmap clipmap;
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
 
@@ -32,7 +37,14 @@ public class ForwardRendererRayTracing : ForwardRenderer
     /// <summary>Gets or sets the color of the debug views where a ray hits nothing.</summary>
     public Color4 DebugMissColor { get; set; } = new(0.1f, 0.1f, 0.15f, 1);
 
+    /// <summary>Gets or sets the settings of surfel GI, which <see cref="LightSurfelGI"/> lights read.</summary>
+    [DataMember(110)]
+    [Display("Surfel GI")]
+    public SurfelGISettings GlobalIllumination { get; set; } = new();
+
     internal RayTracingScene Scene => scene;
+
+    internal ProbeClipmap Clipmap => clipmap;
 
     protected override void InitializeCore()
     {
@@ -51,12 +63,42 @@ public class ForwardRendererRayTracing : ForwardRenderer
         debugScaler = ToLoadAndUnload(new ImageScaler());
     }
 
+    protected override void CollectCore(RenderContext context)
+    {
+        base.CollectCore(context);
+        var settings = GlobalIllumination;
+        if (scene is null || settings is not { Enabled: true })
+        {
+            clipmap?.Dispose();
+            clipmap = null;
+        }
+        else
+        {
+            if (clipmap is not null && !clipmap.Matches(settings))
+            {
+                clipmap.Dispose();
+                clipmap = null;
+            }
+            clipmap ??= new ProbeClipmap(context, settings);
+            // Lights read the placement of the probes when they prepare, before the frame draws
+            clipmap.Place(ViewPosition(context));
+        }
+        ProbeClipmap.SetCurrent(context, clipmap);
+    }
+
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)
     {
-        if (scene is not null && SceneInstance.GetCurrent(context)?.GetProcessor<ModelRenderProcessor>() is { } models)
+        if (scene is not null)
         {
-            var viewPosition = Matrix.Invert(context.RenderView.View).TranslationVector;
-            scene.Update(drawContext.CommandList, models.RenderModels.Values, viewPosition, context.RenderSystem.FrameCounter);
+            // A scene without models has no model processor, and an empty structure still lets probes see the sky
+            var sceneInstance = SceneInstance.GetCurrent(context);
+            var models = sceneInstance?.GetProcessor<ModelRenderProcessor>()?.RenderModels.Values;
+            scene.Update(drawContext.CommandList, models ?? (IEnumerable<RenderModel>)[], ViewPosition(context), context.RenderSystem.FrameCounter);
+            if (clipmap is not null)
+            {
+                lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights);
+                clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
+            }
         }
         base.DrawCore(context, drawContext);
     }
@@ -70,10 +112,14 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     protected override void Destroy()
     {
+        clipmap?.Dispose();
+        clipmap = null;
         scene?.Dispose();
         scene = null;
         base.Destroy();
     }
+
+    private static Vector3 ViewPosition(RenderContext context) => Matrix.Invert(context.RenderView.View).TranslationVector;
 
     private void DrawHitAlbedo(RenderContext context, RenderDrawContext drawContext)
     {

@@ -1,0 +1,22 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Lights surfaces with the diffuse irradiance of surfel GI.</summary>
+    shader LightSurfelGIShader : EnvironmentLight, MaterialPixelShadingStream, NormalStream, PositionStream4
+                                 , ProbeClipmapSampling
+    {
+        cbuffer PerView.Lighting
+        {
+            float Intensity;
+        }
+
+        override void PrepareEnvironmentLight()
+        {
+            base.PrepareEnvironmentLight();
+            streams.envLightDiffuseColor = SampleProbeIrradiance(streams.PositionWS.xyz, streams.normalWS) * Intensity;
+            streams.envLightSpecularColor = 0;
+        }
+    };
+}

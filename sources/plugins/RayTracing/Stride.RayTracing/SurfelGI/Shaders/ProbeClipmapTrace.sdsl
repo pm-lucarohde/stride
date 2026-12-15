@@ -1,0 +1,57 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Traces the rays of the probes updated this frame and writes the radiance and distance each one finds.</summary>
+    /// <remarks>Hits reflect the directional lights and the probes themselves, so light bounces once more each update.</remarks>
+    shader ProbeClipmapTrace : ComputeShaderBase, RayTracingLightingBase, ProbeClipmapSampling
+    {
+        int ProbeUpdateStart;
+        float ProbeRayLength;
+        float4x4 ProbeRayRotation;
+        // Radiance, and the hit distance (negative for a back face)
+        RWStructuredBuffer<float4> ProbeRays;
+
+        override void Compute()
+        {
+            uint thread = streams.DispatchThreadId.x;
+            uint updateSlot = thread / RaysPerProbe;
+            uint rayIndex = thread % RaysPerProbe;
+            int index = (ProbeUpdateStart + (int)updateSlot) % (ProbesPerLevel() * ProbeGrid.w);
+            int level;
+            int3 cell = ProbeCell(index, level);
+
+            RayDesc ray;
+            ray.Origin = ProbePosition(level, cell);
+            ray.Direction = mul(float4(SphericalFibonacci(rayIndex, RaysPerProbe), 0), ProbeRayRotation).xyz;
+            ray.TMin = 0;
+            ray.TMax = ProbeRayLength;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+            while (query.Proceed())
+            {
+            }
+
+            float4 result = float4(SkyRadiance(ray.Direction), ProbeRayLength);
+            if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            {
+                uint instanceId = query.CommittedInstanceID();
+                uint primitive = query.CommittedPrimitiveIndex();
+                float2 barycentrics = query.CommittedTriangleBarycentrics();
+                float distance = query.CommittedRayT();
+                bool backFace;
+                float3 normal = HitNormal(instanceId, primitive, barycentrics, query.CommittedWorldToObject3x4(), ray.Direction, backFace);
+                result = float4(0, 0, 0, -distance);
+                if (!backFace)
+                {
+                    float3 position = ray.Origin + ray.Direction * distance;
+                    float3 albedo = HitAlbedo(instanceId, primitive, barycentrics).rgb;
+                    float3 lighting = DirectLighting(position, normal, 0.01 * LevelSpacing(level)) + SampleProbeIrradiance(position, normal);
+                    result = float4(HitEmissive(instanceId) + albedo * lighting, distance);
+                }
+            }
+            ProbeRays[thread] = result;
+        }
+    };
+}

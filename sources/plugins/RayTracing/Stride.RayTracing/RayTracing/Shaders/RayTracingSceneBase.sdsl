@@ -40,6 +40,46 @@ namespace Stride.Rendering.RayTracing
             return asfloat(SceneBuffers[NonUniformResourceIndex(buffer)].Load2(offset + vertex * stride));
         }
 
+        float3 LoadFloat3(uint buffer, uint offset, uint stride, uint vertex)
+        {
+            return asfloat(SceneBuffers[NonUniformResourceIndex(buffer)].Load3(offset + vertex * stride));
+        }
+
+        /// <summary>Gets the world-space geometric normal of a triangle hit, on the side its vertex normals point to.</summary>
+        /// <remarks>Without vertex normals the triangle is two-sided: the normal faces the ray and backFace is false.</remarks>
+        float3 HitNormal(uint instanceId, uint primitive, float2 barycentrics, float3x4 worldToObject, float3 rayDirection, out bool backFace)
+        {
+            uint geometry = SceneInstances[instanceId].x * 3;
+            uint4 geometry0 = SceneGeometries[geometry];
+            uint4 geometry1 = SceneGeometries[geometry + 1];
+            uint4 geometry2 = SceneGeometries[geometry + 2];
+            uint3 vertices = TriangleVertices(geometry2, primitive);
+            float3 position0 = LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.x);
+            float3 normal = cross(LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.y) - position0,
+                                  LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.z) - position0);
+            if (geometry0.w != NoIndex)
+            {
+                float3 vertexNormal = LoadFloat3(geometry0.w, geometry1.x, geometry1.y, vertices.x) * (1 - barycentrics.x - barycentrics.y)
+                                    + LoadFloat3(geometry0.w, geometry1.x, geometry1.y, vertices.y) * barycentrics.x
+                                    + LoadFloat3(geometry0.w, geometry1.x, geometry1.y, vertices.z) * barycentrics.y;
+                if (dot(normal, vertexNormal) < 0)
+                    normal = -normal;
+            }
+
+            // Normals transform with the transpose of the world-to-object matrix
+            normal = normalize(normal.x * worldToObject[0].xyz + normal.y * worldToObject[1].xyz + normal.z * worldToObject[2].xyz);
+            backFace = geometry0.w != NoIndex && dot(normal, rayDirection) > 0;
+            if (geometry0.w == NoIndex && dot(normal, rayDirection) > 0)
+                normal = -normal;
+            return normal;
+        }
+
+        /// <summary>Gets the radiance a hit emits.</summary>
+        float3 HitEmissive(uint instanceId)
+        {
+            return SceneMaterials[SceneInstances[instanceId].y * 3 + 1].xyz;
+        }
+
         /// <summary>Gets the albedo of a triangle hit: the base color of its material times its albedo texture.</summary>
         float4 HitAlbedo(uint instanceId, uint primitive, float2 barycentrics)
         {

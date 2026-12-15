@@ -1,0 +1,179 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System;
+using Stride.Core;
+using Stride.Core.Mathematics;
+using Stride.Graphics;
+using Stride.Rendering.ComputeEffect;
+using Buffer = Stride.Graphics.Buffer;
+
+namespace Stride.Rendering.RayTracing.SurfelGI;
+
+/// <summary>Keeps levels of irradiance probes around the view, and updates a share of them with traced rays each frame.</summary>
+/// <remarks>Each probe has an octahedral irradiance tile and a tile of depth moments, which keep light from leaking through walls.</remarks>
+internal sealed class ProbeClipmap : IDisposable
+{
+    /// <summary>Rays each probe traces per update; ProbeClipmapAddressing.RaysPerProbe has the same value.</summary>
+    public const int RaysPerProbe = 64;
+    private const int MaxLevels = 4;
+    private const int IrradianceTile = 6;
+    private const int DepthTile = 14;
+    private const int ProbesPerRow = 128;
+
+    private static readonly PropertyKey<ProbeClipmap> CurrentKey = new("SurfelGI.ProbeClipmap", typeof(ProbeClipmap));
+
+    private readonly GraphicsDevice device;
+    private readonly ComputeEffectShader traceEffect;
+    private readonly ComputeEffectShader integrateEffect;
+    private readonly Int4[] origins = new Int4[MaxLevels];
+    private readonly Random random = new(1);
+    private Texture irradiance, depth;
+    private Buffer states, rays;
+    private int updateStart;
+
+    public ProbeClipmap(RenderContext context, SurfelGISettings settings)
+    {
+        device = context.GraphicsDevice;
+        GridSize = settings.ProbeGridSize;
+        Levels = Math.Clamp(settings.ProbeLevels, 1, MaxLevels);
+        Spacing = settings.ProbeSpacing;
+        ProbeCount = GridSize.X * GridSize.Y * GridSize.Z * Levels;
+
+        var rows = (ProbeCount + ProbesPerRow - 1) / ProbesPerRow;
+        var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess;
+        irradiance = Texture.New2D(device, ProbesPerRow * IrradianceTile, rows * IrradianceTile, PixelFormat.R16G16B16A16_Float, flags);
+        depth = Texture.New2D(device, ProbesPerRow * DepthTile, rows * DepthTile, PixelFormat.R16G16_Float, flags);
+        // Zero states mark every probe as not updated yet
+        states = Buffer.Structured.New(device, new Int4[ProbeCount], unorderedAccess: true);
+
+        traceEffect = new ComputeEffectShader(context) { ShaderSourceName = "ProbeClipmapTrace", ThreadNumbers = new Int3(RaysPerProbe, 1, 1) };
+        integrateEffect = new ComputeEffectShader(context) { ShaderSourceName = "ProbeClipmapIntegrate", ThreadNumbers = new Int3(DepthTile, DepthTile, 1) };
+    }
+
+    public Int3 GridSize { get; }
+
+    public int Levels { get; }
+
+    public float Spacing { get; }
+
+    public int ProbeCount { get; }
+
+    /// <summary>Gets the irradiance tiles of the probes.</summary>
+    internal Texture Irradiance => irradiance;
+
+    /// <summary>Gets the state of each probe: the world cell it was last updated in, and 1, or zero before its first update.</summary>
+    internal Buffer States => states;
+
+    /// <summary>Gets the clipmap that a renderer updates in the current frame, or null.</summary>
+    public static ProbeClipmap GetCurrent(RenderContext context) => context.Tags.Get(CurrentKey);
+
+    /// <summary>Sets the clipmap that lights sample in the current frame, or none.</summary>
+    public static void SetCurrent(RenderContext context, ProbeClipmap clipmap) => context.Tags.Set(CurrentKey, clipmap);
+
+    /// <summary>Checks whether the clipmap was made with the grid of <paramref name="settings"/>.</summary>
+    public bool Matches(SurfelGISettings settings)
+        => settings.ProbeGridSize == GridSize && Math.Clamp(settings.ProbeLevels, 1, MaxLevels) == Levels && settings.ProbeSpacing == Spacing;
+
+    /// <summary>Centers each level on the cell of the view.</summary>
+    public void Place(Vector3 viewPosition)
+    {
+        for (int level = 0; level < Levels; level++)
+        {
+            var spacing = LevelSpacing(level);
+            origins[level] = new Int4(
+                (int)MathF.Floor(viewPosition.X / spacing) - GridSize.X / 2,
+                (int)MathF.Floor(viewPosition.Y / spacing) - GridSize.Y / 2,
+                (int)MathF.Floor(viewPosition.Z / spacing) - GridSize.Z / 2,
+                0);
+        }
+    }
+
+    /// <summary>Sets what <c>ProbeClipmapSampling</c> reads, in the composition of a light or in a compute effect.</summary>
+    public void SetSamplingParameters(ParameterCollection parameters, string compositionName = null)
+    {
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeGrid, compositionName), new Int4(GridSize.X, GridSize.Y, GridSize.Z, Levels));
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeOrigins, compositionName), origins);
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeSpacing, compositionName), Spacing);
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbesPerRow, compositionName), ProbesPerRow);
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeIrradianceTexelSize, compositionName), new Vector2(1.0f / irradiance.Width, 1.0f / irradiance.Height));
+        parameters.Set(Compose(ProbeClipmapAddressingKeys.ProbeDepthTexelSize, compositionName), new Vector2(1.0f / depth.Width, 1.0f / depth.Height));
+        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeIrradiance, compositionName), irradiance);
+        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeDepth, compositionName), depth);
+        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeStates, compositionName), states);
+        parameters.Set(Compose(ProbeClipmapSamplingKeys.ProbeSampler, compositionName), device.SamplerStates.LinearClamp);
+    }
+
+    /// <summary>Traces the rays of the next probes in turn and blends them into their tiles.</summary>
+    /// <remarks>The scene must be updated for the frame; the tiles are shader resources again when it returns.</remarks>
+    public void Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, SurfelGISettings settings)
+    {
+        var count = Math.Clamp(settings.ProbesPerFrame, 1, ProbeCount);
+        if (rays is null || rays.ElementCount < count * RaysPerProbe)
+        {
+            rays?.Dispose();
+            rays = Buffer.Structured.New<Vector4>(device, count * RaysPerProbe, unorderedAccess: true);
+        }
+        var rotation = Matrix.RotationQuaternion(RandomRotation());
+        var commandList = context.CommandList;
+
+        commandList.ResourceBarrierTransition(irradiance, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(depth, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(states, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(rays, BarrierLayout.UnorderedAccess);
+        var trace = traceEffect.Parameters;
+        scene.SetParameters(trace);
+        lighting.SetParameters(trace);
+        SetSamplingParameters(trace);
+        trace.Set(ProbeClipmapTraceKeys.ProbeUpdateStart, updateStart);
+        trace.Set(ProbeClipmapTraceKeys.ProbeRayLength, settings.ProbeRayLength);
+        trace.Set(ProbeClipmapTraceKeys.ProbeRayRotation, rotation);
+        trace.Set(ProbeClipmapTraceKeys.ProbeRays, rays);
+        traceEffect.ThreadGroupCounts = new Int3(count, 1, 1);
+        traceEffect.Draw(context);
+
+        commandList.ResourceBarrierTransition(rays, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(irradiance, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(depth, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(states, BarrierLayout.UnorderedAccess);
+        var integrate = integrateEffect.Parameters;
+        SetSamplingParameters(integrate);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeUpdateStart, updateStart);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeRayRotation, rotation);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeHysteresis, Math.Clamp(settings.ProbeHysteresis, 0, 1));
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeRays, rays);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeIrradianceOutput, irradiance);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeDepthOutput, depth);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeStatesOutput, states);
+        integrateEffect.ThreadGroupCounts = new Int3(count, 1, 1);
+        integrateEffect.Draw(context);
+
+        commandList.ResourceBarrierTransition(irradiance, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(depth, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(states, BarrierLayout.ShaderResource);
+        updateStart = (updateStart + count) % ProbeCount;
+    }
+
+    public void Dispose()
+    {
+        traceEffect.Dispose();
+        integrateEffect.Dispose();
+        irradiance.Dispose();
+        depth.Dispose();
+        states.Dispose();
+        rays?.Dispose();
+    }
+
+    private float LevelSpacing(int level) => Spacing * (1 << level);
+
+    // Rotating the ray directions each update lets a probe gather from more directions than it traces at once
+    private Quaternion RandomRotation()
+    {
+        float u1 = random.NextSingle(), u2 = random.NextSingle() * MathF.Tau, u3 = random.NextSingle() * MathF.Tau;
+        float a = MathF.Sqrt(1 - u1), b = MathF.Sqrt(u1);
+        return new Quaternion(a * MathF.Sin(u2), a * MathF.Cos(u2), b * MathF.Sin(u3), b * MathF.Cos(u3));
+    }
+
+    private static T Compose<T>(T key, string compositionName) where T : ParameterKey
+        => compositionName is null ? key : (T)key.ComposeWith(compositionName);
+}

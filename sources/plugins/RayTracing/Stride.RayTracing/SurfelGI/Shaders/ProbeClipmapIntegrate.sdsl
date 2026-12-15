@@ -1,0 +1,91 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Blends the rays of each updated probe into its irradiance and depth moment tiles, one thread group per probe.</summary>
+    /// <remarks>Border texels get the value of the interior texel they repeat, so bilinear filtering wraps around the octahedron.</remarks>
+    shader ProbeClipmapIntegrate : ComputeShaderBase, ProbeClipmapAddressing
+    {
+        // Sharpens the depth lobe, so moments follow the geometry closely
+        static const float DepthSharpness = 50;
+
+        int ProbeUpdateStart;
+        float4x4 ProbeRayRotation;
+        float ProbeHysteresis;
+        StructuredBuffer<float4> ProbeRays;
+        RWTexture2D<float4> ProbeIrradianceOutput;
+        RWTexture2D<float2> ProbeDepthOutput;
+        RWStructuredBuffer<int4> ProbeStatesOutput;
+
+        int2 InteriorTexel(int2 tileTexel, int size)
+        {
+            int2 texel = tileTexel - 1;
+            bool outsideX = texel.x < 0 || texel.x >= size;
+            bool outsideY = texel.y < 0 || texel.y >= size;
+            if (outsideX && outsideY)
+                return int2(texel.x < 0 ? size - 1 : 0, texel.y < 0 ? size - 1 : 0);
+            if (outsideX)
+                return int2(texel.x < 0 ? 0 : size - 1, size - 1 - texel.y);
+            if (outsideY)
+                return int2(size - 1 - texel.x, texel.y < 0 ? 0 : size - 1);
+            return texel;
+        }
+
+        float3 TexelDirection(int2 tileTexel, int size)
+        {
+            return OctahedralDecode((float2(InteriorTexel(tileTexel, size)) + 0.5) / size * 2 - 1);
+        }
+
+        override void Compute()
+        {
+            int updateSlot = (int)streams.GroupId.x;
+            int index = (ProbeUpdateStart + updateSlot) % (ProbesPerLevel() * ProbeGrid.w);
+            int level;
+            int3 cell = ProbeCell(index, level);
+            // A probe that has not seen this cell yet takes the new rays as they are
+            bool fresh = any(ProbeStatesOutput[index] != int4(cell, 1));
+            GroupMemoryBarrierWithGroupSync();
+
+            int2 texel = int2(streams.GroupThreadId.xy);
+            bool writesIrradiance = texel.x < ProbeIrradianceTexels + 2 && texel.y < ProbeIrradianceTexels + 2;
+            float3 depthDirection = TexelDirection(texel, ProbeDepthTexels);
+            float3 irradianceDirection = TexelDirection(texel, ProbeIrradianceTexels);
+            float maxDistance = 2 * LevelSpacing(level);
+
+            float3 irradiance = 0;
+            float irradianceWeight = 0;
+            float2 moments = 0;
+            float depthWeight = 0;
+            for (int ray = 0; ray < RaysPerProbe; ray++)
+            {
+                float4 rayResult = ProbeRays[updateSlot * RaysPerProbe + ray];
+                float3 direction = mul(float4(SphericalFibonacci(ray, RaysPerProbe), 0), ProbeRayRotation).xyz;
+                float cosine = saturate(dot(direction, irradianceDirection));
+                irradiance += cosine * rayResult.rgb;
+                irradianceWeight += cosine;
+                // Back faces pull the depth in, so probes inside geometry stay dark from outside
+                float distance = min(rayResult.w < 0 ? -0.2 * rayResult.w : rayResult.w, maxDistance);
+                float weight = pow(saturate(dot(direction, depthDirection)), DepthSharpness);
+                moments += weight * float2(distance, distance * distance);
+                depthWeight += weight;
+            }
+
+            int2 depthTexel = ProbeTile(index, ProbeDepthTexels + 2) + texel;
+            if (depthWeight > 0)
+            {
+                moments /= depthWeight;
+                ProbeDepthOutput[depthTexel] = fresh ? moments : lerp(moments, ProbeDepthOutput[depthTexel], ProbeHysteresis);
+            }
+            if (writesIrradiance && irradianceWeight > 0)
+            {
+                int2 irradianceTexel = ProbeTile(index, ProbeIrradianceTexels + 2) + texel;
+                irradiance /= irradianceWeight;
+                float3 blended = fresh ? irradiance : lerp(irradiance, ProbeIrradianceOutput[irradianceTexel].rgb, ProbeHysteresis);
+                ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
+            }
+            if (texel.x == 0 && texel.y == 0)
+                ProbeStatesOutput[index] = int4(cell, 1);
+        }
+    };
+}

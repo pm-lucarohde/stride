@@ -1,0 +1,63 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>Lights ray hits with the directional lights of the scene, through shadow rays, and lights misses with the sky.</summary>
+    shader RayTracingLightingBase : RayTracingSceneBase
+    {
+        static const int MaxDirectionalLights = 4;
+        static const float Pi = 3.14159265;
+
+        int DirectionalLightCount;
+        // Color times intensity, and the direction the light travels in
+        float4 DirectionalLightColors[MaxDirectionalLights];
+        float4 DirectionalLightDirections[MaxDirectionalLights];
+        // Order-3 spherical harmonics of the skybox, plus the ambient color in the first coefficient
+        float4 SkyColors[9];
+        // Rotates a direction into the skybox, as the skybox light does
+        float4x4 SkyMatrix;
+
+        /// <summary>Gets the radiance of the sky in a direction.</summary>
+        float3 SkyRadiance(float3 direction)
+        {
+            float3 skyDirection = mul(float4(direction, 0), SkyMatrix).xyz;
+            float x = skyDirection.x;
+            float y = skyDirection.y;
+            float z = -skyDirection.z;
+            float3 color = SkyColors[0].rgb + SkyColors[1].rgb * y + SkyColors[2].rgb * z + SkyColors[3].rgb * x
+                         + SkyColors[4].rgb * y * x + SkyColors[5].rgb * y * z + SkyColors[6].rgb * (3 * z * z - 1)
+                         + SkyColors[7].rgb * x * z + SkyColors[8].rgb * (x * x - y * y);
+            return max(color, 0);
+        }
+
+        bool IsVisible(float3 origin, float3 direction, float distance)
+        {
+            RayDesc ray;
+            ray.Origin = origin;
+            ray.Direction = direction;
+            ray.TMin = 0;
+            ray.TMax = distance;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, ray);
+            while (query.Proceed())
+            {
+            }
+            return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+        }
+
+        /// <summary>Gets the irradiance over pi that the directional lights give a point, so albedo times it is the radiance it reflects.</summary>
+        float3 DirectLighting(float3 position, float3 normal, float bias)
+        {
+            float3 lighting = 0;
+            for (int i = 0; i < DirectionalLightCount; i++)
+            {
+                float3 toLight = -DirectionalLightDirections[i].xyz;
+                float cosine = dot(normal, toLight);
+                if (cosine > 0 && IsVisible(position + normal * bias, toLight, 1e6))
+                    lighting += DirectionalLightColors[i].rgb * cosine;
+            }
+            return lighting / Pi;
+        }
+    };
+}
