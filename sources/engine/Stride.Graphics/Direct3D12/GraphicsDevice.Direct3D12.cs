@@ -179,11 +179,13 @@ namespace Stride.Graphics
         ///   Represents the size, in bytes, of the resource heap dedicated to Shader Resource Views.
         /// </summary>
         internal const int SrvHeapSize = 2048;
-        internal const int SharedDynamicSliceCount = 64;
+        // Resource binding tiers 1 and 2 allow a shader-visible heap of 1,000,000 descriptors: the slices take what the bindless tables leave
+        private const int MaxShaderVisibleDescriptors = 1_000_000;
 
         private ID3D12DescriptorHeap* sharedSrvHeap;
         private readonly object sharedSrvSliceLock = new();
         private readonly Stack<int> freeSharedSrvSlices = new();
+        private int sharedSrvSliceCount;
         private readonly Queue<(ulong FenceValue, int SliceOffset)> pendingSharedSrvSlices = new();
 
         internal bool HasSharedSrvHeap => sharedSrvHeap != null;
@@ -210,7 +212,7 @@ namespace Stride.Graphics
                     CommandListFence.WaitForFenceCPUInternal(oldest.FenceValue);
                     return oldest.SliceOffset;
                 }
-                throw new InvalidOperationException("No shared SRV heap slices are available.");
+                throw new InvalidOperationException($"The command lists being recorded hold all {sharedSrvSliceCount} slices of {SrvHeapSize} descriptors of the shared shader-visible heap: close some before recording more.");
             }
         }
 
@@ -488,7 +490,8 @@ namespace Stride.Graphics
             var textureCount = Features.MaxBindlessSampledTextureCount;
             var bufferCount = BindlessResources.GetTableCapacity(Features.GpuBindless.MaxBufferCount);
             var dynamicBase = textureCount + bufferCount;
-            var totalDescriptors = dynamicBase + SharedDynamicSliceCount * SrvHeapSize;
+            var sliceCount = (MaxShaderVisibleDescriptors - dynamicBase) / SrvHeapSize;
+            var totalDescriptors = dynamicBase + sliceCount * SrvHeapSize;
 
             var heapDesc = new DescriptorHeapDesc
             {
@@ -501,6 +504,7 @@ namespace Stride.Graphics
                 result.Throw();
 
             sharedSrvHeap = heap;
+            sharedSrvSliceCount = sliceCount;
             var cpuStart = heap.GetCPUDescriptorHandleForHeapStart();
             var gpuStart = heap.GetGPUDescriptorHandleForHeapStart();
             BindlessTextureCpuStart = cpuStart;
@@ -508,7 +512,7 @@ namespace Stride.Graphics
             BindlessBufferCpuStart = new CpuDescriptorHandle(cpuStart.Ptr + (nuint)(textureCount * SrvHandleIncrementSize));
             BindlessBufferGpuStart = new GpuDescriptorHandle(gpuStart.Ptr + (ulong)(textureCount * SrvHandleIncrementSize));
 
-            for (int i = SharedDynamicSliceCount - 1; i >= 0; i--)
+            for (int i = sliceCount - 1; i >= 0; i--)
                 freeSharedSrvSlices.Push(dynamicBase + i * SrvHeapSize);
         }
 
