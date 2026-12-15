@@ -524,6 +524,9 @@ internal static class EntryPointWrapperGenerator
             arguments[1] = localAttr;
         }
 
+        if (executionModel == ExecutionModel.AnyHitKHR && copyBackGlobal != 0)
+            InsertAnyHitPayloadCopyBacks(context, buffer, entryPoint.IdRef, copyBackGlobal, copyBackTypeId);
+
         buffer.Add(new OpFunctionCall(voidType, context.Bound++, entryPoint.IdRef, new(arguments)));
 
         if (copyBackGlobal != 0)
@@ -571,5 +574,75 @@ internal static class EntryPointWrapperGenerator
 
         liveAnalysis.ExtraReferencedMethods.Add(wrapper);
         return new InterfaceProcessor.EntryPointInfo(entryPoint.Id.Name, wrapper.ResultId, executionModel, [.. interfaceVars]);
+    }
+
+    // AnyHit terminators exit without returning to the wrapper, so copy inout payload back before them
+    private static void InsertAnyHitPayloadCopyBacks(SpirvContext context, SpirvBuffer buffer, int entryPointId, int incomingVar, int payloadTypeId)
+    {
+        var terminating = new HashSet<int>();
+        var callees = new Dictionary<int, List<int>>();
+        var currentFn = 0;
+        foreach (var i in buffer)
+        {
+            if (i.Op == Op.OpFunction)
+                currentFn = ((OpFunction)i).ResultId;
+            else if (i.Op is Op.OpTerminateRayKHR or Op.OpIgnoreIntersectionKHR)
+                terminating.Add(currentFn);
+            else if (i.Op == Op.OpFunctionCall)
+            {
+                if (!callees.TryGetValue(currentFn, out var list))
+                    callees[currentFn] = list = [];
+                list.Add(((OpFunctionCall)i).Function);
+            }
+        }
+        if (terminating.Count == 0)
+            return;
+
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var (fn, calls) in callees)
+            {
+                if (terminating.Contains(fn))
+                    continue;
+                foreach (var callee in calls)
+                {
+                    if (terminating.Contains(callee))
+                    {
+                        terminating.Add(fn);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        } while (changed);
+
+        var (start, end) = SpirvBuilder.FindMethodBounds(buffer, entryPointId);
+        var payloadParamId = 0;
+        for (var idx = start; idx < end; idx++)
+        {
+            if (buffer[idx].Op == Op.OpFunctionParameter)
+            {
+                payloadParamId = ((OpFunctionParameter)buffer[idx]).ResultId;
+                break;
+            }
+            if (buffer[idx].Op == Op.OpLabel)
+                break;
+        }
+        if (payloadParamId == 0)
+            return;
+
+        for (var idx = end - 1; idx >= start; idx--)
+        {
+            var op = buffer[idx].Op;
+            var needsCopyBack = op is Op.OpTerminateRayKHR or Op.OpIgnoreIntersectionKHR
+                || (op == Op.OpFunctionCall && terminating.Contains(((OpFunctionCall)buffer[idx]).Function));
+            if (needsCopyBack)
+            {
+                var loaded = buffer.Insert(idx, new OpLoad(payloadTypeId, context.Bound++, payloadParamId, null, [])).ResultId;
+                buffer.Insert(idx + 1, new OpStore(incomingVar, loaded, null, []));
+            }
+        }
     }
 }
