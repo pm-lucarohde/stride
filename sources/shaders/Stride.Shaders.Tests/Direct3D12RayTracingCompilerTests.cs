@@ -1,0 +1,202 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System.Runtime.InteropServices;
+using Silk.NET.SPIRV.Cross;
+using Stride.Core.Diagnostics;
+using Stride.Shaders.Compiler;
+using Stride.Shaders.Compilers;
+using Stride.Shaders.Compilers.SDSL;
+using Stride.Shaders.Spirv.Processing.Interfaces;
+using Stride.Shaders.Spirv.Tools;
+using Spv = Stride.Shaders.Spirv.Tools.Spv;
+
+namespace Stride.Shaders.Parsers.Tests;
+
+/// <summary>Checks which Direct3D 12 effects compile through SPIRV-Cross and DXC, and the HLSL that SPIRV-Cross writes for them.</summary>
+public class Direct3D12RayTracingCompilerTests : IDisposable
+{
+    private readonly DirectoryInfo sourceDir = Directory.CreateTempSubdirectory("stride-d3d12-rt");
+
+    public void Dispose()
+    {
+        sourceDir.Delete(recursive: true);
+        GC.SuppressFinalize(this);
+    }
+
+    [Fact]
+    public void PlainComputeShaderStaysOnSpirvToDxil()
+    {
+        var (bytecode, entryPoints) = Mix("PlainCompute", """
+            shader PlainCompute
+            {
+                stage stream uint3 DispatchThreadId : SV_DispatchThreadID;
+                RWStructuredBuffer<float4> Output;
+
+                [numthreads(8, 1, 1)]
+                void CSMain()
+                {
+                    Output[streams.DispatchThreadId.x] = float4(1, 2, 3, 4);
+                }
+            }
+            """);
+
+        var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
+        Assert.False(hasRtLib);
+        Assert.False(needsDxc);
+    }
+
+    private const string InlineRayQueryBindlessSource = """
+        shader InlineRayQueryBindless
+        {
+            stage stream uint3 DispatchThreadId : SV_DispatchThreadID;
+            RaytracingAccelerationStructure Scene;
+            Texture2D<float4> SceneTextures[];
+            ByteAddressBuffer SceneBuffers[];
+            SamplerState LinearSampler;
+            RWStructuredBuffer<float4> Output;
+
+            [numthreads(8, 1, 1)]
+            void CSMain()
+            {
+                uint idx = streams.DispatchThreadId.x;
+                RayDesc ray;
+                ray.Origin = float3(0, 0, -2);
+                ray.Direction = float3(0, 0, 1);
+                ray.TMin = 0.001;
+                ray.TMax = 100.0;
+                RayQuery<RAY_FLAG_NONE> query;
+                query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+                while (query.Proceed())
+                {
+                    if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                        query.CommitNonOpaqueTriangleHit();
+                }
+                float4 color = float4(0, 0, 0, 1);
+                if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                {
+                    uint id = query.CommittedInstanceID();
+                    uint rawWord = SceneBuffers[NonUniformResourceIndex(id)].Load(0);
+                    color = SceneTextures[NonUniformResourceIndex(rawWord)].SampleLevel(LinearSampler, float2(0.5, 0.5), 0);
+                }
+                Output[idx] = color;
+            }
+        }
+        """;
+
+    [Fact]
+    public void InlineRayQueryAndBindlessRoutesToDxc()
+    {
+        var (bytecode, entryPoints) = Mix("InlineRayQueryBindless", InlineRayQueryBindlessSource);
+
+        var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
+        Assert.False(hasRtLib);
+        Assert.True(needsDxc);
+    }
+
+    [Fact]
+    public void BindlessTablesWithoutRayQueryRouteToDxc()
+    {
+        var (bytecode, entryPoints) = Mix("BindlessOnly", """
+            shader BindlessOnly
+            {
+                stage stream uint3 DispatchThreadId : SV_DispatchThreadID;
+                ByteAddressBuffer SceneBuffers[];
+                RWStructuredBuffer<uint> Output;
+
+                [numthreads(8, 1, 1)]
+                void CSMain()
+                {
+                    uint idx = streams.DispatchThreadId.x;
+                    Output[idx] = SceneBuffers[NonUniformResourceIndex(idx)].Load(0);
+                }
+            }
+            """);
+
+        var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
+        Assert.False(hasRtLib);
+        Assert.True(needsDxc);
+    }
+
+    [Fact]
+    public void InlineRayQueryAndBindlessTranslatesToHlsl65()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        var (bytecode, _) = Mix("InlineRayQueryBindlessHlsl", InlineRayQueryBindlessSource);
+
+        var words = MemoryMarshal.Cast<byte, uint>(bytecode).ToArray();
+        var translator = new SpirvTranslator(words.AsMemory());
+        var eps = translator.GetEntryPoints();
+        Assert.Single(eps);
+        var hlsl = translator.Translate(Backend.Hlsl, eps[0], hlslShaderModel: 65, preserveStructuredBuffers: false);
+
+        Assert.Contains("RaytracingAccelerationStructure", hlsl);
+        Assert.Contains("RayQuery<", hlsl);
+        Assert.Contains("TraceRayInline", hlsl);
+        Assert.Contains("NonUniformResourceIndex", hlsl);
+        Assert.Contains("space1", hlsl);
+        Assert.Contains("space2", hlsl);
+        Assert.Contains("ByteAddressBuffer", hlsl);
+    }
+
+    [Fact]
+    public void RayTracingLibraryRoutesToDxcLibrary()
+    {
+        var (bytecode, entryPoints) = Mix("RtLibraryD3D12", """
+            shader RtLibraryD3D12
+            {
+                struct Payload { float4 Color; };
+                struct HitRecord { uint MaterialId; float Intensity; };
+
+                RaytracingAccelerationStructure Scene;
+                RWTexture2D<float4> Output;
+                [shaderrecord] HitRecord Record;
+
+                [shader("raygeneration")]
+                void RayGen()
+                {
+                    uint3 idx = DispatchRaysIndex();
+                    RayDesc ray;
+                    ray.Origin = float3(0, 0, -2);
+                    ray.Direction = float3(0, 0, 1);
+                    ray.TMin = 0.001;
+                    ray.TMax = 100.0;
+                    Payload p;
+                    p.Color = float4(0, 0, 0, 1);
+                    TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, p);
+                    Output[idx.xy] = p.Color;
+                }
+
+                [shader("miss")]
+                void Miss(inout Payload p)
+                {
+                    p.Color = float4(0.1, 0.2, 0.3, 1);
+                }
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, BuiltInTriangleIntersectionAttributes attr)
+                {
+                    p.Color = float4(attr.barycentrics, Record.Intensity, 1);
+                }
+            }
+            """);
+
+        var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
+        Assert.True(hasRtLib);
+        Assert.True(needsDxc);
+    }
+
+    private (byte[] Bytecode, List<InterfaceProcessor.EntryPointInfo> EntryPoints) Mix(string name, string code)
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, $"{name}.sdsl"), code);
+        var mixer = new ShaderMixer(new ShaderLoader(sourceDir.FullName));
+        var log = new LoggerResult();
+        var options = new ShaderMixer.Options(ResourcesRegisterSeparate: false, StripGoogleUserType: true, Direct3DStructuredBufferLayout: true);
+        var ok = mixer.MergeSDSL(new ShaderClassSource(name), options, log, out var bytecode, out _, out _, out var entryPoints);
+        Assert.True(ok && !log.HasErrors, string.Join(Environment.NewLine, log.Messages.Select(m => m.Text)));
+        var bytes = bytecode.ToArray();
+        var validation = Spv.ValidateBinary(bytes, targetVulkan: true);
+        Assert.True(validation.IsValid, validation.Output);
+        return (bytes, entryPoints);
+    }
+}

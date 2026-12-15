@@ -308,14 +308,14 @@ namespace Stride.Graphics
         private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description)
         {
             var rootSig = PipelineState.BuildRootSignature(
-                GraphicsDevice, description.EffectBytecode.Reflection, description.RootSignature, allowInputAssembler: false,
+                GraphicsDevice, description.EffectBytecode, description.RootSignature, allowInputAssembler: false,
                 out srvBindCountPerLayout, out samplerBindCountPerLayout,
                 out var bindlessTexParam, out var bindlessBufParam);
             nativeRootSignature = rootSig;
             BindlessTexturesRootParam = bindlessTexParam;
             BindlessBuffersRootParam = bindlessBufParam;
 
-            var shaderRecordSize = description.EffectBytecode.Reflection.ShaderRecordSize;
+            var shaderRecordSize = description.MaxShaderRecordSize;
             if (shaderRecordSize > 0)
                 nativeLocalRootSignature = CreateShaderRecordLocalRootSignature(GraphicsDevice, shaderRecordSize);
 

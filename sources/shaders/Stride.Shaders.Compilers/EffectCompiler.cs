@@ -367,12 +367,21 @@ namespace Stride.Shaders.Compiler
 #if STRIDE_PLATFORM_DESKTOP
                     if (OperatingSystem.IsWindows())
                     {
-                        // Check API
-                        Spv2DXIL.spirv_to_dxil_get_version();
-                        if (CompileDxilPipeline(spirvBytecode, entryPoints, shaderStageBytecodes) is { } dxilError)
+                        var (hasRayTracingLibrary, needsDxc) = NeedsDxcRoute(spirvBytecode, entryPoints);
+                        if (needsDxc)
                         {
-                            log.Error($"spirv_to_dxil can't compile effect {fullEffectName} (id: {mixinObjectId}) for Direct3D 12: {dxilError}");
-                            return BackendFailed();
+                            if (!CompileD3D12WithDxc(spirvBytecode, entryPoints, hasRayTracingLibrary, effectParameters, fullEffectName, mixinObjectId, shaderStageBytecodes, log))
+                                return BackendFailed();
+                        }
+                        else
+                        {
+                            // Non-RT effects stay on Mesa's spirv_to_dxil
+                            Spv2DXIL.spirv_to_dxil_get_version();
+                            if (CompileDxilPipeline(spirvBytecode, entryPoints, shaderStageBytecodes) is { } dxilError)
+                            {
+                                log.Error($"spirv_to_dxil can't compile effect {fullEffectName} (id: {mixinObjectId}) for Direct3D 12: {dxilError}");
+                                return BackendFailed();
+                            }
                         }
                     }
                     else
@@ -606,13 +615,13 @@ namespace Stride.Shaders.Compiler
             return new EffectBytecodeCompilerResult(bytecode, log);
         }
 
-        private static HlslStage[] TranslateToHlsl(uint[] legalizedSpirv)
+        private static HlslStage[] TranslateToHlsl(uint[] legalizedSpirv, uint hlslShaderModel = 50, bool preserveStructuredBuffers = true)
         {
             var translator = new SpirvTranslator(legalizedSpirv.AsMemory());
             var stages = new List<HlslStage>();
             foreach (var entryPoint in translator.GetEntryPoints())
             {
-                var code = translator.Translate(Backend.Hlsl, entryPoint);
+                var code = translator.Translate(Backend.Hlsl, entryPoint, hlslShaderModel, preserveStructuredBuffers);
                 var shaderStage = entryPoint.ExecutionModel switch
                 {
                     ExecutionModel.Vertex => ShaderStage.Vertex,
@@ -631,6 +640,112 @@ namespace Stride.Shaders.Compiler
             }
             return stages.ToArray();
         }
+
+        /// <summary>Decides whether a Direct3D 12 effect must route through SPIRV-Cross + DXC instead of spirv_to_dxil.</summary>
+        internal static (bool HasRayTracingLibrary, bool NeedsDxc) NeedsDxcRoute(
+            ReadOnlySpan<byte> spirvBytecode, List<InterfaceProcessor.EntryPointInfo> entryPoints)
+        {
+            bool hasRtLibrary = false;
+            for (int i = 0; i < entryPoints.Count; i++)
+            {
+                if (entryPoints[i].Stage is ShaderStage.RayGeneration or ShaderStage.Intersection
+                    or ShaderStage.AnyHit or ShaderStage.ClosestHit or ShaderStage.Miss or ShaderStage.Callable)
+                {
+                    hasRtLibrary = true;
+                    break;
+                }
+            }
+            if (hasRtLibrary)
+                return (true, true);
+
+            // Inline ray queries and bindless tables: spirv_to_dxil has no ray query, and DXC maps the tables to their register spaces
+            var words = MemoryMarshal.Cast<byte, uint>(spirvBytecode);
+            for (int i = 5; i < words.Length;)
+            {
+                var wordCount = (int)(words[i] >> 16);
+                if (wordCount <= 0 || i + wordCount > words.Length)
+                    break;
+                var op = (Spirv.Specification.Op)(words[i] & 0xFFFF);
+                if (op == Spirv.Specification.Op.OpCapability && wordCount >= 2)
+                {
+                    if ((Spirv.Specification.Capability)words[i + 1] is Spirv.Specification.Capability.RayQueryKHR
+                        or Spirv.Specification.Capability.RayTracingKHR or Spirv.Specification.Capability.RuntimeDescriptorArray)
+                    {
+                        return (false, true);
+                    }
+                }
+                else if (op is not (Spirv.Specification.Op.OpExtension or Spirv.Specification.Op.OpExtInstImport or Spirv.Specification.Op.OpMemoryModel))
+                {
+                    break;
+                }
+                i += wordCount;
+            }
+            return (false, false);
+        }
+
+#if STRIDE_PLATFORM_DESKTOP
+        private static bool CompileD3D12WithDxc(
+            ReadOnlySpan<byte> spirvBytecode, List<InterfaceProcessor.EntryPointInfo> entryPoints, bool hasRayTracingLibrary,
+            EffectCompilerParameters effectParameters, string fullEffectName, ObjectId mixinObjectId,
+            List<ShaderBytecode> shaderStageBytecodes, LoggerResult log)
+        {
+            uint[] legalizedSpirv;
+            try
+            {
+                legalizedSpirv = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(spirvBytecode));
+            }
+            catch (InvalidOperationException legalizeException)
+            {
+                log.Error($"SPIR-V for Direct3D 12 effect {fullEffectName} (id: {mixinObjectId}) cannot be legalized for HLSL: {legalizeException.Message}", legalizeException);
+                return false;
+            }
+
+            if (hasRayTracingLibrary)
+            {
+                // DXR library compilation translates all ray tracing entry points into one lib_6_3 DXIL module
+                var translator = new SpirvTranslator(legalizedSpirv.AsMemory());
+                string libraryHlsl;
+                try
+                {
+                    libraryHlsl = translator.Translate(Backend.Hlsl, entryPoint: null, hlslShaderModel: 65, preserveStructuredBuffers: false);
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"Ray tracing pipeline effect {fullEffectName} cannot be compiled for Direct3D 12 yet: SPIRV-Cross does not write ray tracing libraries ({ex.Message})", ex);
+                    return false;
+                }
+                var dxil = Direct3D.DxcCompiler.CompileLibrary(libraryHlsl, effectParameters, $"{fullEffectName}_rtlib.hlsl", log);
+                if (dxil is null)
+                    return false;
+
+                var dxilId = ObjectId.FromBytes(dxil);
+                foreach (var ep in entryPoints)
+                {
+                    var epBytes = new byte[Encoding.UTF8.GetByteCount(ep.Name) + 1];
+                    Encoding.UTF8.GetBytes(ep.Name.AsSpan(), epBytes);
+                    shaderStageBytecodes.Add(new ShaderBytecode
+                    {
+                        Stage = ep.Stage,
+                        Data = dxil,
+                        Id = dxilId,
+                        EntryPoint = epBytes,
+                    });
+                }
+                return true;
+            }
+
+            // Inline ray query and bindless graphics/compute stages: HLSL SM 6.5 with raw ByteAddressBuffer layout matching Buffer.Direct3D12
+            var hlslStages = TranslateToHlsl(legalizedSpirv, hlslShaderModel: 65, preserveStructuredBuffers: false);
+            foreach (var (stage, entryPointName, code) in hlslStages)
+            {
+                var compiled = Direct3D.DxcCompiler.CompileStage(code, entryPointName, stage, effectParameters, $"{fullEffectName}_{stage}.hlsl", log);
+                if (compiled is null)
+                    return false;
+                shaderStageBytecodes.Add(compiled);
+            }
+            return true;
+        }
+#endif
 
 #if STRIDE_PLATFORM_DESKTOP
         /// <summary>

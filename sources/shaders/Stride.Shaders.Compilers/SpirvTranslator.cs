@@ -61,7 +61,8 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
         return result;
     }
 
-    public readonly string Translate(Backend backend = Backend.Hlsl, (string RealName, string TranslatedName, ExecutionModel ExecutionModel)? entryPoint = null)
+    public readonly string Translate(Backend backend = Backend.Hlsl, (string RealName, string TranslatedName, ExecutionModel ExecutionModel)? entryPoint = null,
+                                     uint hlslShaderModel = 50, bool preserveStructuredBuffers = true)
     {
         string? translatedCode = null;
         Context* context = null;
@@ -104,8 +105,8 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
             cross.CompilerOptionsSetBool(compilerOptions, CompilerOption.EmitLineDirectives, 0);
             if (backend == Backend.Hlsl)
             {
-                cross.CompilerOptionsSetUint(compilerOptions, CompilerOption.HlslShaderModel, 50);
-                cross.CompilerOptionsSetBool(compilerOptions, CompilerOption.HlslPreserveStructuredBuffers, 1);
+                cross.CompilerOptionsSetUint(compilerOptions, CompilerOption.HlslShaderModel, hlslShaderModel);
+                cross.CompilerOptionsSetBool(compilerOptions, CompilerOption.HlslPreserveStructuredBuffers, (byte)(preserveStructuredBuffers ? 1 : 0));
                 // HLSL fixes the control points per input patch in the hull shader (InputPatch<T, N>), and it has
                 // to match the patch list of the draw. SPIR-V doesn't carry it, so SPIRV-Cross defaults to the
                 // output control points (OutputVertices).

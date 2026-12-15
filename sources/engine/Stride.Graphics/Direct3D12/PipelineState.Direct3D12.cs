@@ -4,6 +4,7 @@
 #if STRIDE_GRAPHICS_API_DIRECT3D12
 
 using System;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -134,7 +135,7 @@ namespace Stride.Graphics
             var computeShader = pipelineStateDescription.EffectBytecode.Stages.FirstOrDefault(e => e.Stage == ShaderStage.Compute);
             IsCompute = computeShader is not null;
 
-            var rootSignature = BuildRootSignature(graphicsDevice, effectReflection, pipelineStateDescription.RootSignature,
+            var rootSignature = BuildRootSignature(graphicsDevice, pipelineStateDescription.EffectBytecode, pipelineStateDescription.RootSignature,
                                                    allowInputAssembler: !IsCompute,
                                                    out srvBindCountPerLayout, out samplerBindCountPerLayout,
                                                    out var bindlessTexturesRootParam, out var bindlessBuffersRootParam);
@@ -431,12 +432,57 @@ namespace Stride.Graphics
             }
         }
 
+        /// <summary>Gets whether a stage of <paramref name="effectBytecode"/> binds a resource in a register space of the bindless tables.</summary>
+        /// <remarks>DXR libraries carry no validation part to read: they are taken as reading the tables.</remarks>
+        internal static bool DxilUsesBindlessDescriptorSets(EffectBytecode effectBytecode)
+        {
+            foreach (var stage in effectBytecode.Stages)
+            {
+                var isLibrary = stage.Stage is ShaderStage.RayGeneration or ShaderStage.Miss or ShaderStage.ClosestHit
+                    or ShaderStage.AnyHit or ShaderStage.Intersection or ShaderStage.Callable;
+                if (DxilUsesBindlessSpaces(stage.Data) ?? isLibrary)
+                    return true;
+            }
+            return false;
+        }
+
+        // Reads the resource bindings of the pipeline state validation part (PSV0) of a DXIL container; null without that part
+        private static bool? DxilUsesBindlessSpaces(ReadOnlySpan<byte> container)
+        {
+            const uint ContainerFourCC = 0x43425844, ValidationFourCC = 0x30565350; // "DXBC", "PSV0"
+            if (container.Length < 32 || BinaryPrimitives.ReadUInt32LittleEndian(container) != ContainerFourCC)
+                return null;
+            var partCount = BinaryPrimitives.ReadUInt32LittleEndian(container[28..]);
+            for (var i = 0; i < partCount && 32 + 4 * (i + 1) <= container.Length; i++)
+            {
+                var partOffset = (int)BinaryPrimitives.ReadUInt32LittleEndian(container[(32 + 4 * i)..]);
+                if (partOffset + 8 > container.Length || BinaryPrimitives.ReadUInt32LittleEndian(container[partOffset..]) != ValidationFourCC)
+                    continue;
+                var part = container.Slice(partOffset + 8, Math.Min((int)BinaryPrimitives.ReadUInt32LittleEndian(container[(partOffset + 4)..]), container.Length - partOffset - 8));
+                // Runtime info of its own size, then the resource count and size of each bind entry (type, space, lower, upper, ...)
+                var offset = 4 + (int)BinaryPrimitives.ReadUInt32LittleEndian(part);
+                var resourceCount = BinaryPrimitives.ReadUInt32LittleEndian(part[offset..]);
+                if (resourceCount == 0)
+                    return false;
+                var entrySize = (int)BinaryPrimitives.ReadUInt32LittleEndian(part[(offset + 4)..]);
+                for (var r = 0; r < resourceCount; r++)
+                {
+                    var space = BinaryPrimitives.ReadUInt32LittleEndian(part[(offset + 8 + r * entrySize + 4)..]);
+                    if (space is BindlessResources.TextureRegisterSpace or BindlessResources.BufferRegisterSpace)
+                        return true;
+                }
+                return false;
+            }
+            return null;
+        }
+
         /// <summary>Builds a Root Signature 1.1 for graphics, compute or ray tracing pipelines, adding volatile bindless tables when needed.</summary>
         internal static ComPtr<ID3D12RootSignature> BuildRootSignature(
-            GraphicsDevice graphicsDevice, EffectReflection effectReflection, RootSignature rootSignature, bool allowInputAssembler,
+            GraphicsDevice graphicsDevice, EffectBytecode effectBytecode, RootSignature rootSignature, bool allowInputAssembler,
             out int[] srvBindCountPerLayout, out int[] samplerBindCountPerLayout,
             out int bindlessTexturesRootParam, out int bindlessBuffersRootParam)
         {
+            var effectReflection = effectBytecode.Reflection;
             var tempAllocations = new List<nint>();
             try
             {
@@ -570,7 +616,7 @@ namespace Stride.Graphics
 
                 bindlessTexturesRootParam = -1;
                 bindlessBuffersRootParam = -1;
-                if (effectReflection.UsesBindlessResources)
+                if (DxilUsesBindlessDescriptorSets(effectBytecode))
                 {
                     if (graphicsDevice.Features.BindlessTier == BindlessTier.None)
                         throw new NotSupportedException("This effect reads bindless resource tables, which are not supported on this device.");
