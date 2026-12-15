@@ -275,15 +275,23 @@ namespace Stride.Graphics
         {
             FlushResourceBarriers();
             var scratch = shaderBindingTable.IndirectDescBuffer;
-            // Copy 12-byte (Width, Height, Depth) from caller's indirect buffer into DispatchRaysDesc tail
+            var arguments = indirectArgumentsBuffer.NativeResource;
+            // Copy 12-byte (Width, Height, Depth) from caller's indirect buffer into DispatchRaysDesc tail.
+            // The caller left its buffer as an indirect argument, which the copy reads as a source in between.
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
                                            D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
                                            D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopyDest);
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, arguments.Handle,
+                                           D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
+                                           D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopySource);
             NativeCommandList.CopyBufferRegion(scratch, (ulong)ShaderBindingTable.IndirectDimensionsOffset,
-                                               indirectArgumentsBuffer.NativeResource, (ulong)offsetInBytes, 12);
+                                               arguments, (ulong)offsetInBytes, 12);
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
                                            D3D12BarrierSync.Copy, D3D12BarrierSync.ExecuteIndirect,
                                            D3D12BarrierAccess.CopyDest, D3D12BarrierAccess.IndirectArgument);
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, arguments.Handle,
+                                           D3D12BarrierSync.Copy, D3D12BarrierSync.ExecuteIndirect,
+                                           D3D12BarrierAccess.CopySource, D3D12BarrierAccess.IndirectArgument);
             NativeCommandList.ExecuteIndirect(GraphicsDevice.DispatchRaysCommandSignature, 1, scratch, 0, (ID3D12Resource*)null, 0);
         }
     }
