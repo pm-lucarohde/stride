@@ -73,7 +73,11 @@ public partial struct GraphicsDeviceFeatures
                                 support.MaxPerStageUpdateAfterBindResources);
         var buffers = Math.Min(Math.Min(support.MaxPerStageDescriptorUpdateAfterBindStorageBuffers, support.MaxDescriptorSetUpdateAfterBindStorageBuffers),
                                support.MaxPerStageUpdateAfterBindResources);
-        return new(tier, (int)Math.Min(textures, int.MaxValue), (int)Math.Min(buffers, int.MaxValue), detail);
+        var maxTextures = (int)Math.Min(textures, int.MaxValue);
+        var maxBuffers = (int)Math.Min(buffers, int.MaxValue);
+        if (BindlessResources.GetTableCapacity(maxTextures) == 0 || BindlessResources.GetTableCapacity(maxBuffers) == 0)
+            return new(BindlessTier.None, 0, 0, "descriptor limits too small for bindless tables");
+        return new(tier, maxTextures, maxBuffers, detail);
     }
 
     internal static BindlessSupport GetD3D12BindlessSupport(int resourceBindingTier)
