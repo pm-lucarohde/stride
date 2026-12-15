@@ -19,6 +19,10 @@ internal static class AccelerationStructureValidation
         if (inputs.Level is not (AccelerationStructureLevel.Bottom or AccelerationStructureLevel.Top))
             throw new ArgumentOutOfRangeException("inputs.Level", inputs.Level, "Use AccelerationStructureLevel.Bottom or Top.");
 
+        const AccelerationStructureBuildFlags preferBoth = AccelerationStructureBuildFlags.PreferFastTrace | AccelerationStructureBuildFlags.PreferFastBuild;
+        if ((inputs.Flags & preferBoth) == preferBoth)
+            throw new ArgumentException($"Use {nameof(AccelerationStructureBuildFlags.PreferFastTrace)} or {nameof(AccelerationStructureBuildFlags.PreferFastBuild)}, not both.", "inputs.Flags");
+
         if (inputs.Level == AccelerationStructureLevel.Top)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(inputs.InstanceCount, "inputs.InstanceCount");
@@ -36,6 +40,8 @@ internal static class AccelerationStructureValidation
 
         foreach (ref readonly var geometry in geometries.AsSpan())
         {
+            if (geometry.Type != geometries[0].Type)
+                throw new ArgumentException("The geometries of a bottom-level structure must be all triangles or all boxes.", "inputs.Geometries");
             if (geometry.Type == RayTracingGeometryType.Triangles)
                 CheckTriangles(in geometry.Triangles, checkBuffers, device);
             else if (geometry.Type == RayTracingGeometryType.Aabbs)
@@ -45,10 +51,30 @@ internal static class AccelerationStructureValidation
         }
     }
 
-    /// <summary>
-    ///   Checks a build: its inputs, its destination and update source, and its scratch memory.
-    /// </summary>
-    public static void CheckBuild(GraphicsDevice device, in AccelerationStructureBuildDescription build)
+    /// <summary>Checks builds recorded together: each one, and that they share no destination and no scratch memory.</summary>
+    public static void CheckBuilds(GraphicsDevice device, ReadOnlySpan<AccelerationStructureBuildDescription> builds)
+    {
+        Span<long> scratchSizes = builds.Length <= 64 ? stackalloc long[builds.Length] : new long[builds.Length];
+        for (int i = 0; i < builds.Length; i++)
+            scratchSizes[i] = CheckBuild(device, in builds[i]);
+
+        for (int i = 0; i < builds.Length; i++)
+        {
+            ref readonly var build = ref builds[i];
+            for (int j = i + 1; j < builds.Length; j++)
+            {
+                ref readonly var other = ref builds[j];
+                if (build.Destination == other.Destination || build.Destination == other.UpdateSource || other.Destination == build.UpdateSource)
+                    throw new ArgumentException($"Builds {i} and {j} write the same structure, or one reads what the other writes: record them in separate calls.", nameof(builds));
+                if (build.ScratchBuffer == other.ScratchBuffer
+                    && build.ScratchOffset < other.ScratchOffset + scratchSizes[j] && other.ScratchOffset < build.ScratchOffset + scratchSizes[i])
+                    throw new ArgumentException($"Builds {i} and {j} use overlapping scratch memory, which they would overwrite as they run in parallel.", nameof(builds));
+            }
+        }
+    }
+
+    /// <summary>Checks a build: its inputs, its destination and update source, and its scratch memory, whose size it returns.</summary>
+    public static long CheckBuild(GraphicsDevice device, in AccelerationStructureBuildDescription build)
     {
         CheckInputs(in build.Inputs, checkBuffers: true, device);
 
@@ -56,13 +82,22 @@ internal static class AccelerationStructureValidation
         if (build.Destination.Level != build.Inputs.Level)
             throw new ArgumentException($"The destination is a {build.Destination.Level}-level structure, the inputs are {build.Inputs.Level}-level.", "build.Destination");
 
+        var sizes = device.GetAccelerationStructureBuildSizes(in build.Inputs);
+        long scratchSize;
         if (build.UpdateSource is { } source)
         {
             CheckStructure(source, device, "build.UpdateSource");
-            if (!build.Inputs.Flags.HasFlag(AccelerationStructureBuildFlags.AllowUpdate))
-                throw new ArgumentException($"An update needs inputs with {nameof(AccelerationStructureBuildFlags.AllowUpdate)}, as in the build of the source.", "build.UpdateSource");
+            if (!build.Inputs.Flags.HasFlag(AccelerationStructureBuildFlags.AllowUpdate) || source.BuildFlags is not { } sourceFlags || !sourceFlags.HasFlag(AccelerationStructureBuildFlags.AllowUpdate))
+                throw new ArgumentException($"An update needs a source built with {nameof(AccelerationStructureBuildFlags.AllowUpdate)}, and the same flag in its inputs.", "build.UpdateSource");
             if (source.Level != build.Inputs.Level)
                 throw new ArgumentException($"The update source is a {source.Level}-level structure, the inputs are {build.Inputs.Level}-level.", "build.UpdateSource");
+            scratchSize = sizes.UpdateScratchSize;
+        }
+        else
+        {
+            if (build.Destination.SizeInBytes < sizes.AccelerationStructureSize)
+                throw new ArgumentException($"The destination has {build.Destination.SizeInBytes} bytes; these inputs need {sizes.AccelerationStructureSize}.", "build.Destination");
+            scratchSize = sizes.BuildScratchSize;
         }
 
         CheckResource(build.ScratchBuffer, device, "build.ScratchBuffer");
@@ -70,8 +105,9 @@ internal static class AccelerationStructureValidation
             throw new ArgumentException($"The scratch Buffer must be a Default Buffer with {nameof(BufferFlags.UnorderedAccess)}.", "build.ScratchBuffer");
         if (build.ScratchOffset < 0 || build.ScratchOffset % AccelerationStructure.ScratchAlignment != 0)
             throw new ArgumentException($"The scratch offset must be a multiple of {AccelerationStructure.ScratchAlignment} (it is {build.ScratchOffset}).", "build.ScratchOffset");
-        if (build.ScratchOffset >= build.ScratchBuffer.SizeInBytes)
-            throw new ArgumentOutOfRangeException("build.ScratchOffset", build.ScratchOffset, $"The scratch offset must be inside the {build.ScratchBuffer.SizeInBytes}-byte Buffer.");
+        if (build.ScratchOffset + scratchSize > build.ScratchBuffer.SizeInBytes)
+            throw new ArgumentOutOfRangeException("build.ScratchOffset", build.ScratchOffset, $"The build needs {scratchSize} scratch bytes at offset {build.ScratchOffset}, which exceeds the {build.ScratchBuffer.SizeInBytes}-byte Buffer.");
+        return scratchSize;
     }
 
     internal static void CheckStructure(AccelerationStructure structure, GraphicsDevice device, string name)

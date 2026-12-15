@@ -148,6 +148,42 @@ namespace Stride.Graphics.Tests
                     Assert.Throws<ArgumentException>(() => commandList.BuildAccelerationStructure(in misaligned));
                     var update = build with { UpdateSource = structure };
                     Assert.Throws<ArgumentException>(() => commandList.BuildAccelerationStructure(in update));
+
+                    // Memory the GPU would write past, and builds that would overwrite each other
+                    using var smallScratch = NewScratchBuffer(device, AccelerationStructure.ScratchAlignment);
+                    if (sizes.BuildScratchSize > AccelerationStructure.ScratchAlignment)
+                        Assert.Throws<ArgumentOutOfRangeException>(() => commandList.BuildAccelerationStructure(build with { ScratchBuffer = smallScratch }));
+                    using var smallStructure = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, 1);
+                    Assert.Throws<ArgumentException>(() => commandList.BuildAccelerationStructure(build with { Destination = smallStructure }));
+                    using var otherStructure = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, sizes.AccelerationStructureSize);
+                    Assert.Throws<ArgumentException>(() => commandList.BuildAccelerationStructures([build, build with { Destination = otherStructure }]));
+                    Assert.Throws<ArgumentException>(() => commandList.BuildAccelerationStructures([build, build]));
+
+                    // Copies and size queries need a built source, compaction needs it built with AllowCompaction
+                    Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(otherStructure, structure, AccelerationStructureCopyMode.Clone));
+                    commandList.BuildAccelerationStructure(in build);
+                    Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(otherStructure, structure, AccelerationStructureCopyMode.Compact));
+                    Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(smallStructure, structure, AccelerationStructureCopyMode.Clone));
+                    using var sizesBuffer = Buffer.New(device, 8, BufferFlags.None, GraphicsResourceUsage.Default);
+                    Assert.Throws<ArgumentException>(() => commandList.WriteAccelerationStructureCompactedSizes([structure], sizesBuffer));
+                });
+        }
+
+        [SkippableFact]
+        public void BuildsEmptyBoxGeometryWithoutBuffer()
+        {
+            PerformTest(
+                game =>
+                {
+                    var device = game.GraphicsDevice;
+                    Skip.IfNot(device.HasAccelerationStructures, "The device has no hardware ray tracing.");
+
+                    var inputs = AccelerationStructureInputs.BottomLevel(AccelerationStructureBuildFlags.None,
+                        RayTracingGeometryDescription.FromAabbs(new RayTracingAabbs { Count = 0, Stride = 24 }));
+                    var sizes = device.GetAccelerationStructureBuildSizes(in inputs);
+                    using var structure = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, Math.Max(sizes.AccelerationStructureSize, 1));
+                    using var scratch = NewScratchBuffer(device, Math.Max(sizes.BuildScratchSize, AccelerationStructure.ScratchAlignment));
+                    game.GraphicsContext.CommandList.BuildAccelerationStructure(new AccelerationStructureBuildDescription { Inputs = inputs, Destination = structure, ScratchBuffer = scratch });
                 });
         }
 
@@ -258,6 +294,18 @@ namespace Stride.Graphics.Tests
                 }));
 
             Assert.Throws<ArgumentException>(() => AccelerationStructureValidation.CheckInputs(in inputs, checkBuffers: false));
+        }
+
+        [Fact]
+        public void MixedGeometryTypesAndBothPreferFlagsThrow()
+        {
+            var mixed = AccelerationStructureInputs.BottomLevel(AccelerationStructureBuildFlags.None,
+                RayTracingGeometryDescription.FromTriangles(new RayTracingTriangles { VertexStride = 12, VertexCount = 3, VertexFormat = PixelFormat.R32G32B32_Float }),
+                RayTracingGeometryDescription.FromAabbs(new RayTracingAabbs { Count = 1, Stride = 24 }));
+            Assert.Throws<ArgumentException>(() => AccelerationStructureValidation.CheckInputs(in mixed, checkBuffers: false));
+
+            var both = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace | AccelerationStructureBuildFlags.PreferFastBuild, instanceBuffer: null, instanceCount: 0);
+            Assert.Throws<ArgumentException>(() => AccelerationStructureValidation.CheckInputs(in both, checkBuffers: false));
         }
 
         [Fact]

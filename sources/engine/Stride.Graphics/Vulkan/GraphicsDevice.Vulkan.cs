@@ -92,6 +92,7 @@ namespace Stride.Graphics
         internal uint ShaderGroupBaseAlignment;
         internal uint MaxShaderGroupStride;
         internal bool HasIndirectDispatchRays;
+        internal ulong MaxStorageBufferRange;
 
         /// <summary>
         ///   Whether the device can create and build acceleration structures.
@@ -305,6 +306,36 @@ namespace Stride.Graphics
                     var extension = System.Text.Encoding.UTF8.GetString(length >= 0 ? text[..length] : text);
                     if (extension.StartsWith(TightStructuredBufferMarker, StringComparison.Ordinal))
                         return extension[TightStructuredBufferMarker.Length..].Trim();
+                }
+                i += wordCount;
+            }
+            return null;
+        }
+
+        /// <summary>A capability that a SPIR-V module declares but whose device feature is off, or null.</summary>
+        internal string MissingShaderCapability(ReadOnlySpan<byte> spirv)
+        {
+            const int opCapability = 17, opFunction = 54;
+            var words = MemoryMarshal.Cast<byte, uint>(spirv);
+            for (var i = 5; i < words.Length;)
+            {
+                var op = words[i] & 0xFFFF;
+                var wordCount = (int)(words[i] >> 16);
+                if (wordCount == 0 || op == opFunction || i + wordCount > words.Length)
+                    break;
+                if (op == opCapability && wordCount == 2)
+                {
+                    var missing = words[i + 1] switch
+                    {
+                        4472 when (GpuRayTracing.Support & RayTracingSupport.Inline) == 0 => "RayQueryKHR (inline ray tracing)",
+                        4479 when (GpuRayTracing.Support & RayTracingSupport.Pipeline) == 0 => "RayTracingKHR (ray tracing pipelines)",
+                        5302 when GpuBindless.Tier == BindlessTier.None => "RuntimeDescriptorArray (bindless tables)",
+                        5307 or 5308 when GpuBindless.Tier != BindlessTier.NonUniform => "non-uniform indexing of bindless tables (NonUniformResourceIndex)",
+                        5309 => "non-uniform indexing of storage image arrays",
+                        _ => null,
+                    };
+                    if (missing is not null)
+                        return missing;
                 }
                 i += wordCount;
             }
@@ -577,6 +608,7 @@ namespace Stride.Graphics
             NativeInstanceApi.vkGetPhysicalDeviceProperties(NativePhysicalDevice, out var physicalDeviceProperties);
             ConstantBufferDataPlacementAlignment = (int)physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
             TimestampFrequency = (long)(1.0e9 / physicalDeviceProperties.limits.timestampPeriod); // Resolution in nanoseconds
+            MaxStorageBufferRange = physicalDeviceProperties.limits.maxStorageBufferRange;
 
             // Apple's paravirtual Metal driver (macOS VMs, such as CI runners) can free the answer of a texture size query
             // while another thread still reads it, when several threads ask at once. MoltenVK asks in vkCreateImage.

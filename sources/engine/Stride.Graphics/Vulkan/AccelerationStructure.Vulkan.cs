@@ -177,7 +177,7 @@ namespace Stride.Graphics
                         sType = VkStructureType.AccelerationStructureGeometryAabbsDataKHR,
                         stride = (ulong) geometry.Aabbs.Stride,
                     };
-                    if (withAddresses)
+                    if (withAddresses && geometry.Aabbs.Buffer is not null)
                         data.data.deviceAddress = geometry.Aabbs.Buffer.GetDeviceAddress() + (ulong) geometry.Aabbs.Offset;
 
                     native.geometryType = VkGeometryTypeKHR.Aabbs;

@@ -118,6 +118,12 @@ public sealed unsafe partial class BindlessResources
         GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 1, &write, 0, null);
     }
 
+    partial void CheckBufferSize(Buffer buffer)
+    {
+        if ((ulong)buffer.SizeInBytes > GraphicsDevice.MaxStorageBufferRange)
+            throw new ArgumentException($"Buffer '{buffer.Name}' has {buffer.SizeInBytes} bytes; a table entry reaches at most {GraphicsDevice.MaxStorageBufferRange} on this device.", nameof(buffer));
+    }
+
     private partial void WriteBufferImpl(int index, Buffer buffer)
     {
         var bufferInfo = new VkDescriptorBufferInfo { buffer = buffer.NativeBuffer, offset = 0, range = VK_WHOLE_SIZE };

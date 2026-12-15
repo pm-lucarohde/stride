@@ -438,6 +438,8 @@ namespace Stride.Graphics
             var shaderBytecode = stages[0].Data;
             if (!device.SupportsScalarBlockLayout && GraphicsDevice.TightStructuredBuffers(shaderBytecode) is { } tightBuffers)
                 throw new NotSupportedException($"Vulkan: structured buffer(s) {tightBuffers} use Direct3D's tight layout (float3 elements, or a size that is not a multiple of 16), which needs the Vulkan scalarBlockLayout feature; this device doesn't support it.");
+            if (device.MissingShaderCapability(shaderBytecode) is { } capability)
+                throw new NotSupportedException($"Vulkan: the shader uses {capability}, which Stride doesn't enable on this device ({device.Adapter?.Description}).");
             device.CheckResult(device.NativeDeviceApi.vkCreateShaderModule(device.NativeDevice, shaderBytecode, allocator: null, out var shaderModule));
             try
             {

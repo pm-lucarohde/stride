@@ -30,6 +30,9 @@ public partial class AccelerationStructure : GraphicsResource
     /// </summary>
     public ulong DeviceAddress { get; }
 
+    /// <summary>Gets the flags of the last build or copy recorded into the structure, or null before the first.</summary>
+    internal AccelerationStructureBuildFlags? BuildFlags { get; set; }
+
     /// <summary>Creates an empty acceleration structure, to be built with <see cref="CommandList.BuildAccelerationStructures"/>.</summary>
     /// <param name="sizeInBytes">The size, from <see cref="GraphicsDevice.GetAccelerationStructureBuildSizes"/> or a compacted size.</param>
     /// <exception cref="NotSupportedException">The device has no hardware ray tracing.</exception>

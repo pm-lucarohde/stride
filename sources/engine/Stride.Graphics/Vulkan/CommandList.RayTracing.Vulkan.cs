@@ -230,6 +230,7 @@ namespace Stride.Graphics
                 ThrowCommandListClosed();
             if (activeRayTracingPipeline is null)
                 throw new InvalidOperationException("DispatchRays requires a bound RayTracingPipelineState.");
+            ObjectDisposedException.ThrowIf(activeRayTracingPipeline.LifetimeState == GraphicsResourceLifetimeState.Destroyed || activeRayTracingPipeline.NativePipeline == VkPipeline.Null, activeRayTracingPipeline);
             if (shaderBindingTable.PipelineState != activeRayTracingPipeline)
                 throw new ArgumentException("The ShaderBindingTable was created for a different RayTracingPipelineState.", nameof(shaderBindingTable));
 

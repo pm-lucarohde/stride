@@ -15,6 +15,9 @@ public sealed partial class BindlessResources
     internal const int MaxTableCapacity = 65536;
 
     private readonly Table textures, buffers;
+
+    /// <summary>Throws when the backend can't describe the whole buffer in one table entry.</summary>
+    partial void CheckBufferSize(Buffer buffer);
     private readonly object writeLock = new();
 
     internal BindlessResources(GraphicsDevice device)
@@ -66,6 +69,7 @@ public sealed partial class BindlessResources
             throw new ArgumentException($"Buffer '{buffer.Name}' is not a structured, raw, vertex or index buffer: shaders read the bindless buffer table as ByteAddressBuffer or StructuredBuffer<T>.", nameof(buffer));
         if (buffer.SizeInBytes <= 0)
             throw new ArgumentException($"Buffer '{buffer.Name}' is empty and cannot be added to the bindless buffer table.", nameof(buffer));
+        CheckBufferSize(buffer);
 
         lock (writeLock)
         {
