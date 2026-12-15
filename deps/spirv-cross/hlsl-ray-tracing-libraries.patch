@@ -1,0 +1,566 @@
+diff --git a/spirv_cross_c.h b/spirv_cross_c.h
+index 01dc41d2..e93ae785 100644
+--- a/spirv_cross_c.h
++++ b/spirv_cross_c.h
+@@ -595,6 +595,8 @@ typedef unsigned spvc_hlsl_binding_flags;
+ 
+ #define SPVC_HLSL_PUSH_CONSTANT_DESC_SET (~(0u))
+ #define SPVC_HLSL_PUSH_CONSTANT_BINDING (0)
++#define SPVC_HLSL_SHADER_RECORD_DESC_SET (~(1u))
++#define SPVC_HLSL_SHADER_RECORD_BINDING (0)
+ 
+ /* Maps to C++ API. */
+ typedef struct spvc_hlsl_resource_binding_mapping
+diff --git a/spirv_glsl.cpp b/spirv_glsl.cpp
+index f3260b59..0696ef3f 100644
+--- a/spirv_glsl.cpp
++++ b/spirv_glsl.cpp
+@@ -20029,11 +20029,11 @@ BlockID CompilerGLSL::emit_block_chain_inner(SPIRBlock &block)
+ 	}
+ 
+ 	case SPIRBlock::IgnoreIntersection:
+-		statement("ignoreIntersectionEXT;");
++		statement(backend.ignore_intersection_terminator);
+ 		break;
+ 
+ 	case SPIRBlock::TerminateRay:
+-		statement("terminateRayEXT;");
++		statement(backend.terminate_ray_terminator);
+ 		break;
+ 
+ 	case SPIRBlock::EmitMeshTasks:
+diff --git a/spirv_glsl.hpp b/spirv_glsl.hpp
+index 4a837f8d..867859b4 100644
+--- a/spirv_glsl.hpp
++++ b/spirv_glsl.hpp
+@@ -648,6 +648,8 @@ protected:
+ 		const char *nonuniform_qualifier = "nonuniformEXT";
+ 		const char *boolean_mix_function = "mix";
+ 		const char *printf_function = "debugPrintfEXT";
++		const char *ignore_intersection_terminator = "ignoreIntersectionEXT;";
++		const char *terminate_ray_terminator = "terminateRayEXT;";
+ 		const char *cooperative_matrix_element_access = "";
+ 		std::string constant_null_initializer = "";
+ 		SPIRType::BaseType boolean_in_struct_remapped_type = SPIRType::Boolean;
+diff --git a/spirv_hlsl.cpp b/spirv_hlsl.cpp
+index 05fdcd9e..9e6f1487 100644
+--- a/spirv_hlsl.cpp
++++ b/spirv_hlsl.cpp
+@@ -1230,8 +1230,80 @@ void CompilerHLSL::emit_interface_block_in_struct(const SPIRVariable &var, unord
+ 	}
+ }
+ 
++static bool is_ray_tracing_intrinsic_builtin(BuiltIn builtin)
++{
++	switch (builtin)
++	{
++	case BuiltInLaunchIdKHR:
++	case BuiltInLaunchSizeKHR:
++	case BuiltInWorldRayOriginKHR:
++	case BuiltInWorldRayDirectionKHR:
++	case BuiltInObjectRayOriginKHR:
++	case BuiltInObjectRayDirectionKHR:
++	case BuiltInRayTminKHR:
++	case BuiltInRayTmaxKHR:
++	case BuiltInInstanceCustomIndexKHR:
++	case BuiltInInstanceId:
++	case BuiltInPrimitiveId:
++	case BuiltInRayGeometryIndexKHR:
++	case BuiltInHitKindKHR:
++	case BuiltInIncomingRayFlagsKHR:
++	case BuiltInObjectToWorldKHR:
++	case BuiltInWorldToObjectKHR:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static const char *ray_tracing_builtin_intrinsic(BuiltIn builtin)
++{
++	switch (builtin)
++	{
++	case BuiltInLaunchIdKHR:
++		return "DispatchRaysIndex()";
++	case BuiltInLaunchSizeKHR:
++		return "DispatchRaysDimensions()";
++	case BuiltInWorldRayOriginKHR:
++		return "WorldRayOrigin()";
++	case BuiltInWorldRayDirectionKHR:
++		return "WorldRayDirection()";
++	case BuiltInObjectRayOriginKHR:
++		return "ObjectRayOrigin()";
++	case BuiltInObjectRayDirectionKHR:
++		return "ObjectRayDirection()";
++	case BuiltInRayTminKHR:
++		return "RayTMin()";
++	case BuiltInRayTmaxKHR:
++		return "RayTCurrent()";
++	case BuiltInInstanceCustomIndexKHR:
++		return "InstanceID()";
++	case BuiltInInstanceId:
++		return "InstanceIndex()";
++	case BuiltInPrimitiveId:
++		return "PrimitiveIndex()";
++	case BuiltInRayGeometryIndexKHR:
++		return "GeometryIndex()";
++	case BuiltInHitKindKHR:
++		return "HitKind()";
++	case BuiltInIncomingRayFlagsKHR:
++		return "RayFlags()";
++	// SPIR-V's 4-column, 3-row matrix is a float4x3 in this backend.
++	case BuiltInObjectToWorldKHR:
++		return "ObjectToWorld4x3()";
++	case BuiltInWorldToObjectKHR:
++		return "WorldToObject4x3()";
++	default:
++		return nullptr;
++	}
++}
++
++
+ std::string CompilerHLSL::builtin_to_glsl(BuiltIn builtin, StorageClass storage)
+ {
++	if (is_ray_tracing_stage() && is_ray_tracing_intrinsic_builtin(builtin))
++		return ray_tracing_builtin_intrinsic(builtin);
++
+ 	switch (builtin)
+ 	{
+ 	case BuiltInPosition:
+@@ -1322,6 +1394,10 @@ void CompilerHLSL::emit_builtin_variables()
+ 	builtins.for_each_bit([&](uint32_t i) {
+ 		auto builtin = static_cast<BuiltIn>(i);
+ 
++		// Ray tracing system values are intrinsic calls.
++		if (is_ray_tracing_stage() && is_ray_tracing_intrinsic_builtin(builtin))
++			return;
++
+ 		string init_expr;
+ 		auto init_itr = builtin_to_initializer.find(builtin);
+ 		if (init_itr != builtin_to_initializer.end())
+@@ -1737,7 +1813,8 @@ void CompilerHLSL::replace_illegal_names()
+ 		"Texture3D", "TextureCube", "TextureCubeArray", "true", "typedef", "triangle",
+ 		"triangleadj", "TriangleStream", "uint", "uniform", "unorm", "unsigned",
+ 		"vector", "vertexfragment", "VertexShader", "vertices", "void", "volatile", "while",
+-		"signed", "dx"
++		"signed", "dx",
++		"BuiltInTriangleIntersectionAttributes", "RayDesc", "RaytracingAccelerationStructure",
+ 	};
+ 
+ 	CompilerGLSL::replace_illegal_names(keywords);
+@@ -1784,7 +1861,8 @@ void CompilerHLSL::emit_resources()
+ 	ir.for_each_typed_id<SPIRVariable>([&](uint32_t, SPIRVariable &var) {
+ 		auto &type = this->get<SPIRType>(var.basetype);
+ 
+-		bool is_block_storage = type.storage == StorageClassStorageBuffer || type.storage == StorageClassUniform;
++		bool is_block_storage = type.storage == StorageClassStorageBuffer || type.storage == StorageClassUniform ||
++		                        type.storage == StorageClassShaderRecordBufferKHR;
+ 		bool has_block_flags = ir.meta[type.self].decoration.decoration_flags.get(DecorationBlock) ||
+ 		                       ir.meta[type.self].decoration.decoration_flags.get(DecorationBufferBlock);
+ 
+@@ -1968,7 +2046,10 @@ void CompilerHLSL::emit_resources()
+ 	// A geometry shader's signature always takes the input array, even when the shader reads no input.
+ 	bool is_geometry = get_entry_point().model == ExecutionModelGeometry;
+ 
+-	if (!input_variables.empty() || !input_builtins.empty() || is_geometry)
++	// Ray tracing stages take their inputs as parameters and intrinsics.
++	const bool is_ray_tracing = is_ray_tracing_stage();
++
++	if (!is_ray_tracing && (!input_variables.empty() || !input_builtins.empty() || is_geometry))
+ 	{
+ 		require_input = true;
+ 		statement("struct SPIRV_Cross_Input");
+@@ -2009,7 +2090,7 @@ void CompilerHLSL::emit_resources()
+ 	}
+ 
+ 	const bool is_mesh_shader = execution.model == ExecutionModelMeshEXT;
+-	if (!output_variables.empty() || !active_output_builtins.empty())
++	if (!is_ray_tracing && (!output_variables.empty() || !active_output_builtins.empty()))
+ 	{
+ 		sort(output_variables.begin(), output_variables.end(), variable_compare);
+ 		require_output = !(is_mesh_shader || execution.model == ExecutionModelGeometry);
+@@ -3410,7 +3491,15 @@ void CompilerHLSL::emit_function_prototype(SPIRFunction &func, const Bitset &ret
+ 		decl = "void ";
+ 	}
+ 
+-	if (is_entry_point)
++	if (is_entry_point && is_ray_tracing_stage())
++	{
++		static const char *const stage_names[] = { "raygeneration", "intersection", "anyhit",
++			                                         "closesthit",    "miss",         "callable" };
++		statement("[shader(\"", stage_names[get_execution_model() - ExecutionModelRayGenerationKHR], "\")]");
++		decl += get_entry_point().name;
++		processing_entry_point = true;
++	}
++	else if (is_entry_point)
+ 	{
+ 		decl += get_inner_entry_point_name();
+ 		processing_entry_point = true;
+@@ -4844,8 +4933,9 @@ string CompilerHLSL::to_resource_binding(const SPIRVariable &var)
+ {
+ 	const auto &type = get<SPIRType>(var.basetype);
+ 
+-	// We can remap push constant blocks, even if they don't have any binding decoration.
+-	if (type.storage != StorageClassPushConstant && !has_decoration(var.self, DecorationBinding))
++	// We can remap push constant and shader record blocks, even if they don't have any binding decoration.
++	if (type.storage != StorageClassPushConstant && type.storage != StorageClassShaderRecordBufferKHR &&
++	    !has_decoration(var.self, DecorationBinding))
+ 		return "";
+ 
+ 	char space = '\0';
+@@ -4913,6 +5003,11 @@ string CompilerHLSL::to_resource_binding(const SPIRVariable &var)
+ 			space = 'b'; // Constant buffers
+ 			resource_flags = HLSL_BINDING_AUTO_PUSH_CONSTANT_BIT;
+ 		}
++		else if (storage == StorageClassShaderRecordBufferKHR)
++		{
++			space = 'b'; // Local root constants
++			resource_flags = HLSL_BINDING_AUTO_CBV_BIT;
++		}
+ 		else if (storage == StorageClassStorageBuffer)
+ 		{
+ 			// UAV or SRV depending on readonly flag.
+@@ -4934,6 +5029,11 @@ string CompilerHLSL::to_resource_binding(const SPIRVariable &var)
+ 	uint32_t desc_set =
+ 	    resource_flags == HLSL_BINDING_AUTO_PUSH_CONSTANT_BIT ? ResourceBindingPushConstantDescriptorSet : 0u;
+ 	uint32_t binding = resource_flags == HLSL_BINDING_AUTO_PUSH_CONSTANT_BIT ? ResourceBindingPushConstantBinding : 0u;
++	if (type.storage == StorageClassShaderRecordBufferKHR)
++	{
++		desc_set = ResourceBindingShaderRecordDescriptorSet;
++		binding = ResourceBindingShaderRecordBinding;
++	}
+ 
+ 	if (has_decoration(var.self, DecorationBinding))
+ 		binding = get_decoration(var.self, DecorationBinding);
+@@ -5000,6 +5100,8 @@ string CompilerHLSL::to_resource_register(HLSLBindingFlagBits flag, char space,
+ 		// so, declare without register binding.
+ 		if (flag == HLSL_BINDING_AUTO_PUSH_CONSTANT_BIT && space_set == ResourceBindingPushConstantDescriptorSet)
+ 			return "";
++		if (space_set == ResourceBindingShaderRecordDescriptorSet)
++			return "";
+ 
+ 		if (hlsl_options.shader_model >= 51)
+ 			return join(" : register(", space, binding, ", space", space_set, ")");
+@@ -7396,6 +7498,29 @@ void CompilerHLSL::emit_instruction(const Instruction &instruction)
+ 			SPIRV_CROSS_THROW("Rasterizer order views require Shader Model 5.1.");
+ 		break; // Nothing to do in the body
+ 
++	case OpTraceRayKHR:
++		emit_trace_ray(ops);
++		break;
++
++	case OpExecuteCallableKHR:
++		flush_variable_declaration(ops[1]);
++		statement("CallShader(", to_expression(ops[0]), ", ", to_expression(ops[1]), ");");
++		register_write(ops[1]);
++		break;
++
++	case OpReportIntersectionKHR:
++	{
++		uint32_t attributes = ray_tracing_hit_attribute_variable();
++		if (!attributes)
++			SPIRV_CROSS_THROW("ReportIntersectionKHR needs a HitAttributeKHR variable in the entry point interface.");
++		forced_temporaries.insert(ops[1]);
++		emit_op(ops[0], ops[1],
++		        join("ReportHit(", to_expression(ops[2]), ", ", to_expression(ops[3]), ", ", to_expression(attributes), ")"),
++		        false);
++		flush_control_dependent_expressions(current_emitting_block->self);
++		break;
++	}
++
+ 	case OpRayQueryInitializeKHR:
+ 	{
+ 		flush_variable_declaration(ops[0]);
+@@ -7815,6 +7940,8 @@ string CompilerHLSL::compile()
+ 	backend.force_merged_mesh_block = get_execution_model() == ExecutionModelMeshEXT;
+ 	backend.force_gl_in_out_block = backend.force_merged_mesh_block;
+ 	backend.supports_empty_struct = hlsl_options.shader_model <= 30;
++	backend.ignore_intersection_terminator = "IgnoreHit();";
++	backend.terminate_ray_terminator = "AcceptHitAndEndSearch();";
+ 
+ 	// SM 4.1 does not support precise for some reason.
+ 	backend.support_precise_qualifier = hlsl_options.shader_model >= 50 || hlsl_options.shader_model == 40;
+@@ -7826,6 +7953,8 @@ string CompilerHLSL::compile()
+ 	build_function_control_flow_graphs_and_analyze();
+ 	validate_shader_model();
+ 	update_active_builtins();
++	if (is_ray_tracing_stage())
++		prepare_ray_tracing_stage();
+ 	analyze_image_and_sampler_usage();
+ 	analyze_interlocked_resource_usage();
+ 	if (get_execution_model() == ExecutionModelMeshEXT)
+@@ -7869,9 +7998,10 @@ string CompilerHLSL::compile()
+ 		else
+ 		{
+ 			emit_function(get<SPIRFunction>(ir.default_entry_point), Bitset());
++			// A ray tracing shader is its own entry point.
+ 			if (get_execution_model() == ExecutionModelTessellationControl)
+ 				emit_hlsl_tesc_entry_point();
+-			else
++			else if (!is_ray_tracing_stage())
+ 				emit_hlsl_entry_point();
+ 		}
+ 
+@@ -7880,7 +8010,7 @@ string CompilerHLSL::compile()
+ 
+ 	// Entry point in HLSL is always main() for the time being.
+ 	// Skip the rename for library modules; their exports keep their declared names.
+-	if (!ir.is_library_module)
++	if (!ir.is_library_module && !is_ray_tracing_stage())
+ 		get_entry_point().name = "main";
+ 
+ 	return buffer.str();
+@@ -8044,3 +8174,211 @@ void CompilerHLSL::cast_to_variable_store(uint32_t target_id, std::string &expr,
+ 	unrolled_expr += ")";
+ 	expr = std::move(unrolled_expr);
+ }
++
++bool CompilerHLSL::is_ray_tracing_stage() const
++{
++	switch (get_execution_model())
++	{
++	case ExecutionModelRayGenerationKHR:
++	case ExecutionModelIntersectionKHR:
++	case ExecutionModelAnyHitKHR:
++	case ExecutionModelClosestHitKHR:
++	case ExecutionModelMissKHR:
++	case ExecutionModelCallableKHR:
++		return true;
++	default:
++		return false;
++	}
++}
++
++bool CompilerHLSL::is_ray_tracing_parameter_variable(const SPIRVariable &var) const
++{
++	return var.storage == StorageClassIncomingRayPayloadKHR || var.storage == StorageClassIncomingCallableDataKHR ||
++	       (var.storage == StorageClassHitAttributeKHR && get_execution_model() != ExecutionModelIntersectionKHR);
++}
++
++uint32_t CompilerHLSL::ray_tracing_hit_attribute_variable() const
++{
++	for (auto id : get_entry_point().interface_variables)
++	{
++		auto *var = maybe_get<SPIRVariable>(id);
++		if (var && var->storage == StorageClassHitAttributeKHR)
++			return id;
++	}
++	return 0;
++}
++
++void CompilerHLSL::prepare_ray_tracing_stage()
++{
++	if (hlsl_options.shader_model < 63)
++		SPIRV_CROSS_THROW("Ray tracing shaders need shader model 6.3 or higher.");
++
++	// compile() may run again on the same compiler: the functions keep the parameters added the first time.
++	if (ray_tracing_prepared)
++		return;
++	ray_tracing_prepared = true;
++
++	auto model = get_execution_model();
++	uint32_t payload = 0;
++	uint32_t attributes = 0;
++	for (auto id : get_entry_point().interface_variables)
++	{
++		auto *var = maybe_get<SPIRVariable>(id);
++		if (!var)
++			continue;
++
++		if (var->storage == StorageClassIncomingRayPayloadKHR || var->storage == StorageClassIncomingCallableDataKHR)
++			payload = id;
++		else if (var->storage == StorageClassHitAttributeKHR && model != ExecutionModelIntersectionKHR)
++			attributes = id;
++	}
++
++	ir.for_each_typed_id<SPIRVariable>([&](uint32_t, SPIRVariable &var) {
++		// Outgoing payloads and callable data, and the attributes an intersection shader reports, are static globals.
++		if (var.storage == StorageClassRayPayloadKHR || var.storage == StorageClassCallableDataKHR ||
++		    (var.storage == StorageClassHitAttributeKHR && model == ExecutionModelIntersectionKHR))
++		{
++			if (find(global_variables.begin(), global_variables.end(), var.self) == global_variables.end())
++				global_variables.push_back(var.self);
++		}
++		else if (is_ray_tracing_parameter_variable(var))
++		{
++			// Function calls can write them through their parameters.
++			if (find(aliased_variables.begin(), aliased_variables.end(), var.self) == aliased_variables.end())
++				aliased_variables.push_back(var.self);
++		}
++	});
++
++	bool needs_payload = model == ExecutionModelAnyHitKHR || model == ExecutionModelClosestHitKHR ||
++	                     model == ExecutionModelMissKHR || model == ExecutionModelCallableKHR;
++	bool needs_attributes = model == ExecutionModelAnyHitKHR || model == ExecutionModelClosestHitKHR;
++	if (needs_payload && !payload)
++		SPIRV_CROSS_THROW("This ray tracing stage needs its incoming payload or callable data in the entry point interface.");
++	if (needs_attributes && !attributes)
++		SPIRV_CROSS_THROW("This ray tracing stage needs its hit attributes in the entry point interface.");
++
++	// The entry point signature is fixed: payload first, then hit attributes.
++	auto &entry = get<SPIRFunction>(ir.default_entry_point);
++	if (payload)
++		add_ray_tracing_parameter(entry, payload);
++	if (attributes)
++		add_ray_tracing_parameter(entry, attributes);
++
++	std::unordered_set<uint32_t> processed;
++	std::unordered_map<uint32_t, std::set<uint32_t>> used;
++	add_ray_tracing_parameters(ir.default_entry_point, processed, used);
++}
++
++void CompilerHLSL::add_ray_tracing_parameters(uint32_t func_id, std::unordered_set<uint32_t> &processed,
++                                              std::unordered_map<uint32_t, std::set<uint32_t>> &used)
++{
++	if (!processed.insert(func_id).second)
++		return;
++
++	auto &func = get<SPIRFunction>(func_id);
++	std::set<uint32_t> vars;
++	auto add = [&](uint32_t id) {
++		auto *var = maybe_get<SPIRVariable>(id);
++		if (var && is_ray_tracing_parameter_variable(*var))
++			vars.insert(id);
++	};
++
++	for (auto block : func.blocks)
++	{
++		for (auto &i : get<SPIRBlock>(block).ops)
++		{
++			auto ops = stream(i);
++			switch (static_cast<Op>(i.op))
++			{
++			case OpLoad:
++			case OpAccessChain:
++			case OpInBoundsAccessChain:
++			case OpPtrAccessChain:
++			case OpCopyObject:
++				add(ops[2]);
++				break;
++
++			case OpStore:
++			case OpCopyMemory:
++				add(ops[0]);
++				add(ops[1]);
++				break;
++
++			case OpSelect:
++				add(ops[3]);
++				add(ops[4]);
++				break;
++
++			case OpTraceRayKHR:
++				add(ops[10]);
++				break;
++
++			case OpExecuteCallableKHR:
++				add(ops[1]);
++				break;
++
++			case OpFunctionCall:
++			{
++				for (uint32_t arg = 3; arg < i.length; arg++)
++					add(ops[arg]);
++				add_ray_tracing_parameters(ops[2], processed, used);
++				auto &callee_vars = used[ops[2]];
++				vars.insert(callee_vars.begin(), callee_vars.end());
++				break;
++			}
++
++			default:
++				break;
++			}
++		}
++	}
++
++	used[func_id] = vars;
++
++	// The entry point already takes them, in the order DXR wants.
++	if (func_id != ir.default_entry_point)
++		for (auto id : vars)
++			add_ray_tracing_parameter(func, id);
++}
++
++void CompilerHLSL::add_ray_tracing_parameter(SPIRFunction &func, uint32_t var_id)
++{
++	// The body keeps using the variable: the parameter gets its name, as the call sites do.
++	if (get_name(var_id).empty())
++	{
++		auto storage = get<SPIRVariable>(var_id).storage;
++		set_name(var_id, storage == StorageClassHitAttributeKHR      ? "hitAttributes" :
++		                 storage == StorageClassIncomingCallableDataKHR ? "callableData" :
++		                                                                  "rayPayload");
++	}
++
++	// A Function pointer type, so the parameter is declared inout like any written pointer parameter.
++	SPIRType ptr_type = get<SPIRType>(get<SPIRVariable>(var_id).basetype);
++	ptr_type.storage = StorageClassFunction;
++	bool writable = get<SPIRVariable>(var_id).storage != StorageClassHitAttributeKHR;
++
++	uint32_t ids = ir.increase_bound_by(2);
++	auto &ptr = set<SPIRType>(ids, ptr_type);
++	ptr.self = ptr_type.self;
++	func.add_parameter(ids, ids + 1, true);
++	set<SPIRVariable>(ids + 1, ids, StorageClassFunction, 0, var_id);
++	ir.meta[ids + 1] = ir.meta[var_id];
++
++	auto &param = func.arguments.back();
++	param.read_count = 1;
++	param.write_count = writable ? 1 : 0;
++}
++
++void CompilerHLSL::emit_trace_ray(const uint32_t *ops)
++{
++	flush_variable_declaration(ops[10]);
++
++	auto ray_desc = get_unique_identifier();
++	statement("RayDesc ", ray_desc, " = {", to_expression(ops[6]), ", ", to_expression(ops[7]), ", ",
++	          to_expression(ops[8]), ", ", to_expression(ops[9]), "};");
++	statement("TraceRay(", to_non_uniform_aware_expression(ops[0]), ", ", to_expression(ops[1]), ", ",
++	          to_expression(ops[2]), ", ", to_expression(ops[3]), ", ", to_expression(ops[4]), ", ",
++	          to_expression(ops[5]), ", ", ray_desc, ", ", to_expression(ops[10]), ");");
++	register_write(ops[10]);
++	flush_control_dependent_expressions(current_emitting_block->self);
++}
+diff --git a/spirv_hlsl.hpp b/spirv_hlsl.hpp
+index 4eb70ea6..03e3fdd9 100644
+--- a/spirv_hlsl.hpp
++++ b/spirv_hlsl.hpp
+@@ -25,6 +25,7 @@
+ #define SPIRV_HLSL_HPP
+ 
+ #include "spirv_glsl.hpp"
++#include <set>
+ #include <utility>
+ 
+ namespace SPIRV_CROSS_NAMESPACE
+@@ -77,6 +78,10 @@ enum HLSLBindingFlagBits
+ };
+ using HLSLBindingFlags = uint32_t;
+ 
++// The desc_set/binding that remap the shader record block of a ray tracing stage, as for push constants.
++static const uint32_t ResourceBindingShaderRecordDescriptorSet = ~(1u);
++static const uint32_t ResourceBindingShaderRecordBinding = 0;
++
+ // By matching stage, desc_set and binding for a SPIR-V resource,
+ // register bindings are set based on whether the HLSL resource is a
+ // CBV, UAV, SRV or Sampler. A single binding in SPIR-V might contain multiple
+@@ -446,6 +451,18 @@ private:
+ 	std::string get_inner_entry_point_name() const;
+ 
+ 	void cast_to_variable_store(uint32_t target_id, std::string &expr, const SPIRType &expr_type) override;
++
++	// Ray tracing stages are emitted as DXR library shaders: the entry point becomes a [shader("...")] function,
++	// and the incoming payload, hit attributes and callable data become parameters of every function that uses them.
++	bool is_ray_tracing_stage() const;
++	bool is_ray_tracing_parameter_variable(const SPIRVariable &var) const;
++	void prepare_ray_tracing_stage();
++	void add_ray_tracing_parameters(uint32_t func_id, std::unordered_set<uint32_t> &processed,
++	                                std::unordered_map<uint32_t, std::set<uint32_t>> &used);
++	void add_ray_tracing_parameter(SPIRFunction &func, uint32_t var_id);
++	void emit_trace_ray(const uint32_t *ops);
++	uint32_t ray_tracing_hit_attribute_variable() const;
++	bool ray_tracing_prepared = false;
+ };
+ } // namespace SPIRV_CROSS_NAMESPACE
+ 

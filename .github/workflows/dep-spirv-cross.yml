@@ -10,6 +10,8 @@ on:
         description: stride3d/SPIRV-Cross ref to build (branch, tag or SHA)
         required: true
 
+# The builds apply the patches of deps/spirv-cross on top of the ref, and the version metadata counts them.
+#
 # Debug files: the builds compile with debug info, and the .pdb goes to the symbols pre-release (dep-symbols.yml).
 # CFLAGS, CXXFLAGS and LDFLAGS add to CMake's default flags: /Z7 doesn't change the generated code, and /DEBUG needs
 # /OPT:REF and /OPT:ICF to link as a Release build does.
@@ -29,7 +31,11 @@ jobs:
       source: ${{ steps.version.outputs.source }}
     steps:
       - uses: actions/checkout@v7
-        with: { path: stride-src, sparse-checkout: .github/scripts }
+        with:
+          path: stride-src
+          sparse-checkout: |
+            .github/scripts
+            deps/spirv-cross
 
       - name: Resolve ref to a commit
         id: resolve
@@ -49,21 +55,34 @@ jobs:
           $found = [regex]::Matches($cmake, '(?m)^set\(spirv-cross-abi-major (\d+)\)\nset\(spirv-cross-abi-minor (\d+)\)\nset\(spirv-cross-abi-patch (\d+)\)$')
           if ($found.Count -ne 1) { throw "CMakeLists.txt doesn't set spirv-cross-abi-major, -minor and -patch once, on three lines in a row" }
           $groups = $found[0].Groups
+          $patches = @(Get-ChildItem stride-src/deps/spirv-cross/*.patch).Count
           stride-src/.github/scripts/dep-version.ps1 -Name spirv-cross -PackageId Stride.Dependencies.SpirvCross -Official "$($groups[1]).$($groups[2]).$($groups[3])" `
             -Source spirv-cross-src -Commit $commit -Upstream https://github.com/KhronosGroup/SPIRV-Cross.git `
-            -Override '${{ github.event.inputs.version }}'
+            -Marker "patches-$patches" -Override '${{ github.event.inputs.version }}'
 
   build-windows:
     name: Build SPIRV-Cross (Windows x64)
     needs: resolve
     runs-on: windows-2025-vs2026
     steps:
-      - name: Checkout SPIRV-Cross
+      - name: Checkout Stride (for the patch files)
         uses: actions/checkout@v7
-        with:
-          repository: stride3d/SPIRV-Cross
-          ref: ${{ needs.resolve.outputs.commit }}
-          path: spirv-cross-src
+        with: { path: stride-src, sparse-checkout: deps/spirv-cross }
+
+      # LF line endings, as in the patches: autocrlf on Windows runners would break git apply
+      - name: Checkout SPIRV-Cross and apply Stride patches
+        shell: pwsh
+        run: |
+          git init -q spirv-cross-src
+          git -C spirv-cross-src config core.autocrlf false
+          git -C spirv-cross-src config core.eol lf
+          git -C spirv-cross-src remote add origin https://github.com/stride3d/SPIRV-Cross.git
+          git -C spirv-cross-src fetch -q --depth 1 origin ${{ needs.resolve.outputs.commit }}
+          git -C spirv-cross-src checkout -q FETCH_HEAD
+          foreach ($patch in Get-ChildItem stride-src/deps/spirv-cross/*.patch | Sort-Object Name) {
+            git -C spirv-cross-src apply --3way --verbose $patch.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build
         shell: pwsh
@@ -92,12 +111,24 @@ jobs:
     needs: resolve
     runs-on: windows-2025-vs2026
     steps:
-      - name: Checkout SPIRV-Cross
+      - name: Checkout Stride (for the patch files)
         uses: actions/checkout@v7
-        with:
-          repository: stride3d/SPIRV-Cross
-          ref: ${{ needs.resolve.outputs.commit }}
-          path: spirv-cross-src
+        with: { path: stride-src, sparse-checkout: deps/spirv-cross }
+
+      # LF line endings, as in the patches: autocrlf on Windows runners would break git apply
+      - name: Checkout SPIRV-Cross and apply Stride patches
+        shell: pwsh
+        run: |
+          git init -q spirv-cross-src
+          git -C spirv-cross-src config core.autocrlf false
+          git -C spirv-cross-src config core.eol lf
+          git -C spirv-cross-src remote add origin https://github.com/stride3d/SPIRV-Cross.git
+          git -C spirv-cross-src fetch -q --depth 1 origin ${{ needs.resolve.outputs.commit }}
+          git -C spirv-cross-src checkout -q FETCH_HEAD
+          foreach ($patch in Get-ChildItem stride-src/deps/spirv-cross/*.patch | Sort-Object Name) {
+            git -C spirv-cross-src apply --3way --verbose $patch.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build
         shell: pwsh
@@ -154,7 +185,7 @@ jobs:
         shell: pwsh
         run: |
           $lines = @(
-            "SPIRV-Cross $env:SPIRV_CROSS_REF"
+            "SPIRV-Cross $env:SPIRV_CROSS_REF, with the patches of deps/spirv-cross"
             "Version: ${{ needs.resolve.outputs.version }}"
             "Repository: https://github.com/stride3d/SPIRV-Cross"
             "Commit: ${{ needs.resolve.outputs.commit }}"
