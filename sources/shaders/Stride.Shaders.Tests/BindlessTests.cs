@@ -88,6 +88,73 @@ public class BindlessTests : IDisposable
         Assert.Contains("OpCapability StorageBufferArrayNonUniformIndexing", disassembly);
     }
 
+    [Fact]
+    public void NonUniformPropagatesThroughLocalsBranchesArithmeticAndValueParams()
+    {
+        const string code = """
+            shader BindlessNonUniformFlow
+            {
+                Texture2D Textures[];
+                ByteAddressBuffer Buffers[];
+                SamplerState Linear;
+                RWStructuredBuffer<float4> Out;
+
+                float4 FetchByValue(uint index)
+                {
+                    return Textures[index].SampleLevel(Linear, float2(0.5, 0.5), 0);
+                }
+
+                [numthreads(1, 1, 1)]
+                void CSMain(uint3 id : SV_DispatchThreadID)
+                {
+                    uint localIdx = NonUniformResourceIndex(id.x);
+                    uint shifted = localIdx + 1u;
+                    uint picked = id.y > 0u ? shifted : localIdx;
+                    float4 c = FetchByValue(picked);
+                    c.x += asfloat(Buffers[localIdx].Load(0));
+                    Out[id.x] = c;
+                }
+            }
+            """;
+
+        var (_, disassembly) = Mix("BindlessNonUniformFlow", code);
+        var nonUniform = Regex.Matches(disassembly, @"OpDecorate %(\S+) NonUniform\b").Select(m => m.Groups[1].Value).ToHashSet();
+        var texChain = Regex.Match(disassembly, @"%(\S+) = OpAccessChain %\S+ %BindlessNonUniformFlow_Textures\S* %(\S+)");
+        var bufChain = Regex.Match(disassembly, @"%(\S+) = OpAccessChain %\S+ %BindlessNonUniformFlow_Buffers\S* %(\S+)");
+        Assert.True(texChain.Success && nonUniform.Contains(texChain.Groups[1].Value));
+        Assert.True(bufChain.Success && nonUniform.Contains(bufChain.Groups[1].Value));
+    }
+
+    [Fact]
+    public void BindlessTablesUsedViaHelperOrGetDimensionsAndDynamicUniformIndex()
+    {
+        const string code = """
+            shader BindlessDynamicAndHelper
+            {
+                Texture2D Textures[];
+                ByteAddressBuffer Buffers[];
+                SamplerState Linear;
+                uint TexIndex;
+                uint BufIndex;
+                RWStructuredBuffer<float4> Out;
+
+                float4 SampleHelper(Texture2D tex) { return tex.SampleLevel(Linear, float2(0.5, 0.5), 0); }
+
+                [numthreads(1, 1, 1)]
+                void CSMain()
+                {
+                    uint size;
+                    Buffers[BufIndex].GetDimensions(size);
+                    Out[0] = SampleHelper(Textures[TexIndex]) + float4(size, 0, 0, 0);
+                }
+            }
+            """;
+
+        var (_, disassembly) = Mix("BindlessDynamicAndHelper", code);
+        Assert.Contains("OpCapability SampledImageArrayDynamicIndexing", disassembly);
+        Assert.Contains("OpCapability StorageBufferArrayDynamicIndexing", disassembly);
+    }
+
     [Theory]
     [InlineData("RWTexture2D<float4> Tables[];")]
     [InlineData("RWByteAddressBuffer Tables[];")]

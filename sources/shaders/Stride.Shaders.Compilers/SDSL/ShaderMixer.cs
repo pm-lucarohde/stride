@@ -318,23 +318,61 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
             }
         }
         // Bindless tables (descriptor sets 1 and 2, see GetBindlessDescriptorSet) and NonUniformResourceIndex
-        var (textureTable, bufferTable, nonUniform) = (false, false, false);
+        var textureTableVars = new HashSet<int>();
+        var bufferTableVars = new HashSet<int>();
+        var constantIds = new HashSet<int>();
+        var nonUniformIds = new HashSet<int>();
         foreach (var i in context)
         {
-            if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.DescriptorSet, DecorationParameters: { } set })
-                (textureTable, bufferTable) = (textureTable || set.Span[0] == 1, bufferTable || set.Span[0] == 2);
-            else if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.NonUniform })
-                nonUniform = true;
+            if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.DescriptorSet, DecorationParameters: { } set } setDec)
+            {
+                if (set.Span[0] == 1) textureTableVars.Add(setDec.Target);
+                else if (set.Span[0] == 2) bufferTableVars.Add(setDec.Target);
+            }
+            else if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.NonUniform } nonUniformDec)
+                nonUniformIds.Add(nonUniformDec.Target);
+            else if (i.Op is Op.OpConstant or Op.OpSpecConstant && i.Data.IdResult is int constId)
+                constantIds.Add(constId);
         }
-        if (textureTable || bufferTable || nonUniform)
+        var (textureDynamic, bufferDynamic, textureNonUniform, bufferNonUniform) = (false, false, false, false);
+        if (textureTableVars.Count > 0 || bufferTableVars.Count > 0)
+        {
+            foreach (var i in temp)
+            {
+                if (i.Op is not (Op.OpAccessChain or Op.OpInBoundsAccessChain) || i.Words.Length < 5)
+                    continue;
+                var resultId = i.Words[2];
+                var baseId = i.Words[3];
+                var indexId = i.Words[4];
+                var isNonUniform = nonUniformIds.Contains(indexId) || nonUniformIds.Contains(resultId);
+                var isDynamic = !constantIds.Contains(indexId);
+                if (textureTableVars.Contains(baseId))
+                {
+                    if (isNonUniform) textureNonUniform = true;
+                    else if (isDynamic) textureDynamic = true;
+                }
+                else if (bufferTableVars.Contains(baseId))
+                {
+                    if (isNonUniform) bufferNonUniform = true;
+                    else if (isDynamic) bufferDynamic = true;
+                }
+            }
+        }
+        var hasBindlessTable = textureTableVars.Count > 0 || bufferTableVars.Count > 0;
+        var hasNonUniform = nonUniformIds.Count > 0;
+        if (hasBindlessTable || hasNonUniform)
             context.Add(new OpExtension("SPV_EXT_descriptor_indexing"));
-        if (textureTable || bufferTable)
+        if (hasBindlessTable)
             context.Add(new OpCapability(Capability.RuntimeDescriptorArray));
-        if (nonUniform)
+        if (hasNonUniform)
             context.Add(new OpCapability(Capability.ShaderNonUniform));
-        if (nonUniform && textureTable)
+        if (textureDynamic)
+            context.Add(new OpCapability(Capability.SampledImageArrayDynamicIndexing));
+        if (bufferDynamic)
+            context.Add(new OpCapability(Capability.StorageBufferArrayDynamicIndexing));
+        if (textureNonUniform)
             context.Add(new OpCapability(Capability.SampledImageArrayNonUniformIndexing));
-        if (nonUniform && bufferTable)
+        if (bufferNonUniform)
             context.Add(new OpCapability(Capability.StorageBufferArrayNonUniformIndexing));
         // Ray tracing pipelines (SPV_KHR_ray_tracing) and inline ray queries (SPV_KHR_ray_query)
         var (hasRayQuery, hasAccelStruct, hasRayTracingPipeline) = (false, false, false);
