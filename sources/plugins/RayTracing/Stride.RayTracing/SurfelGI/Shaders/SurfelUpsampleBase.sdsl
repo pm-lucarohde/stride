@@ -94,6 +94,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 }
             }
 
+            if (weightSum <= 1e-4 && nearestDiff >= 1e8)
+            {
+                FullIndirectOutput[pixel] = float4(0, 0, 0, 0);
+                return;
+            }
             float3 result = weightSum > 1e-4 ? (sum / weightSum) : nearestIrr;
             FullIndirectOutput[pixel] = float4(result, linearDepth);
         }
