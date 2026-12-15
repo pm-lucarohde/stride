@@ -1,0 +1,26 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Graphics.Tests
+{
+    /// <summary>Reads textures, raw buffers and structured buffers through per-thread bindless indices.</summary>
+    internal shader BindlessTestShader : ComputeShaderBase
+    {
+        Texture2D<float4> Textures[];
+        ByteAddressBuffer Buffers[];
+        StructuredBuffer<float4> Colors[];
+        SamplerState Linear;
+        stage StructuredBuffer<uint4> Indices;
+        stage RWStructuredBuffer<float4> Output;
+
+        override void Compute()
+        {
+            uint thread = streams.DispatchThreadId.x;
+            uint4 idx = Indices[thread];
+            float4 tex = Textures[NonUniformResourceIndex(idx.x)].SampleLevel(Linear, float2(0.5, 0.5), 0);
+            float rawVal = asfloat(Buffers[NonUniformResourceIndex(idx.y)].Load(idx.w));
+            float4 color = Colors[NonUniformResourceIndex(idx.z)][thread];
+            Output[thread] = float4(tex.r + color.r, tex.g + color.g, rawVal, color.a);
+        }
+    };
+}

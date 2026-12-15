@@ -26,6 +26,9 @@ namespace Stride.Graphics
         internal PipelineStateDescription Description;
         internal bool IsCompute;
 
+        /// <summary>Whether the shader reads the bindless tables, descriptor sets 1 and 2 of the pipeline layout.</summary>
+        internal bool UsesBindlessResources;
+
         // The attachment formats the graphics pipeline was created with
         internal VkFormat[] ColorAttachmentFormats = [];
         internal VkFormat DepthAttachmentFormat;
@@ -389,13 +392,22 @@ namespace Stride.Graphics
             // Create descriptor set layout
             NativeDescriptorSetLayout = DescriptorSetLayout.CreateNativeDescriptorSetLayout(GraphicsDevice, destinationEntries, out DescriptorTypeCounts);
 
-            // Create pipeline layout
-            var nativeDescriptorSetLayout = NativeDescriptorSetLayout;
+            // Create pipeline layout: the effect's own set, then the bindless tables if the shader reads them
+            var stages = pipelineStateDescription.EffectBytecode.Stages;
+            UsesBindlessResources = stages.Length > 0 && GraphicsDevice.UsesBindlessDescriptorSets(stages[0].Data);
+            var setLayouts = stackalloc VkDescriptorSetLayout[3];
+            setLayouts[0] = NativeDescriptorSetLayout;
+            if (UsesBindlessResources)
+            {
+                var bindless = GraphicsDevice.BindlessResources;
+                setLayouts[BindlessResources.TextureSet] = bindless.NativeTextureLayout;
+                setLayouts[BindlessResources.BufferSet] = bindless.NativeBufferLayout;
+            }
             var pipelineLayoutCreateInfo = new VkPipelineLayoutCreateInfo
             {
                 sType = VkStructureType.PipelineLayoutCreateInfo,
-                setLayoutCount = 1,
-                pSetLayouts = &nativeDescriptorSetLayout
+                setLayoutCount = UsesBindlessResources ? 3u : 1u,
+                pSetLayouts = setLayouts
             };
             GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreatePipelineLayout(GraphicsDevice.NativeDevice, &pipelineLayoutCreateInfo, allocator: null, out NativeLayout));
         }

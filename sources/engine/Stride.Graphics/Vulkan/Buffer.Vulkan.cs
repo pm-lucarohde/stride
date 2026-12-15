@@ -277,6 +277,11 @@ namespace Stride.Graphics
                         createInfo.usage |= VkBufferUsageFlags.StorageTexelBuffer;
                 }
 
+                // Shaders read vertex and index buffers as storage buffers through the bindless buffer table
+                if (GraphicsDevice.GpuBindless.Tier != BindlessTier.None && Usage is GraphicsResourceUsage.Default or GraphicsResourceUsage.Immutable
+                    && (ViewFlags & (BufferFlags.VertexBuffer | BufferFlags.IndexBuffer)) != 0)
+                    createInfo.usage |= VkBufferUsageFlags.StorageBuffer;
+
                 if (IsStorageBuffer || (ViewFlags & (BufferFlags.ShaderResource | BufferFlags.UnorderedAccess)) != 0)
                 {
                     NativeAccessMask |= VkAccessFlags.ShaderRead;

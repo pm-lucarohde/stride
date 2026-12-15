@@ -507,7 +507,17 @@ namespace Stride.Graphics
 
             GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, (uint)bindingCount, writes, descriptorCopyCount: 0, descriptorCopies: null);
 #endif
-            GraphicsDevice.NativeDeviceApi.vkCmdBindDescriptorSets(NativeCommandBuffer, activePipeline.IsCompute ? VkPipelineBindPoint.Compute : VkPipelineBindPoint.Graphics, activePipeline.NativeLayout, firstSet: 0, descriptorSetCount: 1, &localDescriptorSet, dynamicOffsetCount: 0, dynamicOffsets: null);
+            // A new set 0 layout disturbs the sets after it: the bindless tables are bound again with it
+            var sets = stackalloc VkDescriptorSet[3];
+            sets[0] = localDescriptorSet;
+            if (activePipeline.UsesBindlessResources)
+            {
+                var bindless = GraphicsDevice.BindlessResources;
+                sets[BindlessResources.TextureSet] = bindless.NativeTextureSet;
+                sets[BindlessResources.BufferSet] = bindless.NativeBufferSet;
+            }
+            GraphicsDevice.NativeDeviceApi.vkCmdBindDescriptorSets(NativeCommandBuffer, activePipeline.IsCompute ? VkPipelineBindPoint.Compute : VkPipelineBindPoint.Graphics, activePipeline.NativeLayout,
+                firstSet: 0, descriptorSetCount: activePipeline.UsesBindlessResources ? 3u : 1u, sets, dynamicOffsetCount: 0, dynamicOffsets: null);
         }
 
         private readonly List<VkCopyDescriptorSet> copies = new();

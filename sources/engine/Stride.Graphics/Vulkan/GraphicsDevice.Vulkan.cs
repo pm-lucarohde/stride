@@ -77,6 +77,9 @@ namespace Stride.Graphics
         /// </summary>
         internal RayTracingCapabilities GpuRayTracing;
 
+        /// <summary>The bindless access the GPU supports, which decides the features enabled for the tables.</summary>
+        internal BindlessSupport GpuBindless;
+
         /// <summary>
         ///   The alignment of acceleration structure build scratch memory, in bytes.
         /// </summary>
@@ -300,6 +303,24 @@ namespace Stride.Graphics
             return null;
         }
 
+        /// <summary>Whether a SPIR-V module reads the bindless tables, which the shader compiler puts in descriptor sets 1 and 2.</summary>
+        internal static bool UsesBindlessDescriptorSets(ReadOnlySpan<byte> spirv)
+        {
+            const int opDecorate = 71, opFunction = 54, decorationDescriptorSet = 34;
+            var words = MemoryMarshal.Cast<byte, uint>(spirv);
+            for (var i = 5; i < words.Length;)
+            {
+                var op = words[i] & 0xFFFF;
+                var wordCount = (int)(words[i] >> 16);
+                if (wordCount == 0 || op == opFunction || i + wordCount > words.Length)
+                    break;
+                if (op == opDecorate && wordCount == 4 && words[i + 2] == decorationDescriptorSet && words[i + 3] is BindlessResources.TextureSet or BindlessResources.BufferSet)
+                    return true;
+                i += wordCount;
+            }
+            return false;
+        }
+
         /// <summary>
         ///   Builds a <see cref="VkSemaphoreSubmitInfo"/> for a <see cref="VkDeviceApi.vkQueueSubmit2"/> wait or signal.
         /// </summary>
@@ -365,6 +386,7 @@ namespace Stride.Graphics
                 FrameFence.WaitForFenceCPUInternal(FrameFence.NextFenceValue - (ulong)MaxFramesInFlight);
                 nativeResourceCollector.Release();
                 graphicsResourceLinkCollector.Release();
+                ReleaseRemovedBindlessIndices(FrameFence.LastCompletedFence);
                 TrimRetiredBufferAllocations();
             }
         }
@@ -609,6 +631,9 @@ namespace Stride.Graphics
                 fragmentStoresAndAtomics = deviceFeatures.fragmentStoresAndAtomics,
                 // Indirect draw arguments with a non-zero start instance
                 drawIndirectFirstInstance = deviceFeatures.drawIndirectFirstInstance,
+                // Bindless tables, indexed while the shader runs
+                shaderSampledImageArrayDynamicIndexing = deviceFeatures.shaderSampledImageArrayDynamicIndexing,
+                shaderStorageBufferArrayDynamicIndexing = deviceFeatures.shaderStorageBufferArrayDynamicIndexing,
             };
 
             Span<VkUtf8String> supportedExtensionProperties = stackalloc VkUtf8String[]
@@ -704,6 +729,11 @@ namespace Stride.Graphics
             // a VK_EXT_debug_report dependency to satisfy validation.
             IsProfilingSupported = IsDebugMode && GraphicsAdapterFactory.GetInstance(IsDebugMode).HasDebugUtilsSupport;
 
+            // Bindless tables are created on first use; the features they need are enabled wherever the GPU has them all
+            GpuBindless = GraphicsDeviceFeatures.GetVulkanBindlessSupport(GraphicsDeviceFeatures.QueryDescriptorIndexingSupport(NativeInstanceApi, NativePhysicalDevice));
+            var enableBindless = GpuBindless.Tier != BindlessTier.None;
+            var enableNonUniformIndexing = GpuBindless.Tier == BindlessTier.NonUniform;
+
             // Ray tracing is enabled wherever the GPU has it: it adds device addresses to buffers, nothing else
             GpuRayTracing = GraphicsDeviceFeatures.GetVulkanRayTracingSupport(GraphicsDeviceFeatures.QueryRayTracingSupport(NativeInstanceApi, NativePhysicalDevice));
             var enableInline = (GpuRayTracing.Support & RayTracingSupport.Inline) != 0;
@@ -766,6 +796,14 @@ namespace Stride.Graphics
                 // Structured buffers in Direct3D's tight layout (float3 elements...): see SupportsScalarBlockLayout
                 scalarBlockLayout = supportedVulkan12Features.scalarBlockLayout,
                 bufferDeviceAddress = HasAccelerationStructures,
+                runtimeDescriptorArray = enableBindless,
+                descriptorBindingPartiallyBound = enableBindless,
+                descriptorBindingVariableDescriptorCount = enableBindless,
+                descriptorBindingSampledImageUpdateAfterBind = enableBindless,
+                descriptorBindingStorageBufferUpdateAfterBind = enableBindless,
+                descriptorBindingUpdateUnusedWhilePending = enableBindless,
+                shaderSampledImageArrayNonUniformIndexing = enableNonUniformIndexing,
+                shaderStorageBufferArrayNonUniformIndexing = enableNonUniformIndexing,
             };
             SupportsScalarBlockLayout = supportedVulkan12Features.scalarBlockLayout;
             var enabledVulkan11Features = new VkPhysicalDeviceVulkan11Features
@@ -1173,6 +1211,7 @@ namespace Stride.Graphics
             }
 
             // Release fenced resources
+            DestroyBindlessResources();
             nativeResourceCollector.Dispose();
             DescriptorPools.Dispose();
 

@@ -54,8 +54,9 @@ namespace Stride.Graphics
             var physicalDevice = deviceRoot.NativePhysicalDevice;
             var instanceApi = deviceRoot.NativeInstanceApi;
 
-            // The GPU level, for the log; BindlessTier is what the backend uses
-            GpuBindless = GetVulkanBindlessSupport(QueryDescriptorIndexingSupport(instanceApi, physicalDevice));
+            GpuBindless = deviceRoot.GpuBindless;
+            BindlessTier = GpuBindless.Tier;
+            MaxBindlessSampledTextureCount = BindlessResources.GetTableCapacity(GpuBindless.MaxSampledTextureCount);
             GpuRayTracing = deviceRoot.GpuRayTracing;
             // Shaders can use ray queries; ray tracing pipelines are not supported yet
             RayTracing = GpuRayTracing.Support & RayTracingSupport.Inline;
@@ -89,7 +90,7 @@ namespace Stride.Graphics
             //}
         }
 
-        private static unsafe VulkanDescriptorIndexingSupport QueryDescriptorIndexingSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice)
+        internal static unsafe VulkanDescriptorIndexingSupport QueryDescriptorIndexingSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice)
         {
             var vulkan12Features = new VkPhysicalDeviceVulkan12Features { sType = VkStructureType.PhysicalDeviceVulkan12Features };
             var features2 = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = &vulkan12Features };
@@ -101,14 +102,19 @@ namespace Stride.Graphics
 
             return new VulkanDescriptorIndexingSupport(
                 features2.features.shaderSampledImageArrayDynamicIndexing,
+                features2.features.shaderStorageBufferArrayDynamicIndexing,
                 vulkan12Features.runtimeDescriptorArray,
                 vulkan12Features.descriptorBindingPartiallyBound,
                 vulkan12Features.descriptorBindingVariableDescriptorCount,
                 vulkan12Features.descriptorBindingSampledImageUpdateAfterBind,
+                vulkan12Features.descriptorBindingStorageBufferUpdateAfterBind,
                 vulkan12Features.descriptorBindingUpdateUnusedWhilePending,
                 vulkan12Features.shaderSampledImageArrayNonUniformIndexing,
+                vulkan12Features.shaderStorageBufferArrayNonUniformIndexing,
                 vulkan12Properties.maxPerStageDescriptorUpdateAfterBindSampledImages,
                 vulkan12Properties.maxDescriptorSetUpdateAfterBindSampledImages,
+                vulkan12Properties.maxPerStageDescriptorUpdateAfterBindStorageBuffers,
+                vulkan12Properties.maxDescriptorSetUpdateAfterBindStorageBuffers,
                 vulkan12Properties.maxPerStageUpdateAfterBindResources);
         }
 
