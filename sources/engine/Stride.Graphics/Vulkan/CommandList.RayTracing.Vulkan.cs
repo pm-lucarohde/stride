@@ -201,6 +201,7 @@ namespace Stride.Graphics
         private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth)
         {
             PrepareDispatchRays(shaderBindingTable);
+            RecordDebugCounter(DebugCounterKind.Dispatch);
             var rayGen = shaderBindingTable.RayGenRegion;
             var miss = shaderBindingTable.MissRegion;
             var hit = shaderBindingTable.HitRegion;
@@ -214,6 +215,7 @@ namespace Stride.Graphics
                 throw new NotSupportedException("Indirect DispatchRays (rayTracingPipelineTraceRaysIndirect) is not supported on this device.");
 
             PrepareDispatchRays(shaderBindingTable);
+            RecordDebugCounter(DebugCounterKind.Dispatch);
             var rayGen = shaderBindingTable.RayGenRegion;
             var miss = shaderBindingTable.MissRegion;
             var hit = shaderBindingTable.HitRegion;
