@@ -164,7 +164,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 }
                 surfelGI ??= new SurfelGIPipeline(context, settings);
                 var viewport = context.ViewportState.Viewport0;
-                surfelGI.EnsureScreenTargets((int)viewport.Width, (int)viewport.Height);
+                var targetW = surfelGI.PendingWidth > 0 ? surfelGI.PendingWidth : (int)viewport.Width;
+                var targetH = surfelGI.PendingHeight > 0 ? surfelGI.PendingHeight : (int)viewport.Height;
+                surfelGI.EnsureScreenTargets(targetW, targetH);
                 transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter);
             }
             else

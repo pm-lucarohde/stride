@@ -66,6 +66,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     private bool initialized;
     private int screenWidth;
     private int screenHeight;
+    private int pendingWidth;
+    private int pendingHeight;
     private Vector3 lastGridOrigin;
     private float lastCellSize = 0.5f;
     private int lastFrameIndex;
@@ -126,6 +128,10 @@ internal sealed class SurfelGIPipeline : IDisposable
     /// <summary>Gets the full-resolution indirect diffuse texture (.rgb = irradiance, .a = linear depth).</summary>
     public Texture IndirectDiffuse => fullIndirect;
 
+    internal int PendingWidth => pendingWidth;
+
+    internal int PendingHeight => pendingHeight;
+
     internal Buffer Counters => surfelCounters;
 
     internal Buffer States => surfelStates;
@@ -158,6 +164,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     {
         width = Math.Max(width, 1);
         height = Math.Max(height, 1);
+        pendingWidth = 0;
+        pendingHeight = 0;
         if (fullIndirect is not null && screenWidth == width && screenHeight == height)
             return;
 
@@ -181,7 +189,13 @@ internal sealed class SurfelGIPipeline : IDisposable
         var commandList = context.CommandList;
         var width = depthTexture.ViewWidth;
         var height = depthTexture.ViewHeight;
-        EnsureScreenTargets(width, height);
+        // Never dispose fullIndirect during draw after Prepare already bound it; defer resize to next CollectCore
+        if (fullIndirect is null || screenWidth != width || screenHeight != height)
+        {
+            pendingWidth = width;
+            pendingHeight = height;
+            return;
+        }
 
         var cellSize = Math.Max(settings.SurfelGridCellSize, 0.1f);
         var gridOrigin = new Vector3(
