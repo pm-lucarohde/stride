@@ -102,6 +102,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void CollectCore(RenderContext context)
     {
         base.CollectCore(context);
+        var sceneInstance = SceneInstance.GetCurrent(context);
+        var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
         var settings = GlobalIllumination;
         if (scene is null || settings is not { Enabled: true })
         {
@@ -131,9 +133,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 surfelGI ??= new SurfelGIPipeline(context, settings);
                 var viewport = context.ViewportState.Viewport0;
                 surfelGI.EnsureScreenTargets((int)viewport.Width, (int)viewport.Height);
-                var sceneInstance = SceneInstance.GetCurrent(context);
-                var models = sceneInstance?.GetProcessor<ModelRenderProcessor>()?.RenderModels.Values;
-                transformTable.Update(models, context.RenderSystem.FrameCounter);
+                transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter);
             }
             else
             {

@@ -5,12 +5,22 @@ using Stride.Rendering.Materials;
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Lightweight prepass effect writing depth, octahedral geometric normal and transform ID.</summary>
+    params SurfelPrepassKeys
+    {
+        bool HasBoneTransforms = false;
+    };
+
+    /// <summary>Lightweight prepass effect writing depth, octahedral geometric normal and transform or bone ID.</summary>
     effect SurfelPrepassEffect
     {
         using params MaterialKeys;
+        using params SurfelPrepassKeys;
 
         mixin StrideEffectBase;
         mixin SurfelPrepassOutput;
+        if (SurfelPrepassKeys.HasBoneTransforms)
+        {
+            mixin SurfelPrepassSkinned;
+        }
     };
 }

@@ -4,15 +4,21 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Writes the octahedral geometric vertex normal and transform index during the light prepass.</summary>
-    shader SurfelPrepassOutput : ShaderBase, NormalStream, PositionStream4, ProbeClipmapAddressing
+    shader SurfelPrepassOutput : ShaderBase, NormalBase, PositionStream4, ProbeClipmapAddressing
     {
         cbuffer PerDraw
         {
             uint SurfelTransformId;
         }
 
+        stage uint GetPixelTransformId()
+        {
+            return SurfelTransformId;
+        }
+
         override stage void PSMain()
         {
+            GenerateNormal_PS();
             float3 n = streams.meshNormalWS;
             float len2 = dot(n, n);
             if (len2 > 1e-8)
@@ -26,7 +32,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 n = glen2 > 1e-12 ? geometric * rsqrt(glen2) : float3(0, 1, 0);
             }
             streams.ColorTarget = float4(OctahedralEncode(n), 0, 0);
-            streams.ColorTarget1 = float4((float)SurfelTransformId, 0, 0, 0);
+            streams.ColorTarget1 = float4((float)GetPixelTransformId(), 0, 0, 0);
         }
     };
 }

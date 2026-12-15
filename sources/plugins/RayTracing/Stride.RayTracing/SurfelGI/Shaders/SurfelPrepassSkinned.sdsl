@@ -1,0 +1,31 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Extends the prepass to pick the dominant skinning bone index per vertex for surfel transform tracking.</summary>
+    shader SurfelPrepassSkinned : SurfelPrepassOutput
+    {
+        stage stream float4 BlendWeights : BLENDWEIGHT;
+        stage stream uint4 BlendIndices : BLENDINDICES;
+        nointerpolation stage stream uint DominantBone;
+
+        override stage void VSMain()
+        {
+            base.VSMain();
+            float4 w = streams.BlendWeights;
+            uint4 b = streams.BlendIndices;
+            uint best = b.x;
+            float bestW = w.x;
+            if (w.y > bestW) { bestW = w.y; best = b.y; }
+            if (w.z > bestW) { bestW = w.z; best = b.z; }
+            if (w.w > bestW) { best = b.w; }
+            streams.DominantBone = best;
+        }
+
+        override stage uint GetPixelTransformId()
+        {
+            return SurfelTransformId > 0u ? (SurfelTransformId + 1u + streams.DominantBone) : 0u;
+        }
+    };
+}
