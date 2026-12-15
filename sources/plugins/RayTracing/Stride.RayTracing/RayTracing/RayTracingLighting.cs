@@ -34,6 +34,9 @@ internal sealed class RayTracingLighting : IDisposable
     private float sunShadowNormalOffset;
     private Texture sunShadowMap;
     private Buffer localLightBuffer;
+    private Skybox cachedSkybox;
+    private int cachedSkyboxVersion = -1;
+    private Color3[] cachedSkyCoefficients;
 
     internal int SunShadowCascadeCount => sunShadowCascadeCount;
 
@@ -95,9 +98,15 @@ internal sealed class RayTracingLighting : IDisposable
                     break;
                 case LightSkybox { Skybox: { } skybox } when !hasSkybox:
                     hasSkybox = true;
-                    var coefficients = skybox.DiffuseLightingParameters.GetValues(SphericalHarmonicsEnvironmentColorKeys.SphericalColors);
-                    for (int i = 0; i < Math.Min(coefficients.Length, SkyCoefficients); i++)
-                        sky[i] += new Vector4(coefficients[i].R, coefficients[i].G, coefficients[i].B, 0) * light.Intensity;
+                    var skyParams = skybox.DiffuseLightingParameters;
+                    if (!ReferenceEquals(skybox, cachedSkybox) || skyParams.LayoutCounter != cachedSkyboxVersion || cachedSkyCoefficients is null)
+                    {
+                        cachedSkybox = skybox;
+                        cachedSkyboxVersion = skyParams.LayoutCounter;
+                        cachedSkyCoefficients = skyParams.GetValues(SphericalHarmonicsEnvironmentColorKeys.SphericalColors);
+                    }
+                    for (int i = 0; i < Math.Min(cachedSkyCoefficients.Length, SkyCoefficients); i++)
+                        sky[i] += new Vector4(cachedSkyCoefficients[i].R, cachedSkyCoefficients[i].G, cachedSkyCoefficients[i].B, 0) * light.Intensity;
                     skyMatrix = Matrix.Invert(Matrix.RotationQuaternion(Quaternion.RotationMatrix(light.WorldMatrix)));
                     break;
             }
