@@ -62,8 +62,8 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     private readonly List<Instance> pendingWeights = new();
     // Models scheduled this frame and not deformed yet: a view must collect them first.
     private readonly Dictionary<RenderModel, ModelComponent> scheduled = new();
-    private readonly HashSet<RenderModel> deformedThisFrame = new();
-    private readonly HashSet<RenderModel> computeSkinningScheduled = new();
+    // Models scheduled this frame that Flush deforms even when no view collected them
+    private readonly HashSet<RenderModel> requested = new();
     private readonly HashSet<Mesh> warnedUnsupportedMeshes = new();
     private readonly RenderDrawContext context;
     // Per-frame data of every batch, each uploaded once per frame: node world matrices of each skeleton (one pose per
@@ -109,8 +109,8 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     public void BeginFrame()
     {
         scheduled.Clear();
-        deformedThisFrame.Clear();
-        computeSkinningScheduled.Clear();
+        requested.Clear();
+        poseOffsets.Clear();
     }
 
     /// <summary>The models scheduled this frame that no view collected, so they were not deformed.</summary>
@@ -122,8 +122,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         {
             instancesByRenderModel.Remove(renderModel);
             scheduled.Remove(renderModel);
-            deformedThisFrame.Remove(renderModel);
-            computeSkinningScheduled.Remove(renderModel);
+            requested.Remove(renderModel);
         }
         if (!instances.Remove(component, out var owned))
             return;
@@ -152,7 +151,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
 
     /// <summary>Updates the instances of <paramref name="model"/>, points its render meshes at their deformed vertices and keeps
     /// this frame's deformation until a view collects the model.</summary>
-    /// <param name="forceComputeSkinning">Skins in compute the meshes whose layout allows it, so their vertices can be read.</param>
+    /// <param name="forceComputeSkinning">Skins in compute the meshes whose layout allows it, and deforms them at Flush.</param>
     public void Schedule(ModelComponent model, RenderModel renderModel, bool forceComputeSkinning = false)
     {
         if (!model.Enabled || model.Model == null)
@@ -216,7 +215,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         componentToRenderModel[model] = renderModel;
         instancesByRenderModel[renderModel] = owned;
         if (forceComputeSkinning)
-            computeSkinningScheduled.Add(renderModel);
+            requested.Add(renderModel);
         renderModel.Deformer = this;
         scheduled[renderModel] = model;
     }
@@ -226,7 +225,6 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     {
         if (!scheduled.Remove(renderModel, out var model) || !instances.TryGetValue(model, out var owned))
             return;
-        deformedThisFrame.Add(renderModel);
         int pose = -1;
         foreach (var instance in owned)
         {
@@ -260,20 +258,6 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         binding = default;
         return false;
     }
-
-    internal bool HasComputeInstances(RenderModel renderModel)
-    {
-        if (!instancesByRenderModel.TryGetValue(renderModel, out var owned))
-            return false;
-        foreach (var instance in owned)
-            if (instance is { Batch: not null })
-                return true;
-        return false;
-    }
-
-    internal bool IsScheduledWithComputeSkinning(RenderModel renderModel) => computeSkinningScheduled.Contains(renderModel);
-
-    internal bool IsDeformedThisFrame(RenderModel renderModel) => deformedThisFrame.Contains(renderModel);
 
     // Why compute can't deform a mesh with this vertex layout, or null: Schedule checks it to keep the mesh on the
     // vertex shader with a warning, SharedMesh to throw.
@@ -395,6 +379,8 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
 
     public void Flush()
     {
+        foreach (var renderModel in requested)
+            Deform(renderModel);
         var command = context.CommandList;
         foreach (var instance in pendingWeights)
             instance.Upload(command);

@@ -18,10 +18,8 @@ namespace Stride.Rendering
     {
         private Material fallbackMaterial;
         private ModelDeformationRenderer deformationRenderer;
-        private RenderContext lastRenderContext;
         // ComponentDatas in a list, so that Draw can split it into batches
         private readonly List<(ModelComponent Component, RenderModel RenderModel)> renderModelList = new();
-        private readonly Dictionary<RenderModel, ModelComponent> renderModelToComponent = new();
         private readonly HashSet<RenderModel> computeDeformationRequests = new();
 
         public Dictionary<ModelComponent, RenderModel> RenderModels => ComponentDatas;
@@ -74,14 +72,12 @@ namespace Stride.Rendering
         protected override void OnEntityComponentAdding(Entity entity, ModelComponent component, RenderModel renderModel)
         {
             renderModelList.Add((component, renderModel));
-            renderModelToComponent[renderModel] = component;
         }
 
         /// <inheritdoc />
         protected override void OnEntityComponentRemoved(Entity entity, ModelComponent component, RenderModel renderModel)
         {
             renderModelList.SwapRemove((component, renderModel));
-            renderModelToComponent.Remove(renderModel);
             computeDeformationRequests.Remove(renderModel);
 
             deformationRenderer?.Remove(component);
@@ -100,54 +96,30 @@ namespace Stride.Rendering
         {
             deformationRenderer?.Dispose();
             deformationRenderer = null;
-            lastRenderContext = null;
-            renderModelToComponent.Clear();
             computeDeformationRequests.Clear();
             base.OnSystemRemove();
         }
 
-        /// <summary>Deforms <paramref name="renderModel"/> in compute this frame, even off-screen, and returns whether its deformed vertices can be read.</summary>
-        /// <remarks>Call it each frame they are needed: its skinning stays in compute until <see cref="ReleaseComputeDeformation"/>.</remarks>
-        public bool RequestComputeDeformation(RenderModel renderModel)
+        /// <summary>Deforms <paramref name="renderModel"/> in compute each frame from the next <see cref="Draw"/> on, even off-screen.</summary>
+        /// <remarks>Meshes whose vertex layout compute can't deform stay skinned in the vertex shader, with a warning.</remarks>
+        public void RequestComputeDeformation(RenderModel renderModel)
         {
-            if (renderModel == null || !renderModelToComponent.TryGetValue(renderModel, out var component))
-                return false;
-            if (!component.Enabled || component.Model == null)
-                return false;
-
-            bool hasMorphs = component.Morphs.Enabled && component.Model.Meshes.Exists(mesh => mesh.MorphTargets?.VertexCount > 0);
-            bool hasSkinning = component.Model.Meshes.Exists(mesh => mesh.Skinning != null);
-            if (!hasMorphs && !hasSkinning)
-                return false;
-
+            System.ArgumentNullException.ThrowIfNull(renderModel);
             computeDeformationRequests.Add(renderModel);
-            if (lastRenderContext == null)
-                return false;
-
-            var renderer = GetOrCreateDeformationRenderer(lastRenderContext, DeformationOverride);
-            if (!renderer.ComputeAvailable)
-                return false;
-
-            if (!renderer.IsDeformedThisFrame(renderModel))
-            {
-                if (!renderer.IsScheduledWithComputeSkinning(renderModel))
-                    renderer.Schedule(component, renderModel, forceComputeSkinning: true);
-                renderer.Deform(renderModel);
-            }
-            return renderer.HasComputeInstances(renderModel);
         }
 
-        /// <summary>Lets the skinning of <paramref name="renderModel"/> go back to the vertex shader from the next frame on.</summary>
+        /// <summary>Stops deforming <paramref name="renderModel"/> when no view collects it, from the next <see cref="Draw"/> on.</summary>
         public void ReleaseComputeDeformation(RenderModel renderModel)
         {
             if (renderModel != null)
                 computeDeformationRequests.Remove(renderModel);
         }
 
-        /// <summary>Records the deformations requested so far, so that commands recorded after it read their vertices.</summary>
+        /// <summary>Records the deformation of the requested models, unless the views of the frame already did.</summary>
+        /// <remarks>Commands recorded after it read their deformed vertices.</remarks>
         public void FlushComputeDeformation() => deformationRenderer?.Flush();
 
-        /// <summary>Gets the buffer that compute writes the deformed vertices of <paramref name="renderMesh"/> to.</summary>
+        /// <summary>Gets the buffer that compute writes the deformed vertices of <paramref name="renderMesh"/> to, if it deforms the mesh.</summary>
         /// <remarks>It changes when the batch of the mesh grows, so a structure built from it must check it each frame.</remarks>
         public bool TryGetDeformedVertexBuffer(RenderMesh renderMesh, out VertexBufferBinding binding)
         {
@@ -170,7 +142,6 @@ namespace Stride.Rendering
         /// <inheritdoc />
         public override void Draw(RenderContext context)
         {
-            lastRenderContext = context;
             // Note: we are rebuilding RenderMeshes every frame
             // TODO: check if it wouldn't be better to add/remove directly in CheckMeshes()?
             Dispatcher.ForBatched(renderModelList.Count, new UpdateRenderModelJob { Processor = this });

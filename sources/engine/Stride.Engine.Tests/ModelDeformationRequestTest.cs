@@ -15,7 +15,7 @@ using Stride.Rendering.Materials;
 
 namespace Stride.Engine.Tests;
 
-/// <summary>Checks public compute deformation requests for off-screen skinned meshes, non-interleaved fallback and release.</summary>
+/// <summary>Checks that a requested model deforms in compute off-screen, that a split vertex layout stays in the vertex shader, and release.</summary>
 public class ModelDeformationRequestTest : EngineTestBase
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -38,10 +38,8 @@ public class ModelDeformationRequestTest : EngineTestBase
     private ModelComponent offscreenSkinned;
     private ModelComponent nonInterleavedSkinned;
 
-    private bool offscreenRequested;
     private bool offscreenHasBinding;
     private Vector3 deformedVertex0;
-    private bool nonInterleavedRequested;
     private bool nonInterleavedHasBinding;
     private bool releasedHasBinding;
 
@@ -159,54 +157,46 @@ public class ModelDeformationRequestTest : EngineTestBase
     {
         base.RegisterTests();
 
-        // Requested again each frame: no view collects these models, so only the requests deform them
-        for (int frame = 2; frame <= 4; frame++)
+        FrameGameSystem.Draw(2, () =>
         {
-            int current = frame;
-            FrameGameSystem.Draw(current, () =>
-            {
-                var processor = SceneSystem.SceneInstance.Processors.OfType<ModelRenderProcessor>().First();
-                var offscreenModel = processor.RenderModels[offscreenSkinned];
-                var nonInterleavedModel = processor.RenderModels[nonInterleavedSkinned];
-
-                offscreenRequested = processor.RequestComputeDeformation(offscreenModel);
-                nonInterleavedRequested = processor.RequestComputeDeformation(nonInterleavedModel);
-                processor.FlushComputeDeformation();
-
-                offscreenHasBinding = processor.TryGetDeformedVertexBuffer(offscreenModel.Meshes[0], out var binding);
-                nonInterleavedHasBinding = processor.TryGetDeformedVertexBuffer(nonInterleavedModel.Meshes[0], out _);
-                if (offscreenHasBinding)
-                {
-                    var raw = binding.Buffer.GetData<float>(GraphicsContext.CommandList);
-                    var floatOffset = binding.Offset / sizeof(float);
-                    deformedVertex0 = new Vector3(raw[floatOffset], raw[floatOffset + 1], raw[floatOffset + 2]);
-                }
-                if (current == 4)
-                    processor.ReleaseComputeDeformation(offscreenModel);
-            });
-        }
-
-        FrameGameSystem.Draw(5, () =>
-        {
-            var processor = SceneSystem.SceneInstance.Processors.OfType<ModelRenderProcessor>().First();
-            var offscreenModel = processor.RenderModels[offscreenSkinned];
-            releasedHasBinding = processor.TryGetDeformedVertexBuffer(offscreenModel.Meshes[0], out _);
+            var processor = Processor();
+            processor.RequestComputeDeformation(processor.RenderModels[offscreenSkinned]);
+            processor.RequestComputeDeformation(processor.RenderModels[nonInterleavedSkinned]);
         });
+
+        // No view collects these models, so only the request deforms them, recorded by the flush
+        FrameGameSystem.Draw(4, () =>
+        {
+            var processor = Processor();
+            var offscreenModel = processor.RenderModels[offscreenSkinned];
+            processor.FlushComputeDeformation();
+            offscreenHasBinding = processor.TryGetDeformedVertexBuffer(offscreenModel.Meshes[0], out var binding);
+            nonInterleavedHasBinding = processor.TryGetDeformedVertexBuffer(processor.RenderModels[nonInterleavedSkinned].Meshes[0], out _);
+            if (offscreenHasBinding)
+            {
+                var raw = binding.Buffer.GetData<float>(GraphicsContext.CommandList);
+                var floatOffset = binding.Offset / sizeof(float);
+                deformedVertex0 = new Vector3(raw[floatOffset], raw[floatOffset + 1], raw[floatOffset + 2]);
+            }
+            processor.ReleaseComputeDeformation(offscreenModel);
+        });
+
+        FrameGameSystem.Draw(6, () => releasedHasBinding = Processor().TryGetDeformedVertexBuffer(Processor().RenderModels[offscreenSkinned].Meshes[0], out _));
     }
+
+    private ModelRenderProcessor Processor() => SceneSystem.SceneInstance.Processors.OfType<ModelRenderProcessor>().First();
 
     [Fact]
     public void OffscreenSkinnedMeshDeformsInComputeAndNonInterleavedFallsBack()
     {
         RunGameTest(this);
 
-        Assert.True(offscreenRequested);
         Assert.True(offscreenHasBinding);
         // Bone0 translates by (+5, 0, 0) in mesh space
         Assert.Equal(5f, deformedVertex0.X, 1e-3f);
         Assert.Equal(0f, deformedVertex0.Y, 1e-3f);
         Assert.Equal(0f, deformedVertex0.Z, 1e-3f);
 
-        Assert.False(nonInterleavedRequested);
         Assert.False(nonInterleavedHasBinding);
         Assert.False(releasedHasBinding);
     }
