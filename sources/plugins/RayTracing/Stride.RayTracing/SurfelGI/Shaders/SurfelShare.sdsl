@@ -46,7 +46,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     continue;
                 uint oOff = other * 4u;
                 float4 ow2 = SurfelStates[oOff + 2u];
-                if (ow2.w <= w2.w)
+                // Only read converged donors (>= 48 samples) so read and write sets are strictly disjoint
+                if (ow2.w < 48.0)
                     continue;
                 float4 ow0 = SurfelStates[oOff];
                 float4 ow1 = SurfelStates[oOff + 1u];
