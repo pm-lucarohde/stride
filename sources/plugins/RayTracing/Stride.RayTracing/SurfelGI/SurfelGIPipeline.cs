@@ -153,7 +153,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     public void Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
                        SurfelTransformTable transforms, SurfelGISettings settings,
                        Texture depthTexture, Texture normalTexture, Texture transformIdTexture,
-                       in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex)
+                       in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex,
+                       QueryPool timestampPool = null, int timestampBase = 0)
     {
         var commandList = context.CommandList;
         var width = depthTexture.ViewWidth;
@@ -289,6 +290,9 @@ internal sealed class SurfelGIPipeline : IDisposable
         spawn.ThreadGroupCounts = new Int3((width + 15) / 16, (height + 15) / 16, 1);
         spawn.Draw(context);
 
+        if (timestampPool is not null)
+            commandList.WriteTimestamp(timestampPool, timestampBase + 1);
+
         // 6. Update alive indirect args for newly spawned surfels and clear ray bins
         commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
         commandList.ResourceBarrierTransition(rayBinHeaders, BarrierLayout.UnorderedAccess);
@@ -364,6 +368,9 @@ internal sealed class SurfelGIPipeline : IDisposable
         traceEffect.IndirectArgumentsOffset = RaysIndirectOffset;
         traceEffect.Draw(context);
 
+        if (timestampPool is not null)
+            commandList.WriteTimestamp(timestampPool, timestampBase + 2);
+
         // 10. Adaptive moving average integration, radial variance depth and ray guiding update
         commandList.ResourceBarrierTransition(rayHits, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
@@ -398,6 +405,9 @@ internal sealed class SurfelGIPipeline : IDisposable
         shareEffect.IndirectArguments = surfelIndirectArgs;
         shareEffect.IndirectArgumentsOffset = AliveIndirectOffset;
         shareEffect.Draw(context);
+
+        if (timestampPool is not null)
+            commandList.WriteTimestamp(timestampPool, timestampBase + 3);
 
         // 12. Quarter-rate surfel gather + probe clipmap fallback
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
@@ -456,6 +466,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         upsample.Draw(context);
 
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        if (timestampPool is not null)
+            commandList.WriteTimestamp(timestampPool, timestampBase + 4);
     }
 
     public void Dispose()
