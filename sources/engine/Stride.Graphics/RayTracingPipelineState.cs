@@ -2,12 +2,25 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Collections.Generic;
+using System.Text;
+using Stride.Shaders;
 
 namespace Stride.Graphics;
+
+internal enum RayTracingGroupRole
+{
+    RayGeneration,
+    Miss,
+    HitGroup,
+    Callable,
+}
 
 /// <summary>A compiled ray tracing pipeline with shader groups used by a <see cref="ShaderBindingTable"/>.</summary>
 public partial class RayTracingPipelineState : GraphicsResourceBase
 {
+    internal RayTracingGroupRole[] GroupRoles { get; }
+
     /// <summary>Number of shader groups in this pipeline.</summary>
     public int ShaderGroupCount { get; }
 
@@ -26,13 +39,14 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
     {
         ArgumentNullException.ThrowIfNull(graphicsDevice);
         graphicsDevice.CheckRayTracingPipelineSupport();
-        ValidateDescription(graphicsDevice, in description);
-        return new RayTracingPipelineState(graphicsDevice, in description);
+        var groupRoles = ValidateDescription(graphicsDevice, in description);
+        return new RayTracingPipelineState(graphicsDevice, in description, groupRoles);
     }
 
-    private RayTracingPipelineState(GraphicsDevice graphicsDevice, in RayTracingPipelineStateDescription description)
+    private RayTracingPipelineState(GraphicsDevice graphicsDevice, in RayTracingPipelineStateDescription description, RayTracingGroupRole[] groupRoles)
         : base(graphicsDevice)
     {
+        GroupRoles = groupRoles;
         ShaderGroupCount = description.ShaderGroups.Length;
         MaxRayRecursionDepth = description.MaxRayRecursionDepth;
         MaxPayloadSize = description.MaxPayloadSize;
@@ -40,9 +54,9 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
         InitializeImpl(in description);
     }
 
-    internal static void ValidateDescription(GraphicsDevice device, in RayTracingPipelineStateDescription description)
+    internal static RayTracingGroupRole[] ValidateDescription(GraphicsDevice device, in RayTracingPipelineStateDescription description)
     {
-        if (description.EffectBytecode is null || description.EffectBytecode.Stages is not { Length: > 0 })
+        if (description.EffectBytecode is null || description.EffectBytecode.Stages is not { Length: > 0 } stages)
             throw new ArgumentException("RayTracingPipelineStateDescription requires an EffectBytecode with at least one ray tracing stage.", nameof(description));
         if (description.RootSignature is null)
             throw new ArgumentException("RayTracingPipelineStateDescription requires a RootSignature.", nameof(description));
@@ -55,14 +69,48 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
         if (description.MaxAttributeSize < 0)
             throw new ArgumentOutOfRangeException(nameof(description), "MaxAttributeSize cannot be negative.");
 
+        var stageByName = new Dictionary<string, ShaderStage>(stages.Length);
+        for (int i = 0; i < stages.Length; i++)
+        {
+            var stage = stages[i];
+            if (stage.Stage is not (ShaderStage.RayGeneration or ShaderStage.Intersection or ShaderStage.AnyHit or ShaderStage.ClosestHit or ShaderStage.Miss or ShaderStage.Callable))
+                throw new ArgumentException($"Effect stage {i} has non-ray-tracing stage {stage.Stage}.", nameof(description));
+            if (stage.EntryPoint is { Length: > 0 })
+                stageByName[Encoding.UTF8.GetString(stage.EntryPoint).TrimEnd('\0')] = stage.Stage;
+        }
+
+        var roles = new RayTracingGroupRole[description.ShaderGroups.Length];
         for (int i = 0; i < description.ShaderGroups.Length; i++)
         {
             ref readonly var group = ref description.ShaderGroups[i];
-            if (group.Type == RayTracingShaderGroupType.General && string.IsNullOrEmpty(group.GeneralShader))
-                throw new ArgumentException($"Shader group {i} is General and requires GeneralShader.", nameof(description));
-            if (group.Type == RayTracingShaderGroupType.ProceduralHitGroup && string.IsNullOrEmpty(group.IntersectionShader))
-                throw new ArgumentException($"Shader group {i} is ProceduralHitGroup and requires IntersectionShader.", nameof(description));
+            switch (group.Type)
+            {
+                case RayTracingShaderGroupType.General:
+                    if (string.IsNullOrEmpty(group.GeneralShader))
+                        throw new ArgumentException($"Shader group {i} is General and requires GeneralShader.", nameof(description));
+                    if (!stageByName.TryGetValue(group.GeneralShader, out var generalStage))
+                        throw new ArgumentException($"Ray tracing shader '{group.GeneralShader}' (General) was not found in the effect library.", nameof(description));
+                    roles[i] = generalStage switch
+                    {
+                        ShaderStage.RayGeneration => RayTracingGroupRole.RayGeneration,
+                        ShaderStage.Miss => RayTracingGroupRole.Miss,
+                        ShaderStage.Callable => RayTracingGroupRole.Callable,
+                        _ => throw new ArgumentException($"General shader '{group.GeneralShader}' has stage {generalStage}; expected RayGeneration, Miss or Callable.", nameof(description)),
+                    };
+                    break;
+                case RayTracingShaderGroupType.TrianglesHitGroup:
+                    roles[i] = RayTracingGroupRole.HitGroup;
+                    break;
+                case RayTracingShaderGroupType.ProceduralHitGroup:
+                    if (string.IsNullOrEmpty(group.IntersectionShader))
+                        throw new ArgumentException($"Shader group {i} is ProceduralHitGroup and requires IntersectionShader.", nameof(description));
+                    roles[i] = RayTracingGroupRole.HitGroup;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(description), group.Type, $"Invalid shader group type at index {i}.");
+            }
         }
+        return roles;
     }
 
     private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description);

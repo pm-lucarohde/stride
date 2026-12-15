@@ -17,14 +17,12 @@ public partial class ShaderBindingTable : GraphicsResource
     {
         ArgumentNullException.ThrowIfNull(graphicsDevice);
         graphicsDevice.CheckRayTracingPipelineSupport();
-        ArgumentNullException.ThrowIfNull(pipelineState);
-        if (pipelineState.GraphicsDevice != graphicsDevice)
-            throw new ArgumentException("The pipeline state belongs to another graphics device.", nameof(pipelineState));
+        AccelerationStructureValidation.CheckResource(pipelineState, graphicsDevice, nameof(pipelineState));
 
-        ValidateRecord(pipelineState, in description.RayGeneration, nameof(description.RayGeneration));
-        ValidateRecords(pipelineState, description.MissRecords, nameof(description.MissRecords));
-        ValidateRecords(pipelineState, description.HitGroupRecords, nameof(description.HitGroupRecords));
-        ValidateRecords(pipelineState, description.CallableRecords, nameof(description.CallableRecords));
+        ValidateRecord(pipelineState, in description.RayGeneration, RayTracingGroupRole.RayGeneration, nameof(description.RayGeneration));
+        ValidateRecords(pipelineState, description.MissRecords, RayTracingGroupRole.Miss, nameof(description.MissRecords));
+        ValidateRecords(pipelineState, description.HitGroupRecords, RayTracingGroupRole.HitGroup, nameof(description.HitGroupRecords));
+        ValidateRecords(pipelineState, description.CallableRecords, RayTracingGroupRole.Callable, nameof(description.CallableRecords));
 
         return new ShaderBindingTable(graphicsDevice, pipelineState, in description);
     }
@@ -36,18 +34,21 @@ public partial class ShaderBindingTable : GraphicsResource
         InitializeImpl(in description);
     }
 
-    private static void ValidateRecords(RayTracingPipelineState pipelineState, ShaderBindingTableRecord[] records, string section)
+    private static void ValidateRecords(RayTracingPipelineState pipelineState, ShaderBindingTableRecord[] records, RayTracingGroupRole expectedRole, string section)
     {
         if (records is null)
             return;
         for (int i = 0; i < records.Length; i++)
-            ValidateRecord(pipelineState, in records[i], section);
+            ValidateRecord(pipelineState, in records[i], expectedRole, section);
     }
 
-    private static void ValidateRecord(RayTracingPipelineState pipelineState, in ShaderBindingTableRecord record, string section)
+    private static void ValidateRecord(RayTracingPipelineState pipelineState, in ShaderBindingTableRecord record, RayTracingGroupRole expectedRole, string section)
     {
         if ((uint)record.GroupIndex >= (uint)pipelineState.ShaderGroupCount)
             throw new ArgumentOutOfRangeException(section, record.GroupIndex, $"GroupIndex must be between 0 and {pipelineState.ShaderGroupCount - 1}.");
+        var actualRole = pipelineState.GroupRoles[record.GroupIndex];
+        if (actualRole != expectedRole)
+            throw new ArgumentException($"Group {record.GroupIndex} is {actualRole}, expected {expectedRole} in {section}.", section);
     }
 
     private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description);
