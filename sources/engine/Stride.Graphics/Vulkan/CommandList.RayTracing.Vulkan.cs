@@ -131,10 +131,12 @@ namespace Stride.Graphics
 
             RecordDebugCounter(DebugCounterKind.Barrier);
             var shaderStages = GraphicsDevice.ShaderStages;
-            var srcStages = BarrierMapping.ToVkPipelineStageFlags(syncBefore, accessBefore, shaderStages);
-            var dstStages = BarrierMapping.ToVkPipelineStageFlags(syncAfter, accessAfter, shaderStages);
-            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(srcStages, BarrierMapping.ToVkAccessFlags(accessBefore),
-                                                                     dstStages, BarrierMapping.ToVkAccessFlags(accessAfter)));
+            var hasAs = GraphicsDevice.HasAccelerationStructures;
+            var hasPipeline = (GraphicsDevice.GpuRayTracing.Support & RayTracingSupport.Pipeline) != 0;
+            var srcStages = BarrierMapping.ToVkPipelineStageFlags(syncBefore, accessBefore, shaderStages, hasAs, hasPipeline);
+            var dstStages = BarrierMapping.ToVkPipelineStageFlags(syncAfter, accessAfter, shaderStages, hasAs, hasPipeline);
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(srcStages, BarrierMapping.ToVkAccessFlags(accessBefore, hasAs),
+                                                                     dstStages, BarrierMapping.ToVkAccessFlags(accessAfter, hasAs)));
         }
 
         /// <summary>
@@ -143,11 +145,7 @@ namespace Stride.Graphics
         private void BeginAccelerationStructureCommand()
         {
             const VkPipelineStageFlags Stage = VkPipelineStageFlags.AccelerationStructureBuildKHR;
-            var earlierReaders = GraphicsDevice.ShaderStages;
-            if ((GraphicsDevice.GpuRayTracing.Support & RayTracingSupport.Pipeline) != 0)
-                earlierReaders |= VkPipelineStageFlags.RayTracingShaderKHR;
-
-            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(Stage | earlierReaders, VkAccessFlags.AccelerationStructureWriteKHR,
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(Stage | GraphicsDevice.ShaderStages, VkAccessFlags.AccelerationStructureWriteKHR,
                                                                      Stage, VkAccessFlags.AccelerationStructureReadKHR | VkAccessFlags.AccelerationStructureWriteKHR));
             BeginCommandOutsideRenderPass();
         }

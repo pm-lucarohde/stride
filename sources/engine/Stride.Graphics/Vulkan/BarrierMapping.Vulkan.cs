@@ -95,7 +95,8 @@ internal static class BarrierMapping
     /// <summary>
     ///   Converts <see cref="BarrierSync"/> flags to Vulkan pipeline stages; <paramref name="access"/> adds the stages its accesses need.
     /// </summary>
-    internal static VkPipelineStageFlags ToVkPipelineStageFlags(BarrierSync sync, BarrierAccess access, VkPipelineStageFlags shaderStages)
+    internal static VkPipelineStageFlags ToVkPipelineStageFlags(BarrierSync sync, BarrierAccess access, VkPipelineStageFlags shaderStages,
+                                                                bool hasAccelerationStructures = false, bool hasRayTracingPipeline = false)
     {
         if ((sync & BarrierSync.All) != 0)
             return VkPipelineStageFlags.AllCommands;
@@ -117,9 +118,9 @@ internal static class BarrierMapping
             stages |= VkPipelineStageFlags.ColorAttachmentOutput;
         if ((sync & (BarrierSync.Copy | BarrierSync.Resolve)) != 0)
             stages |= VkPipelineStageFlags.Transfer;
-        if ((sync & BarrierSync.AccelerationStructureBuild) != 0)
+        if (hasAccelerationStructures && (sync & BarrierSync.AccelerationStructureBuild) != 0)
             stages |= VkPipelineStageFlags.AccelerationStructureBuildKHR;
-        if ((sync & BarrierSync.RayTracing) != 0)
+        if (hasRayTracingPipeline && (sync & BarrierSync.RayTracing) != 0)
             stages |= VkPipelineStageFlags.RayTracingShaderKHR;
 
         // Indirect arguments are read in a stage of their own, which no BarrierSync value names
@@ -131,7 +132,7 @@ internal static class BarrierMapping
     /// <summary>
     ///   Converts <see cref="BarrierAccess"/> flags to Vulkan access flags.
     /// </summary>
-    internal static VkAccessFlags ToVkAccessFlags(BarrierAccess access)
+    internal static VkAccessFlags ToVkAccessFlags(BarrierAccess access, bool hasAccelerationStructures = false)
     {
         var flags = VkAccessFlags.None;
         if ((access & BarrierAccess.VertexBuffer) != 0)
@@ -158,9 +159,9 @@ internal static class BarrierMapping
             flags |= VkAccessFlags.IndirectCommandRead;
         if ((access & BarrierAccess.Present) != 0)
             flags |= VkAccessFlags.MemoryRead;
-        if ((access & BarrierAccess.AccelerationStructureRead) != 0)
+        if (hasAccelerationStructures && (access & BarrierAccess.AccelerationStructureRead) != 0)
             flags |= VkAccessFlags.AccelerationStructureReadKHR;
-        if ((access & BarrierAccess.AccelerationStructureWrite) != 0)
+        if (hasAccelerationStructures && (access & BarrierAccess.AccelerationStructureWrite) != 0)
             flags |= VkAccessFlags.AccelerationStructureWriteKHR;
         return flags;
     }
