@@ -63,7 +63,7 @@ public partial class ShaderMixer
         var reported = new HashSet<string>();
         foreach (var entryPoint in entryPoints)
         {
-            if (entryPoint.Stage is not (ShaderStage.Vertex or ShaderStage.Hull or ShaderStage.Domain or ShaderStage.Geometry))
+            if (entryPoint.Stage is ShaderStage.Pixel or ShaderStage.Compute)
                 continue;
 
             var visited = new HashSet<int>();
@@ -181,6 +181,9 @@ public partial class ShaderMixer
                     break;
                 case Op.OpKill or Op.OpTerminateInvocation or Op.OpDemoteToHelperInvocation:
                     reason = "discards the pixel";
+                    break;
+                case Op.OpIgnoreIntersectionKHR or Op.OpTerminateRayKHR:
+                    reason = "terminates the ray or hit";
                     break;
                 case var op when NeedsDerivatives(op):
                     reason = op switch
