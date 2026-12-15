@@ -21,8 +21,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return texel * texelSize;
         }
 
-        /// <summary>Gets the irradiance over pi at a surface point, so albedo times it is the radiance the point reflects.</summary>
-        float3 SampleProbeIrradiance(float3 position, float3 normal)
+        /// <summary>Samples the probe clipmap and returns whether valid probes covered the point.</summary>
+        bool TrySampleProbeIrradiance(float3 position, float3 normal, out float3 irradiance)
         {
             for (int level = 0; level < ProbeGrid.w; level++)
             {
@@ -65,9 +65,20 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     weightSum += weight;
                 }
                 if (weightSum > 0)
-                    return sum / weightSum;
+                {
+                    irradiance = sum / weightSum;
+                    return true;
+                }
             }
-            return 0;
+            irradiance = 0;
+            return false;
+        }
+
+        /// <summary>Gets the irradiance over pi at a surface point, so albedo times it is the radiance the point reflects.</summary>
+        float3 SampleProbeIrradiance(float3 position, float3 normal)
+        {
+            float3 irradiance;
+            return TrySampleProbeIrradiance(position, normal, irradiance) ? irradiance : 0;
         }
     };
 }

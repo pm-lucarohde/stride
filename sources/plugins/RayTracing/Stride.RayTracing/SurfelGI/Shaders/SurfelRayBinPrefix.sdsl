@@ -1,0 +1,39 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Computes exclusive bin offsets for 256 ray bins and writes indirect trace dispatch args.</summary>
+    shader SurfelRayBinPrefix : ComputeShaderBase, SurfelCommon
+    {
+        uint SurfelRayBudget;
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint> SurfelIndirectArgs;
+        RWStructuredBuffer<uint2> RayBinHeaders;
+
+        groupshared uint BinCounts[256];
+
+        override void Compute()
+        {
+            uint tid = streams.GroupThreadId.x;
+            uint count = RayBinHeaders[tid].y;
+            BinCounts[tid] = count;
+            GroupMemoryBarrierWithGroupSync();
+
+            // Exclusive prefix sum in shared memory over 256 bins
+            uint offset = 0u;
+            for (uint i = 0u; i < tid; i++)
+                offset += BinCounts[i];
+
+            RayBinHeaders[tid] = uint2(offset, 0u);
+            if (tid == 0u)
+            {
+                uint allocated = min(SurfelCounters[CounterAllocatedRays], SurfelRayBudget);
+                SurfelCounters[CounterAllocatedRays] = allocated;
+                SurfelIndirectArgs[4] = (allocated + 63u) / 64u;
+                SurfelIndirectArgs[5] = 1u;
+                SurfelIndirectArgs[6] = 1u;
+            }
+        }
+    };
+}

@@ -1,0 +1,81 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Joint depth-and-normal bilateral upsample from quarter-rate to full-resolution indirect diffuse.</summary>
+    shader SurfelUpsampleBase : ComputeShaderBase, SurfelCommon
+    {
+        float4x4 InverseViewProjection;
+        float4x4 ViewMatrix;
+        int2 FullSize;
+        int2 QuarterSize;
+
+        Texture2D<float4> QuarterIndirectInput;
+        RWTexture2D<float4> FullIndirectOutput;
+
+        float3 LoadFullPixel(int2 pixel)
+        {
+            return float3(1.0, 0.0, 0.0);
+        }
+
+        override void Compute()
+        {
+            int2 pixel = int2(streams.DispatchThreadId.xy);
+            if (pixel.x >= FullSize.x || pixel.y >= FullSize.y)
+                return;
+
+            float3 centerDn = LoadFullPixel(pixel);
+            float depth = centerDn.x;
+            if (depth >= 0.99999)
+            {
+                FullIndirectOutput[pixel] = float4(0, 0, 0, 0);
+                return;
+            }
+
+            float3 centerNormal = OctahedralDecode(centerDn.yz);
+            float2 uv = (float2(pixel) + 0.5) / float2(FullSize);
+            float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+            float4 wp = mul(clip, InverseViewProjection);
+            float3 worldPos = wp.xyz / max(wp.w, 1e-6);
+            float linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
+
+            int2 qOrigin = pixel / 2;
+            float2 fracPos = float2(pixel - qOrigin * 2) * 0.5;
+            float3 sum = 0;
+            float weightSum = 0;
+            float3 nearestIrr = 0;
+            float nearestDiff = 1e9;
+
+            for (int oy = 0; oy <= 1; oy++)
+            {
+                for (int ox = 0; ox <= 1; ox++)
+                {
+                    int2 qCoord = clamp(qOrigin + int2(ox, oy), int2(0, 0), QuarterSize - int2(1, 1));
+                    float4 qVal = QuarterIndirectInput.Load(int3(qCoord, 0));
+                    if (qVal.w <= 0.0)
+                        continue;
+
+                    int2 qFullPixel = min(qCoord * 2, FullSize - int2(1, 1));
+                    float3 qNormal = OctahedralDecode(LoadFullPixel(qFullPixel).yz);
+                    float depthDiff = abs(linearDepth - qVal.w) / max(linearDepth, 0.1);
+                    if (depthDiff < nearestDiff)
+                    {
+                        nearestDiff = depthDiff;
+                        nearestIrr = qVal.rgb;
+                    }
+
+                    float wDepth = exp(-depthDiff * 16.0);
+                    float wNormal = pow(saturate(dot(centerNormal, qNormal)), 8.0);
+                    float wSpatial = (ox == 0 ? (1.0 - fracPos.x) : fracPos.x) * (oy == 0 ? (1.0 - fracPos.y) : fracPos.y);
+                    float w = wDepth * wNormal * max(wSpatial, 0.05);
+                    sum += qVal.rgb * w;
+                    weightSum += w;
+                }
+            }
+
+            float3 result = weightSum > 1e-4 ? (sum / weightSum) : nearestIrr;
+            FullIndirectOutput[pixel] = float4(result, linearDepth);
+        }
+    };
+}

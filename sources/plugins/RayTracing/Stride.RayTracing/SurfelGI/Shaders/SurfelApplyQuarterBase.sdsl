@@ -1,0 +1,94 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Gathers indirect diffuse irradiance at quarter resolution from surfels with probe clipmap fallback.</summary>
+    shader SurfelApplyQuarterBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling
+    {
+        float4x4 InverseViewProjection;
+        float4x4 ViewMatrix;
+        int2 FullSize;
+        int2 QuarterSize;
+
+        StructuredBuffer<float4> SurfelStates;
+        StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridSurfels;
+        Texture2D<float2> SurfelRadialDepth;
+        RWTexture2D<float4> QuarterIndirectOutput;
+
+        float3 LoadFullPixel(int2 pixel)
+        {
+            return float3(1.0, 0.0, 0.0);
+        }
+
+        override void Compute()
+        {
+            int2 qPixel = int2(streams.DispatchThreadId.xy);
+            if (qPixel.x >= QuarterSize.x || qPixel.y >= QuarterSize.y)
+                return;
+
+            int2 fullPixel = min(qPixel * 2, FullSize - int2(1, 1));
+            float3 depthAndNormal = LoadFullPixel(fullPixel);
+            float depth = depthAndNormal.x;
+            if (depth >= 0.99999)
+            {
+                QuarterIndirectOutput[qPixel] = float4(0, 0, 0, 0);
+                return;
+            }
+
+            float3 normal = OctahedralDecode(depthAndNormal.yz);
+            float2 uv = (float2(fullPixel) + 0.5) / float2(FullSize);
+            float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+            float4 wp = mul(clip, InverseViewProjection);
+            float3 worldPos = wp.xyz / max(wp.w, 1e-6);
+            float linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
+
+            float3 surfelSum = 0;
+            float weightSum = 0;
+            int cell = WorldToGridCell(worldPos);
+            if (cell >= 0)
+            {
+                uint2 header = GridHeaders[cell];
+                uint count = min(header.y, 64u);
+                for (uint i = 0u; i < count; i++)
+                {
+                    uint slot = header.x + i;
+                    if (slot >= MaxGridEntries)
+                        break;
+                    uint sIdx = GridSurfels[slot];
+                    uint sOff = sIdx * 4u;
+                    float4 sw2 = SurfelStates[sOff + 2u];
+                    if (sw2.w <= 0.0)
+                        continue;
+                    float4 sw0 = SurfelStates[sOff];
+                    float4 sw1 = SurfelStates[sOff + 1u];
+                    float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
+                    if (w > 0.0)
+                    {
+                        surfelSum += sw2.rgb * w;
+                        weightSum += w;
+                    }
+                }
+            }
+
+            float3 irradiance;
+            if (weightSum >= 0.35)
+            {
+                irradiance = surfelSum / weightSum;
+            }
+            else if (weightSum > 0.02)
+            {
+                float3 probeIrr = SampleProbeIrradiance(worldPos, normal);
+                float t = saturate((weightSum - 0.02) / 0.33);
+                irradiance = lerp(probeIrr, surfelSum / weightSum, t);
+            }
+            else
+            {
+                irradiance = SampleProbeIrradiance(worldPos, normal);
+            }
+
+            QuarterIndirectOutput[qPixel] = float4(irradiance, linearDepth);
+        }
+    };
+}

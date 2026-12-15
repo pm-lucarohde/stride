@@ -1,0 +1,52 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Initializes the surfel free stack, state pool and atomic counters once when allocated.</summary>
+    shader SurfelInit : ComputeShaderBase, SurfelCommon
+    {
+        RWStructuredBuffer<float4> SurfelStates;
+        RWStructuredBuffer<float4> SurfelMoments;
+        RWStructuredBuffer<uint> SurfelFreeStack;
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWTexture2D<float2> SurfelRadialDepthOutput;
+        RWTexture2D<float> SurfelRayGuidingOutput;
+
+        override void Compute()
+        {
+            uint idx = streams.DispatchThreadId.x;
+            if (idx == 0)
+            {
+                SurfelCounters[CounterFreeTop] = MaxSurfels;
+                SurfelCounters[CounterAlive] = 0;
+                SurfelCounters[CounterRequestedRays] = 0;
+                SurfelCounters[CounterAllocatedRays] = 0;
+                SurfelCounters[CounterGridCursor] = 0;
+                SurfelCounters[CounterSpawned] = 0;
+            }
+            if (idx >= MaxSurfels)
+                return;
+
+            SurfelFreeStack[idx] = MaxSurfels - 1u - idx;
+            uint s = idx * 4u;
+            SurfelStates[s] = 0;
+            SurfelStates[s + 1u] = 0;
+            SurfelStates[s + 2u] = 0;
+            SurfelStates[s + 3u] = 0;
+            uint m = idx * 2u;
+            SurfelMoments[m] = 0;
+            SurfelMoments[m + 1u] = 0;
+
+            int2 dOrigin = SurfelTileOrigin(idx, RadialDepthSize);
+            for (int dy = 0; dy < RadialDepthSize; dy++)
+            for (int dx = 0; dx < RadialDepthSize; dx++)
+                SurfelRadialDepthOutput[dOrigin + int2(dx, dy)] = float2(0, 0);
+
+            int2 gOrigin = SurfelTileOrigin(idx, GuidingSize);
+            for (int gy = 0; gy < GuidingSize; gy++)
+            for (int gx = 0; gx < GuidingSize; gx++)
+                SurfelRayGuidingOutput[gOrigin + int2(gx, gy)] = 0.05;
+        }
+    };
+}

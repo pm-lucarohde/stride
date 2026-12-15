@@ -1,0 +1,31 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Scatters generated rays into directionally coherent bins while keeping each ray's original index.</summary>
+    shader SurfelRayBinScatter : ComputeShaderBase, SurfelCommon
+    {
+        StructuredBuffer<uint> SurfelCounters;
+        StructuredBuffer<uint4> RayData;
+        RWStructuredBuffer<uint2> RayBinHeaders;
+        RWStructuredBuffer<uint4> BinnedRays;
+
+        override void Compute()
+        {
+            uint rayIdx = streams.DispatchThreadId.x;
+            uint totalRays = SurfelCounters[CounterAllocatedRays];
+            if (rayIdx >= totalRays)
+                return;
+
+            uint4 ray = RayData[rayIdx];
+            uint binKey = ray.w & 0xFFu;
+            uint localSlot;
+            InterlockedAdd(RayBinHeaders[binKey].y, 1u, localSlot);
+            uint dst = RayBinHeaders[binKey].x + localSlot;
+            if (dst < totalRays)
+                // Store original rayIdx in w so trace writes directly to RayHits[originalIdx]
+                BinnedRays[dst] = uint4(ray.x, ray.y, ray.z, rayIdx);
+        }
+    };
+}

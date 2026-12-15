@@ -1,0 +1,106 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Transforms alive surfels with their mesh deltas, recycles stale ones, compacts the alive list and counts grid touches.</summary>
+    shader SurfelUpdate : ComputeShaderBase, SurfelCommon
+    {
+        uint TransformCount;
+        uint RecycleFrames;
+        StructuredBuffer<float4> SurfelTransforms;
+        RWStructuredBuffer<float4> SurfelStates;
+        RWStructuredBuffer<float4> SurfelMoments;
+        RWStructuredBuffer<uint> SurfelFreeStack;
+        RWStructuredBuffer<uint> SurfelAliveList;
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint2> GridHeaders;
+
+        override void Compute()
+        {
+            uint idx = streams.DispatchThreadId.x;
+            if (idx >= MaxSurfels)
+                return;
+
+            uint s = idx * 4u;
+            float4 w1 = SurfelStates[s + 1u];
+            uint transformId = asuint(w1.w);
+            if (transformId == 0u)
+                return;
+
+            float4 w0 = SurfelStates[s];
+            float4 w2 = SurfelStates[s + 2u];
+            float4 w3 = SurfelStates[s + 3u];
+            float3 pos = w0.xyz;
+            float radius = w0.w;
+            float3 normal = w1.xyz;
+
+            if (transformId < TransformCount)
+            {
+                uint row = transformId * 3u;
+                float4 r0 = SurfelTransforms[row];
+                float4 r1 = SurfelTransforms[row + 1u];
+                float4 r2 = SurfelTransforms[row + 2u];
+                float4 p4 = float4(pos, 1.0);
+                pos = float3(dot(r0, p4), dot(r1, p4), dot(r2, p4));
+                float3 tn = float3(dot(r0.xyz, normal), dot(r1.xyz, normal), dot(r2.xyz, normal));
+                float nlen2 = dot(tn, tn);
+                normal = nlen2 > 1e-8 ? tn * rsqrt(nlen2) : normal;
+            }
+
+            uint lastSeen = asuint(w3.x);
+            uint age = SurfelFrameIndex >= lastSeen ? (SurfelFrameIndex - lastSeen) : 0u;
+            int centerCell = WorldToGridCell(pos);
+            uint freeRemaining = SurfelCounters[CounterFreeTop];
+            bool poolLow = freeRemaining < (MaxSurfels >> 2u);
+            bool stale = centerCell < 0 || age > (poolLow ? max(RecycleFrames >> 2u, 4u) : RecycleFrames);
+
+            if (stale)
+            {
+                SurfelStates[s + 1u] = float4(0, 0, 0, 0);
+                uint stackSlot;
+                InterlockedAdd(SurfelCounters[CounterFreeTop], 1u, stackSlot);
+                if (stackSlot < MaxSurfels)
+                    SurfelFreeStack[stackSlot] = idx;
+                return;
+            }
+
+            // Compute desired ray count: fresh or high-inconsistency surfels request more rays
+            float sampleCount = w2.w;
+            float inconsistency = SurfelMoments[idx * 2u].w;
+            uint requested = sampleCount < 16.0 ? 16u : (uint)clamp(round(2.0 + inconsistency * 14.0), 1.0, 16.0);
+
+            SurfelStates[s] = float4(pos, radius);
+            SurfelStates[s + 1u] = float4(normal, asfloat(transformId));
+            SurfelStates[s + 3u] = float4(w3.x, 0, 0, asfloat(requested));
+
+            uint aliveSlot;
+            InterlockedAdd(SurfelCounters[CounterAlive], 1u, aliveSlot);
+            if (aliveSlot < MaxSurfels)
+                SurfelAliveList[aliveSlot] = idx;
+            InterlockedAdd(SurfelCounters[CounterRequestedRays], requested);
+
+            // Count touched cells in the center uniform grid or primary outer cell
+            float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
+            float3 rel = pos - SurfelGridOrigin;
+            float r = radius * 1.5;
+            if (abs(rel.x) + r < halfExtent && abs(rel.y) + r < halfExtent && abs(rel.z) + r < halfExtent)
+            {
+                int3 cMin = clamp(int3(floor((rel - r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
+                int3 cMax = clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
+                cMax = min(cMax, cMin + int3(2, 2, 2));
+                for (int z = cMin.z; z <= cMax.z; z++)
+                for (int y = cMin.y; y <= cMax.y; y++)
+                for (int x = cMin.x; x <= cMax.x; x++)
+                {
+                    int cell = x + CenterGridDim * (y + CenterGridDim * z);
+                    InterlockedAdd(GridHeaders[cell].y, 1u);
+                }
+            }
+            else if (centerCell >= 0)
+            {
+                InterlockedAdd(GridHeaders[centerCell].y, 1u);
+            }
+        }
+    };
+}

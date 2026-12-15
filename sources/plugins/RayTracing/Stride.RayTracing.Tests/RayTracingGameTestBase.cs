@@ -56,17 +56,29 @@ public abstract class RayTracingGameTestBase : GameTestBase
         var camera = new CameraComponent { Projection = CameraProjectionMode.Orthographic, OrthographicSize = 2, NearClipPlane = 0.1f, FarClipPlane = 10 };
         var compositor = GraphicsCompositorHelper.CreateDefault(false, camera: camera, clearColor: Color.Black);
         var original = (ForwardRenderer)compositor.SingleView;
+        var gBufferStage = new RenderStage("GBuffer", "GBuffer");
+        compositor.RenderStages.Add(gBufferStage);
+        var meshFeature = compositor.RenderFeatures.OfType<MeshRenderFeature>().Single();
+        meshFeature.RenderStageSelectors.Add(new MeshTransparentRenderStageSelector
+        {
+            OpaqueRenderStage = gBufferStage,
+            EffectName = "SurfelPrepassEffect",
+        });
+
         Renderer = new ForwardRendererRayTracing
         {
             Clear = original.Clear,
             OpaqueRenderStage = original.OpaqueRenderStage,
             TransparentRenderStage = original.TransparentRenderStage,
+            GBufferRenderStage = gBufferStage,
+            LightProbes = false,
+            GlobalIllumination = { MaxSurfels = 1024, SurfelRayBudget = 2048 },
         };
         foreach (var stage in original.ShadowMapRenderStages)
             Renderer.ShadowMapRenderStages.Add(stage);
         compositor.SingleView = Renderer;
         ((SceneCameraRenderer)compositor.Game).Child = Renderer;
-        compositor.RenderFeatures.OfType<MeshRenderFeature>().Single().RenderFeatures.OfType<ForwardLightingRenderFeature>().Single()
+        meshFeature.RenderFeatures.OfType<ForwardLightingRenderFeature>().Single()
             .LightRenderers.Add(new LightSurfelGIRenderer());
         SceneSystem.GraphicsCompositor = compositor;
 

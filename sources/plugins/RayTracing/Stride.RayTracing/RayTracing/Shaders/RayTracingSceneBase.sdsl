@@ -80,8 +80,8 @@ namespace Stride.Rendering.RayTracing
             return SceneMaterials[SceneInstances[instanceId].y * 3 + 1].xyz;
         }
 
-        /// <summary>Gets the albedo of a triangle hit: the base color of its material times its albedo texture.</summary>
-        float4 HitAlbedo(uint instanceId, uint primitive, float2 barycentrics)
+        /// <summary>Gets the albedo of a triangle hit at a chosen mip level: base color times optional albedo texture.</summary>
+        float4 HitAlbedoMip(uint instanceId, uint primitive, float2 barycentrics, float mipLevel)
         {
             uint2 instance = SceneInstances[instanceId];
             uint material = instance.y * 3;
@@ -100,7 +100,13 @@ namespace Stride.Rendering.RayTracing
             float2 uv = LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.x) * (1 - barycentrics.x - barycentrics.y)
                       + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.y) * barycentrics.x
                       + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.z) * barycentrics.y;
-            return albedo * SceneTextures[NonUniformResourceIndex(albedoTexture)].SampleLevel(SceneSampler, uv, 0);
+            return albedo * SceneTextures[NonUniformResourceIndex(albedoTexture)].SampleLevel(SceneSampler, uv, mipLevel);
+        }
+
+        /// <summary>Gets the albedo of a triangle hit: the base color of its material times its albedo texture.</summary>
+        float4 HitAlbedo(uint instanceId, uint primitive, float2 barycentrics)
+        {
+            return HitAlbedoMip(instanceId, primitive, barycentrics, 0);
         }
     };
 }

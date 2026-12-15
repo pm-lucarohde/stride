@@ -1,0 +1,183 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Shared surfel data layouts, center-plus-trapezoid spatial grid, hemisphere mapping and coverage math.</summary>
+    shader SurfelCommon : ProbeClipmapAddressing
+    {
+        static const uint CounterFreeTop = 0;
+        static const uint CounterAlive = 1;
+        static const uint CounterRequestedRays = 2;
+        static const uint CounterAllocatedRays = 3;
+        static const uint CounterGridCursor = 4;
+        static const uint CounterSpawned = 5;
+        static const uint CounterDispatchAliveX = 8;
+        static const uint CounterDispatchRaysX = 12;
+
+        static const int SurfelsPerRow = 512;
+        static const int RadialDepthSize = 4;
+        static const int GuidingSize = 6;
+        static const int CenterGridDim = 32;
+        static const int CenterGridHalf = 16;
+        static const int CenterCellCount = 32768;
+        static const int OuterGridDim = 16;
+        static const int OuterFaceCells = 4096;
+        static const int TotalGridCells = 57344;
+        static const uint RayBinCount = 256;
+        static const float SurfelPi = 3.14159265;
+
+        float3 SurfelGridOrigin;
+        float SurfelGridCellSize;
+        uint MaxSurfels;
+        uint MaxGridEntries;
+        uint SurfelFrameIndex;
+
+        void BuildTangentBasis(float3 normal, out float3 tangent, out float3 bitangent)
+        {
+            float3 up = abs(normal.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
+            tangent = normalize(cross(up, normal));
+            bitangent = cross(normal, tangent);
+        }
+
+        // Maps a local-hemisphere direction (z >= 0) into [0, 1]^2 using concentric/octahedral folding
+        float2 HemisphereEncode(float3 localDir)
+        {
+            localDir.z = max(localDir.z, 0.0);
+            float invL1 = 1.0 / max(abs(localDir.x) + abs(localDir.y) + localDir.z, 1e-6);
+            float2 p = localDir.xy * invL1;
+            float2 o = float2(p.x + p.y, p.x - p.y);
+            return saturate(o * 0.5 + 0.5);
+        }
+
+        float3 HemisphereDecode(float2 uv)
+        {
+            float2 o = uv * 2.0 - 1.0;
+            float2 p = float2(o.x + o.y, o.x - o.y) * 0.5;
+            float z = max(1.0 - abs(p.x) - abs(p.y), 0.0);
+            return normalize(float3(p.x, p.y, z));
+        }
+
+        uint PackOct16(float3 dir)
+        {
+            float2 e = saturate(OctahedralEncode(dir) * 0.5 + 0.5);
+            uint x = (uint)round(e.x * 65535.0);
+            uint y = (uint)round(e.y * 65535.0);
+            return (x & 0xFFFFu) | ((y & 0xFFFFu) << 16);
+        }
+
+        float3 UnpackOct16(uint packed)
+        {
+            float2 e = float2((packed & 0xFFFFu) / 65535.0, ((packed >> 16) & 0xFFFFu) / 65535.0);
+            return OctahedralDecode(e * 2.0 - 1.0);
+        }
+
+        int2 SurfelTileOrigin(uint surfelIndex, int tileSize)
+        {
+            return int2((int)(surfelIndex % (uint)SurfelsPerRow), (int)(surfelIndex / (uint)SurfelsPerRow)) * tileSize;
+        }
+
+        // Maps a world position to its cell in the center uniform grid or one of the 6 outer trapezoid grids
+        int WorldToGridCell(float3 worldPos)
+        {
+            float3 rel = worldPos - SurfelGridOrigin;
+            float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
+            float3 absRel = abs(rel);
+            if (absRel.x < halfExtent && absRel.y < halfExtent && absRel.z < halfExtent)
+            {
+                int3 c = clamp(int3(floor(rel / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
+                return c.x + CenterGridDim * (c.y + CenterGridDim * c.z);
+            }
+
+            int face;
+            float major;
+            float2 minor;
+            if (absRel.x >= absRel.y && absRel.x >= absRel.z)
+            {
+                face = rel.x >= 0 ? 0 : 1;
+                major = absRel.x;
+                minor = float2(rel.y, rel.z);
+            }
+            else if (absRel.y >= absRel.z)
+            {
+                face = rel.y >= 0 ? 2 : 3;
+                major = absRel.y;
+                minor = float2(rel.x, rel.z);
+            }
+            else
+            {
+                face = rel.z >= 0 ? 4 : 5;
+                major = absRel.z;
+                minor = float2(rel.x, rel.y);
+            }
+
+            float ratio = max(major / max(halfExtent, 1e-4), 1.0);
+            int ring = (int)floor(log2(ratio) * 3.0);
+            if (ring < 0 || ring >= OuterGridDim)
+                return -1;
+
+            float2 uv = saturate((minor / max(major, 1e-4)) * 0.5 + 0.5);
+            int u = min((int)(uv.x * (float)OuterGridDim), OuterGridDim - 1);
+            int v = min((int)(uv.y * (float)OuterGridDim), OuterGridDim - 1);
+            return CenterCellCount + face * OuterFaceCells + u + OuterGridDim * (v + OuterGridDim * ring);
+        }
+
+        // Computes the spatial + normal + radial-depth weight of a surfel at a query surface point
+        float EvaluateSurfelWeight(float3 queryPos, float3 queryNormal, float3 surfelPos, float surfelRadius, float3 surfelNormal, uint surfelIndex, Texture2D<float2> radialDepth)
+        {
+            float3 delta = queryPos - surfelPos;
+            float distSq = dot(delta, delta);
+            float maxDist = surfelRadius * 1.5;
+            if (distSq >= maxDist * maxDist)
+                return 0.0;
+
+            float normalDot = dot(queryNormal, surfelNormal);
+            if (normalDot <= 0.15)
+                return 0.0;
+
+            // Reject points too far along the surfel normal (thin walls / steps)
+            float planeDist = abs(dot(delta, surfelNormal));
+            if (planeDist > surfelRadius * 0.65)
+                return 0.0;
+
+            float dist = sqrt(distSq);
+            float spatial = saturate(1.0 - dist / maxDist);
+            float weight = spatial * spatial * normalDot;
+
+            if (dist > surfelRadius * 0.2)
+            {
+                float3 tangent, bitangent;
+                BuildTangentBasis(surfelNormal, tangent, bitangent);
+                float3 dir = delta / max(dist, 1e-5);
+                float3 localDir = float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, surfelNormal), 0.0));
+                float2 uv = HemisphereEncode(localDir);
+                int2 cell = clamp(int2(uv * (float)RadialDepthSize), int2(0, 0), int2(RadialDepthSize - 1, RadialDepthSize - 1));
+                float2 moments = radialDepth.Load(int3(SurfelTileOrigin(surfelIndex, RadialDepthSize) + cell, 0));
+                if (moments.x > 0.0 && dist > moments.x)
+                {
+                    float variance = max(moments.y - moments.x * moments.x, 1e-4);
+                    float diff = dist - moments.x;
+                    float vis = variance / (variance + diff * diff);
+                    weight *= max(vis * vis, 0.05);
+                }
+            }
+            return weight;
+        }
+
+        uint WangHash(uint seed)
+        {
+            seed = (seed ^ 61u) ^ (seed >> 16u);
+            seed *= 9u;
+            seed = seed ^ (seed >> 4u);
+            seed *= 0x27d4eb2du;
+            seed = seed ^ (seed >> 15u);
+            return seed;
+        }
+
+        float Rand01(inout uint rng)
+        {
+            rng = WangHash(rng);
+            return (float)(rng & 0x00FFFFFFu) / 16777216.0;
+        }
+    };
+}

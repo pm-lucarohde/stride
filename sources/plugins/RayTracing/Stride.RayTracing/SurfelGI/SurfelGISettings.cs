@@ -8,7 +8,7 @@ using Stride.Core.Mathematics;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
-/// <summary>Sets up surfel GI: how many probes trace how many rays, and how far.</summary>
+/// <summary>Sets up surfel GI: probe clipmap and surfel pool budgets, ray lengths and update rates.</summary>
 [DataContract("SurfelGISettings")]
 public class SurfelGISettings
 {
@@ -16,6 +16,11 @@ public class SurfelGISettings
     [DataMember(0)]
     [DefaultValue(true)]
     public bool Enabled { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether screen-spawned surfels run in addition to the probe clipmap.</summary>
+    [DataMember(5)]
+    [DefaultValue(true)]
+    public bool SurfelsEnabled { get; set; } = true;
 
     /// <summary>Gets or sets the distance between the probes of the finest level, in world units; each level doubles it.</summary>
     [DataMember(10)]
@@ -49,4 +54,40 @@ public class SurfelGISettings
     [DataMemberRange(0, 1, 0.01, 0.1, 2)]
     [DefaultValue(0.97f)]
     public float ProbeHysteresis { get; set; } = 0.97f;
+
+    /// <summary>Gets or sets the maximum number of surfels in the preallocated GPU pool.</summary>
+    [DataMember(70)]
+    [DataMemberRange(256, 262144, 256, 4096, 0)]
+    [DefaultValue(131072)]
+    public int MaxSurfels { get; set; } = 131072;
+
+    /// <summary>Gets or sets the global ray budget traced for surfels each frame.</summary>
+    [DataMember(80)]
+    [DataMemberRange(256, 524288, 256, 4096, 0)]
+    [DefaultValue(131072)]
+    public int SurfelRayBudget { get; set; } = 131072;
+
+    /// <summary>Gets or sets the maximum trace distance for surfel short rays before falling back to probes, in world units.</summary>
+    [DataMember(90)]
+    [DataMemberRange(1.0, 200.0, 1.0, 5.0, 1)]
+    [DefaultValue(20.0f)]
+    public float SurfelRayLength { get; set; } = 20.0f;
+
+    /// <summary>Gets or sets the cell size of the uniform surfel spatial grid around the camera, in world units.</summary>
+    [DataMember(100)]
+    [DataMemberRange(0.1, 5.0, 0.05, 0.25, 2)]
+    [DefaultValue(0.5f)]
+    public float SurfelGridCellSize { get; set; } = 0.5f;
+
+    /// <summary>Gets or sets the world-space surfel radius at unit distance (projected screen radius target).</summary>
+    [DataMember(110)]
+    [DataMemberRange(0.01, 0.5, 0.01, 0.05, 3)]
+    [DefaultValue(0.05f)]
+    public float SurfelScreenRadius { get; set; } = 0.05f;
+
+    /// <summary>Gets or sets how many frames an unseen surfel stays alive before becoming eligible for recycling.</summary>
+    [DataMember(120)]
+    [DataMemberRange(4, 600, 4, 30, 0)]
+    [DefaultValue(60)]
+    public int SurfelRecycleFrames { get; set; } = 60;
 }

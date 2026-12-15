@@ -3,19 +3,39 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Lights surfaces with the diffuse irradiance of surfel GI.</summary>
+    /// <summary>Lights opaque surfaces from the upsampled surfel GI texture and transparents from the probe clipmap.</summary>
     shader LightSurfelGIShader : EnvironmentLight, MaterialPixelShadingStream, NormalStream, PositionStream4
-                                 , ProbeClipmapSampling
+                                 , ShaderBaseStream, Transformation, ProbeClipmapSampling
     {
         cbuffer PerView.Lighting
         {
             float Intensity;
+            int UseSurfelIndirect;
+        }
+
+        rgroup PerView.Lighting
+        {
+            Texture2D<float4> SurfelIndirectTexture;
         }
 
         override void PrepareEnvironmentLight()
         {
             base.PrepareEnvironmentLight();
-            streams.envLightDiffuseColor = SampleProbeIrradiance(streams.PositionWS.xyz, streams.normalWS) * Intensity;
+            float3 irradiance;
+            if (UseSurfelIndirect != 0)
+            {
+                float4 gi = SurfelIndirectTexture.Load(int3(int2(streams.ShadingPosition.xy), 0));
+                float pixelDepth = abs(mul(streams.PositionWS, View).z);
+                if (gi.w > 0.0 && abs(gi.w - pixelDepth) <= max(0.05 * pixelDepth, 0.05))
+                    irradiance = gi.rgb;
+                else
+                    irradiance = SampleProbeIrradiance(streams.PositionWS.xyz, streams.normalWS);
+            }
+            else
+            {
+                irradiance = SampleProbeIrradiance(streams.PositionWS.xyz, streams.normalWS);
+            }
+            streams.envLightDiffuseColor = irradiance * Intensity;
             streams.envLightSpecularColor = 0;
         }
     };

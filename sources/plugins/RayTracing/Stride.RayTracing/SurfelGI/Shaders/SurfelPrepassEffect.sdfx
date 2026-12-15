@@ -1,0 +1,16 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+using Stride.Rendering;
+using Stride.Rendering.Materials;
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Lightweight prepass effect writing depth, octahedral geometric normal and transform ID.</summary>
+    effect SurfelPrepassEffect
+    {
+        using params MaterialKeys;
+
+        mixin StrideEffectBase;
+        mixin SurfelPrepassOutput;
+    };
+}

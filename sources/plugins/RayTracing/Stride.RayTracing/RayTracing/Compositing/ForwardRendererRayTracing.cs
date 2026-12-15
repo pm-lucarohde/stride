@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using Stride.Core;
 using Stride.Core.Diagnostics;
 using Stride.Core.Mathematics;
@@ -27,6 +28,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private readonly RayTracingLighting lighting = new();
     private RayTracingScene scene;
     private ProbeClipmap clipmap;
+    private SurfelGIPipeline surfelGI;
+    private SurfelTransformTable transformTable;
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
 
@@ -46,6 +49,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     internal ProbeClipmap Clipmap => clipmap;
 
+    internal SurfelGIPipeline SurfelGI => surfelGI;
+
+    private bool UseSurfels => scene is not null && GBufferRenderStage is not null && GlobalIllumination is { Enabled: true, SurfelsEnabled: true };
+
+    protected override bool ShouldRunGBufferPass => base.ShouldRunGBufferPass || UseSurfels;
+
     protected override void InitializeCore()
     {
         base.InitializeCore();
@@ -55,12 +64,32 @@ public class ForwardRendererRayTracing : ForwardRenderer
             return;
         }
         scene = new RayTracingScene(GraphicsDevice);
+        transformTable = new SurfelTransformTable(GraphicsDevice);
         hitAlbedoEffect = ToLoadAndUnload(new ComputeEffectShader(Context)
         {
             ShaderSourceName = "RayTracingHitAlbedoDebug",
             ThreadNumbers = new Int3(DebugThreads, DebugThreads, 1),
         });
         debugScaler = ToLoadAndUnload(new ImageScaler());
+
+        // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
+        var meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
+        if (meshFeature is not null && !meshFeature.RenderFeatures.OfType<SurfelTransformIdRenderFeature>().Any())
+        {
+            var feature = new SurfelTransformIdRenderFeature();
+            meshFeature.RenderFeatures.Add(feature);
+            feature.Initialize(Context);
+        }
+    }
+
+    protected override void ValidateGBufferStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
+    {
+        base.ValidateGBufferStageOutput(renderOutputValidator, renderContext);
+        if (UseSurfels)
+        {
+            renderOutputValidator.Add<NormalTargetSemantic>(PixelFormat.R16G16_SNorm);
+            renderOutputValidator.Add<TransformIdTargetSemantic>(PixelFormat.R32_Float);
+        }
     }
 
     protected override void CollectCore(RenderContext context)
@@ -71,6 +100,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
         {
             clipmap?.Dispose();
             clipmap = null;
+            surfelGI?.Dispose();
+            surfelGI = null;
         }
         else
         {
@@ -82,8 +113,30 @@ public class ForwardRendererRayTracing : ForwardRenderer
             clipmap ??= new ProbeClipmap(context, settings);
             // Lights read the placement of the probes when they prepare, before the frame draws
             clipmap.Place(ViewPosition(context));
+
+            if (UseSurfels)
+            {
+                if (surfelGI is not null && !surfelGI.Matches(settings))
+                {
+                    surfelGI.Dispose();
+                    surfelGI = null;
+                }
+                surfelGI ??= new SurfelGIPipeline(context, settings);
+                var viewport = context.ViewportState.Viewport0;
+                surfelGI.EnsureScreenTargets((int)viewport.Width, (int)viewport.Height);
+                var sceneInstance = SceneInstance.GetCurrent(context);
+                var models = sceneInstance?.GetProcessor<ModelRenderProcessor>()?.RenderModels.Values;
+                transformTable.Update(models, context.RenderSystem.FrameCounter);
+            }
+            else
+            {
+                surfelGI?.Dispose();
+                surfelGI = null;
+            }
         }
         ProbeClipmap.SetCurrent(context, clipmap);
+        SurfelGIPipeline.SetCurrent(context, surfelGI);
+        SurfelTransformIdRenderFeature.SetCurrent(context, surfelGI is not null ? transformTable : null);
     }
 
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)
@@ -94,6 +147,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
             var sceneInstance = SceneInstance.GetCurrent(context);
             var models = sceneInstance?.GetProcessor<ModelRenderProcessor>()?.RenderModels.Values;
             scene.Update(drawContext.CommandList, models ?? (IEnumerable<RenderModel>)[], ViewPosition(context), context.RenderSystem.FrameCounter);
+            if (surfelGI is not null)
+                transformTable.Upload(drawContext.CommandList);
             if (clipmap is not null)
             {
                 lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights);
@@ -101,6 +156,28 @@ public class ForwardRendererRayTracing : ForwardRenderer
             }
         }
         base.DrawCore(context, drawContext);
+    }
+
+    protected override void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
+    {
+        base.OnGBufferRendered(context, drawContext);
+        if (surfelGI is null || clipmap is null || scene?.TopLevel is null)
+            return;
+
+        var normalIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
+        var idIndex = GBufferRenderStage.OutputValidator.Find<TransformIdTargetSemantic>();
+        if (normalIndex < 0 || idIndex < 0 || CurrentDepthStencil is null)
+            return;
+
+        var normalTexture = CurrentGBufferRenderTargets[normalIndex];
+        var transformIdTexture = CurrentGBufferRenderTargets[idIndex];
+        var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
+        surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
+                        CurrentDepthStencil, normalTexture, transformIdTexture,
+                        in context.RenderView.View, in invViewProj, ViewPosition(context), context.RenderSystem.FrameCounter);
+
+        // Restore depth buffer layout for the opaque pass that follows
+        drawContext.CommandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
     }
 
     protected override void DrawView(RenderContext context, RenderDrawContext drawContext, int eyeIndex, int eyeCount)
@@ -112,6 +189,10 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     protected override void Destroy()
     {
+        surfelGI?.Dispose();
+        surfelGI = null;
+        transformTable?.Dispose();
+        transformTable = null;
         clipmap?.Dispose();
         clipmap = null;
         scene?.Dispose();

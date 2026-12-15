@@ -1,0 +1,57 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Scatters alive surfel indices into the spatial acceleration grid.</summary>
+    shader SurfelGridScatter : ComputeShaderBase, SurfelCommon
+    {
+        StructuredBuffer<float4> SurfelStates;
+        StructuredBuffer<uint> SurfelAliveList;
+        StructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint2> GridHeaders;
+        RWStructuredBuffer<uint> GridSurfels;
+
+        void InsertCell(int cell, uint surfelIndex)
+        {
+            uint offset = GridHeaders[cell].x;
+            uint local;
+            InterlockedAdd(GridHeaders[cell].y, 1u, local);
+            uint slot = offset + local;
+            if (slot < MaxGridEntries)
+                GridSurfels[slot] = surfelIndex;
+        }
+
+        override void Compute()
+        {
+            uint aliveSlot = streams.DispatchThreadId.x;
+            uint aliveCount = min(SurfelCounters[CounterAlive], MaxSurfels);
+            if (aliveSlot >= aliveCount)
+                return;
+
+            uint idx = SurfelAliveList[aliveSlot];
+            float4 w0 = SurfelStates[idx * 4u];
+            float3 pos = w0.xyz;
+            float r = w0.w * 1.5;
+
+            float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
+            float3 rel = pos - SurfelGridOrigin;
+            if (abs(rel.x) + r < halfExtent && abs(rel.y) + r < halfExtent && abs(rel.z) + r < halfExtent)
+            {
+                int3 cMin = clamp(int3(floor((rel - r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
+                int3 cMax = clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
+                cMax = min(cMax, cMin + int3(2, 2, 2));
+                for (int z = cMin.z; z <= cMax.z; z++)
+                for (int y = cMin.y; y <= cMax.y; y++)
+                for (int x = cMin.x; x <= cMax.x; x++)
+                    InsertCell(x + CenterGridDim * (y + CenterGridDim * z), idx);
+            }
+            else
+            {
+                int cell = WorldToGridCell(pos);
+                if (cell >= 0)
+                    InsertCell(cell, idx);
+            }
+        }
+    };
+}

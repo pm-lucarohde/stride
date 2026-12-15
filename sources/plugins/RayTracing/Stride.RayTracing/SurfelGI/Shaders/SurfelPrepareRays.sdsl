@@ -1,0 +1,28 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Updates alive indirect dispatch counts after spawning and clears ray bin histograms.</summary>
+    shader SurfelPrepareRays : ComputeShaderBase, SurfelCommon
+    {
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint> SurfelIndirectArgs;
+        RWStructuredBuffer<uint2> RayBinHeaders;
+
+        override void Compute()
+        {
+            uint tid = streams.DispatchThreadId.x;
+            if (tid == 0u)
+            {
+                uint alive = min(SurfelCounters[CounterAlive], MaxSurfels);
+                SurfelIndirectArgs[0] = (alive + 63u) / 64u;
+                SurfelIndirectArgs[1] = 1u;
+                SurfelIndirectArgs[2] = 1u;
+                SurfelCounters[CounterAllocatedRays] = 0u;
+            }
+            if (tid < RayBinCount)
+                RayBinHeaders[tid] = uint2(0u, 0u);
+        }
+    };
+}

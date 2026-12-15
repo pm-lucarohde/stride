@@ -1,0 +1,136 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Allocates rays under the global budget and generates cosine-plus-guiding directions per alive surfel.</summary>
+    shader SurfelRayGen : ComputeShaderBase, SurfelCommon
+    {
+        uint SurfelRayBudget;
+        Texture2D<float> SurfelRayGuiding;
+        StructuredBuffer<uint> SurfelAliveList;
+        RWStructuredBuffer<float4> SurfelStates;
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint4> RayData;
+        RWStructuredBuffer<uint2> RayBinHeaders;
+
+        uint ComputeBinKey(float3 worldPos, float3 dir)
+        {
+            float2 oct = saturate(OctahedralEncode(dir) * 0.5 + 0.5);
+            uint dx = min((uint)(oct.x * 4.0), 3u);
+            uint dy = min((uint)(oct.y * 4.0), 3u);
+            uint dirBin = dy * 4u + dx;
+            int3 coarse = int3(floor((worldPos - SurfelGridOrigin) / max(SurfelGridCellSize * 8.0, 0.5)));
+            uint posBin = ((uint)(coarse.x & 1) | ((uint)(coarse.y & 1) << 1u) | ((uint)(coarse.z & 3) << 2u)) & 0xFu;
+            return (dirBin << 4u) | posBin;
+        }
+
+        override void Compute()
+        {
+            uint aliveSlot = streams.DispatchThreadId.x;
+            uint aliveCount = min(SurfelCounters[CounterAlive], MaxSurfels);
+            if (aliveSlot >= aliveCount)
+                return;
+
+            uint idx = SurfelAliveList[aliveSlot];
+            uint s = idx * 4u;
+            float4 w0 = SurfelStates[s];
+            float4 w1 = SurfelStates[s + 1u];
+            float4 w2 = SurfelStates[s + 2u];
+            float4 w3 = SurfelStates[s + 3u];
+
+            uint requested = max(asuint(w3.w), 1u);
+            uint totalRequested = max(SurfelCounters[CounterRequestedRays], 1u);
+            float scale = min(1.0, (float)SurfelRayBudget / (float)totalRequested);
+            uint rng = WangHash(idx * 747796405u + SurfelFrameIndex * 2891336453u + 17u);
+            float scaled = (float)requested * scale;
+            uint count = (uint)floor(scaled) + (Rand01(rng) < frac(scaled) ? 1u : 0u);
+            if (w2.w < 1.0 && count == 0u)
+                count = 1u;
+            count = min(count, 16u);
+
+            uint rayOffset = 0u;
+            if (count > 0u)
+            {
+                InterlockedAdd(SurfelCounters[CounterAllocatedRays], count, rayOffset);
+                if (rayOffset >= SurfelRayBudget)
+                    count = 0u;
+                else if (rayOffset + count > SurfelRayBudget)
+                    count = SurfelRayBudget - rayOffset;
+            }
+            SurfelStates[s + 3u] = float4(w3.x, asfloat(rayOffset), asfloat(count), w3.w);
+            if (count == 0u)
+                return;
+
+            float3 pos = w0.xyz;
+            float3 normal = w1.xyz;
+            float3 tangent, bitangent;
+            BuildTangentBasis(normal, tangent, bitangent);
+
+            // Load 6x6 ray guiding weights to build a normalized hemisphere CDF
+            int2 guideOrigin = SurfelTileOrigin(idx, GuidingSize);
+            float guideWeights[36];
+            float guideSum = 0.0;
+            for (int gy = 0; gy < GuidingSize; gy++)
+            {
+                for (int gx = 0; gx < GuidingSize; gx++)
+                {
+                    float gw = max(SurfelRayGuiding.Load(int3(guideOrigin + int2(gx, gy), 0)), 0.02);
+                    guideWeights[gy * GuidingSize + gx] = gw;
+                    guideSum += gw;
+                }
+            }
+            bool useGuiding = w2.w >= 4.0 && guideSum > 1e-4;
+            float guidingMix = useGuiding ? 0.65 : 0.0;
+
+            for (uint r = 0u; r < count; r++)
+            {
+                float u1 = Rand01(rng);
+                float u2 = Rand01(rng);
+                float uChoice = Rand01(rng);
+                float3 localDir;
+                if (uChoice < guidingMix)
+                {
+                    float pick = uChoice / guidingMix * guideSum;
+                    float accum = 0.0;
+                    int chosen = 35;
+                    for (int c = 0; c < 36; c++)
+                    {
+                        accum += guideWeights[c];
+                        if (pick <= accum)
+                        {
+                            chosen = c;
+                            break;
+                        }
+                    }
+                    int cx = chosen % GuidingSize;
+                    int cy = chosen / GuidingSize;
+                    float2 cellUv = (float2((float)cx + u1, (float)cy + u2)) / (float)GuidingSize;
+                    localDir = HemisphereDecode(cellUv);
+                }
+                else
+                {
+                    // Cosine-weighted hemisphere sampling
+                    float phi = 2.0 * SurfelPi * u1;
+                    float cosTheta = sqrt(saturate(1.0 - u2));
+                    float sinTheta = sqrt(saturate(u2));
+                    localDir = float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+                }
+
+                float cosPdf = max(localDir.z, 0.01) / SurfelPi;
+                float2 hemiUv = HemisphereEncode(localDir);
+                int2 gCell = clamp(int2(hemiUv * (float)GuidingSize), int2(0, 0), int2(GuidingSize - 1, GuidingSize - 1));
+                float guidePdf = useGuiding ? (guideWeights[gCell.y * GuidingSize + gCell.x] / guideSum) * (36.0 / (2.0 * SurfelPi)) : cosPdf;
+                float mixedPdf = max(lerp(cosPdf, guidePdf, guidingMix), 0.01);
+
+                float3 worldDir = normalize(tangent * localDir.x + bitangent * localDir.y + normal * localDir.z);
+                uint binKey = ComputeBinKey(pos, worldDir);
+                uint slot = rayOffset + r;
+                // Store surfelIdx, packed dir, cosine/pdf weight, and binKey
+                float sampleWeight = max(localDir.z, 0.0) / (SurfelPi * mixedPdf);
+                RayData[slot] = uint4(idx, PackOct16(worldDir), asuint(min(sampleWeight, 4.0)), binKey);
+                InterlockedAdd(RayBinHeaders[binKey].y, 1u);
+            }
+        }
+    };
+}

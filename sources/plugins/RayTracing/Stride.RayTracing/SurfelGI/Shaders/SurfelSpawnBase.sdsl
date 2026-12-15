@@ -1,0 +1,131 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Base compute shader for 16x16 screen-tile surfel coverage evaluation and spawning.</summary>
+    shader SurfelSpawnBase : ComputeShaderBase, SurfelCommon
+    {
+        float4x4 InverseViewProjection;
+        float3 CameraPosition;
+        float SurfelScreenRadius;
+        int2 ScreenSize;
+
+        Texture2D<float2> SurfelRadialDepth;
+        StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridSurfels;
+        StructuredBuffer<uint> SurfelFreeStack;
+        RWStructuredBuffer<float4> SurfelStates;
+        RWStructuredBuffer<float4> SurfelMoments;
+        RWStructuredBuffer<uint> SurfelAliveList;
+        RWStructuredBuffer<uint> SurfelCounters;
+
+        groupshared uint TileBestKey[256];
+
+        float3 LoadPrepassPixel(int2 pixel, out uint transformId)
+        {
+            transformId = 0u;
+            return float3(1.0, 0.0, 0.0);
+        }
+
+        override void Compute()
+        {
+            uint localIdx = streams.GroupThreadId.y * 16u + streams.GroupThreadId.x;
+            int2 pixel = int2(streams.DispatchThreadId.xy);
+            uint candidateKey = 0xFFFFFFFFu;
+            float3 worldPos = 0;
+            float3 normal = float3(0, 1, 0);
+            uint transformId = 0u;
+            float radius = 0.1;
+
+            if (pixel.x < ScreenSize.x && pixel.y < ScreenSize.y)
+            {
+                float3 depthAndNormal = LoadPrepassPixel(pixel, transformId);
+                float depth = depthAndNormal.x;
+                if (depth < 0.99999 && transformId != 0u)
+                {
+                    normal = OctahedralDecode(depthAndNormal.yz);
+                    float2 uv = (float2(pixel) + 0.5) / float2(ScreenSize);
+                    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+                    float4 wp = mul(clip, InverseViewProjection);
+                    worldPos = wp.xyz / max(wp.w, 1e-6);
+
+                    float camDist = max(length(worldPos - CameraPosition), 0.25);
+                    radius = clamp(camDist * SurfelScreenRadius, 0.05, 4.0);
+
+                    float coverage = 0.0;
+                    int cell = WorldToGridCell(worldPos);
+                    if (cell >= 0)
+                    {
+                        uint2 header = GridHeaders[cell];
+                        uint count = min(header.y, 64u);
+                        for (uint i = 0u; i < count; i++)
+                        {
+                            uint slot = header.x + i;
+                            if (slot >= MaxGridEntries)
+                                break;
+                            uint sIdx = GridSurfels[slot];
+                            uint sOff = sIdx * 4u;
+                            float4 sw0 = SurfelStates[sOff];
+                            float4 sw1 = SurfelStates[sOff + 1u];
+                            float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
+                            if (w > 0.0)
+                            {
+                                coverage += w;
+                                if (localIdx == 0u || w > 0.25)
+                                    SurfelStates[sOff + 3u].x = asfloat(SurfelFrameIndex);
+                            }
+                        }
+                    }
+
+                    if (coverage < 0.35 && cell >= 0)
+                    {
+                        uint rng = WangHash((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
+                        uint covQuant = (uint)clamp(coverage * 1023.0, 0.0, 1023.0);
+                        uint tie = rng & 0x3FFu;
+                        candidateKey = (covQuant << 18u) | (tie << 8u) | localIdx;
+                    }
+                }
+            }
+
+            TileBestKey[localIdx] = candidateKey;
+            GroupMemoryBarrierWithGroupSync();
+
+            for (uint stride = 128u; stride > 0u; stride >>= 1u)
+            {
+                if (localIdx < stride)
+                    TileBestKey[localIdx] = min(TileBestKey[localIdx], TileBestKey[localIdx + stride]);
+                GroupMemoryBarrierWithGroupSync();
+            }
+
+            uint winner = TileBestKey[0];
+            if (winner != 0xFFFFFFFFu && (winner & 0xFFu) == localIdx)
+            {
+                uint prevTop;
+                InterlockedAdd(SurfelCounters[CounterFreeTop], 0xFFFFFFFFu, prevTop);
+                if (prevTop == 0u || prevTop > MaxSurfels)
+                {
+                    InterlockedAdd(SurfelCounters[CounterFreeTop], 1u);
+                    return;
+                }
+                uint newIdx = SurfelFreeStack[prevTop - 1u];
+                uint s = newIdx * 4u;
+                SurfelStates[s] = float4(worldPos, radius);
+                SurfelStates[s + 1u] = float4(normal, asfloat(transformId));
+                SurfelStates[s + 2u] = float4(0, 0, 0, 0);
+                // Fresh surfel requests 16 rays right away
+                SurfelStates[s + 3u] = float4(asfloat(SurfelFrameIndex), 0, 0, asfloat(16u));
+                uint m = newIdx * 2u;
+                SurfelMoments[m] = float4(0, 0, 0, 1.0);
+                SurfelMoments[m + 1u] = float4(0, 0, 0, 0.0);
+
+                uint aliveSlot;
+                InterlockedAdd(SurfelCounters[CounterAlive], 1u, aliveSlot);
+                if (aliveSlot < MaxSurfels)
+                    SurfelAliveList[aliveSlot] = newIdx;
+                InterlockedAdd(SurfelCounters[CounterRequestedRays], 16u);
+                InterlockedAdd(SurfelCounters[CounterSpawned], 1u);
+            }
+        }
+    };
+}

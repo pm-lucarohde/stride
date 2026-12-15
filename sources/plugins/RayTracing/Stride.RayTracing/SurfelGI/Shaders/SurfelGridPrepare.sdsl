@@ -1,0 +1,37 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Assigns contiguous ranges in GridSurfels for each occupied cell and writes indirect alive dispatch counts.</summary>
+    shader SurfelGridPrepare : ComputeShaderBase, SurfelCommon
+    {
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint> SurfelIndirectArgs;
+        RWStructuredBuffer<uint2> GridHeaders;
+
+        override void Compute()
+        {
+            uint cell = streams.DispatchThreadId.x;
+            if (cell == 0u)
+            {
+                uint alive = min(SurfelCounters[CounterAlive], MaxSurfels);
+                SurfelIndirectArgs[0] = (alive + 63u) / 64u;
+                SurfelIndirectArgs[1] = 1u;
+                SurfelIndirectArgs[2] = 1u;
+            }
+            if (cell >= (uint)TotalGridCells)
+                return;
+
+            uint count = GridHeaders[cell].y;
+            uint offset = 0u;
+            if (count > 0u)
+            {
+                InterlockedAdd(SurfelCounters[CounterGridCursor], count, offset);
+                if (offset >= MaxGridEntries)
+                    offset = 0u;
+            }
+            GridHeaders[cell] = uint2(offset, 0u);
+        }
+    };
+}

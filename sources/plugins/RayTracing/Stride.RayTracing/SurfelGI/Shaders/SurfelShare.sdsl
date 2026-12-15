@@ -1,0 +1,69 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Shares irradiance between neighboring surfels with matching normals to speed up convergence.</summary>
+    shader SurfelShare : ComputeShaderBase, SurfelCommon
+    {
+        StructuredBuffer<uint> SurfelAliveList;
+        StructuredBuffer<uint> SurfelCounters;
+        StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridSurfels;
+        Texture2D<float2> SurfelRadialDepth;
+        RWStructuredBuffer<float4> SurfelStates;
+
+        override void Compute()
+        {
+            uint aliveSlot = streams.DispatchThreadId.x;
+            uint aliveCount = min(SurfelCounters[CounterAlive], MaxSurfels);
+            if (aliveSlot >= aliveCount)
+                return;
+
+            uint idx = SurfelAliveList[aliveSlot];
+            uint s = idx * 4u;
+            float4 w2 = SurfelStates[s + 2u];
+            if (w2.w <= 0.0 || w2.w >= 48.0)
+                return;
+
+            float4 w0 = SurfelStates[s];
+            float4 w1 = SurfelStates[s + 1u];
+            int cell = WorldToGridCell(w0.xyz);
+            if (cell < 0)
+                return;
+
+            uint2 header = GridHeaders[cell];
+            uint count = min(header.y, 16u);
+            float3 sum = 0;
+            float weightSum = 0;
+            for (uint i = 0u; i < count; i++)
+            {
+                uint slot = header.x + i;
+                if (slot >= MaxGridEntries)
+                    break;
+                uint other = GridSurfels[slot];
+                if (other == idx)
+                    continue;
+                uint oOff = other * 4u;
+                float4 ow2 = SurfelStates[oOff + 2u];
+                if (ow2.w <= w2.w)
+                    continue;
+                float4 ow0 = SurfelStates[oOff];
+                float4 ow1 = SurfelStates[oOff + 1u];
+                if (dot(w1.xyz, ow1.xyz) < 0.85)
+                    continue;
+                float w = EvaluateSurfelWeight(w0.xyz, w1.xyz, ow0.xyz, ow0.w, ow1.xyz, other, SurfelRadialDepth);
+                if (w > 0.1)
+                {
+                    sum += ow2.rgb * w;
+                    weightSum += w;
+                }
+            }
+            if (weightSum > 0.0)
+            {
+                float shareBlend = saturate(1.0 - w2.w / 48.0) * 0.2;
+                SurfelStates[s + 2u] = float4(lerp(w2.rgb, sum / weightSum, shareBlend), w2.w);
+            }
+        }
+    };
+}

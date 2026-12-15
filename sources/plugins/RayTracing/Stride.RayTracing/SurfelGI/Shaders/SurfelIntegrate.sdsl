@@ -1,0 +1,128 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Integrates traced rays per alive surfel using an adaptive moving average, radial depth and 6x6 ray guiding.</summary>
+    shader SurfelIntegrate : ComputeShaderBase, SurfelCommon
+    {
+        StructuredBuffer<uint> SurfelAliveList;
+        StructuredBuffer<uint> SurfelCounters;
+        StructuredBuffer<uint4> RayData;
+        StructuredBuffer<float4> RayHits;
+        RWStructuredBuffer<float4> SurfelStates;
+        RWStructuredBuffer<float4> SurfelMoments;
+        RWTexture2D<float2> SurfelRadialDepthOutput;
+        RWTexture2D<float> SurfelRayGuidingOutput;
+
+        override void Compute()
+        {
+            uint aliveSlot = streams.DispatchThreadId.x;
+            uint aliveCount = min(SurfelCounters[CounterAlive], MaxSurfels);
+            if (aliveSlot >= aliveCount)
+                return;
+
+            uint idx = SurfelAliveList[aliveSlot];
+            uint s = idx * 4u;
+            float4 w0 = SurfelStates[s];
+            float4 w1 = SurfelStates[s + 1u];
+            float4 w2 = SurfelStates[s + 2u];
+            float4 w3 = SurfelStates[s + 3u];
+
+            uint rayOffset = asuint(w3.y);
+            uint rayCount = asuint(w3.z);
+            if (rayCount == 0u)
+                return;
+
+            float3 normal = w1.xyz;
+            float radius = w0.w;
+            float3 tangent, bitangent;
+            BuildTangentBasis(normal, tangent, bitangent);
+
+            int2 depthOrigin = SurfelTileOrigin(idx, RadialDepthSize);
+            int2 guideOrigin = SurfelTileOrigin(idx, GuidingSize);
+            bool fresh = w2.w < 0.5;
+            if (fresh)
+            {
+                for (int dy = 0; dy < RadialDepthSize; dy++)
+                for (int dx = 0; dx < RadialDepthSize; dx++)
+                    SurfelRadialDepthOutput[depthOrigin + int2(dx, dy)] = float2(0, 0);
+                for (int gy = 0; gy < GuidingSize; gy++)
+                for (int gx = 0; gx < GuidingSize; gx++)
+                    SurfelRayGuidingOutput[guideOrigin + int2(gx, gy)] = 0.05;
+            }
+
+            float3 batchIrradiance = 0;
+            float maxLuma = SurfelMoments[idx * 2u + 1u].w;
+            float maxDepth = radius * 1.5;
+
+            for (uint r = 0u; r < rayCount; r++)
+            {
+                uint slot = rayOffset + r;
+                uint4 rayInfo = RayData[slot];
+                float4 hit = RayHits[slot];
+                float3 dir = UnpackOct16(rayInfo.y);
+                float sampleWeight = asfloat(rayInfo.z);
+                float3 contrib = hit.rgb * sampleWeight;
+                batchIrradiance += contrib;
+
+                float3 localDir = float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, normal), 0.0));
+                float2 hemiUv = HemisphereEncode(localDir);
+
+                // Update 4x4 radial variance depth moments
+                int2 dCell = clamp(int2(hemiUv * (float)RadialDepthSize), int2(0, 0), int2(RadialDepthSize - 1, RadialDepthSize - 1));
+                float d = min(hit.w, maxDepth);
+                float2 dNew = float2(d, d * d);
+                float2 dOld = SurfelRadialDepthOutput[depthOrigin + dCell];
+                SurfelRadialDepthOutput[depthOrigin + dCell] = dOld.x <= 0.0 ? dNew : lerp(dOld, dNew, 0.2);
+
+                // Update 6x6 directional ray guiding weight
+                float luma = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                maxLuma = max(maxLuma * 0.995, max(luma, 0.01));
+                float normLuma = saturate(luma / max(maxLuma, 0.01));
+                int2 gCell = clamp(int2(hemiUv * (float)GuidingSize), int2(0, 0), int2(GuidingSize - 1, GuidingSize - 1));
+                float gOld = SurfelRayGuidingOutput[guideOrigin + gCell];
+                SurfelRayGuidingOutput[guideOrigin + gCell] = lerp(gOld, max(normLuma, 0.02), 0.2);
+            }
+
+            batchIrradiance /= (float)rayCount;
+
+            // Adaptive moving average: fast response to lighting changes, smooth when steady
+            uint m = idx * 2u;
+            float4 m0 = SurfelMoments[m];
+            float4 m1 = SurfelMoments[m + 1u];
+            float3 mean = w2.rgb;
+            float sampleCount = w2.w;
+            float3 shortMean = m0.rgb;
+            float3 variance = m1.rgb;
+            float inconsistency = m0.w;
+
+            if (fresh)
+            {
+                mean = batchIrradiance;
+                shortMean = batchIrradiance;
+                variance = 0;
+                inconsistency = 1.0;
+                sampleCount = (float)rayCount;
+            }
+            else
+            {
+                float3 diff = batchIrradiance - shortMean;
+                shortMean = lerp(shortMean, batchIrradiance, 0.25);
+                variance = lerp(variance, diff * diff, 0.25);
+                float3 stdDev = sqrt(max(variance, 1e-6));
+                float3 dev = abs(shortMean - mean) / max(stdDev, 0.05);
+                float maxDev = max(dev.r, max(dev.g, dev.b));
+                inconsistency = saturate(lerp(inconsistency, saturate((maxDev - 0.5) * 0.5), 0.25));
+                float minBlend = 1.0 / min(sampleCount + (float)rayCount, 64.0);
+                float blend = clamp(max(minBlend, inconsistency * 0.25), 0.02, 0.35);
+                mean = lerp(mean, batchIrradiance, blend);
+                sampleCount = min(sampleCount + (float)rayCount, 256.0);
+            }
+
+            SurfelStates[s + 2u] = float4(mean, sampleCount);
+            SurfelMoments[m] = float4(shortMean, inconsistency);
+            SurfelMoments[m + 1u] = float4(variance, maxLuma);
+        }
+    };
+}

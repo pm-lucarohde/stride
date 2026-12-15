@@ -1,0 +1,120 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Traces binned short surfel rays inline, shading hits with albedo, direct lights and surfel/probe reuse.</summary>
+    shader SurfelTrace : ComputeShaderBase, RayTracingLightingBase, ProbeClipmapSampling, SurfelCommon
+    {
+        float SurfelRayLength;
+        StructuredBuffer<uint> SurfelCounters;
+        StructuredBuffer<float4> SurfelStates;
+        StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridSurfels;
+        Texture2D<float2> SurfelRadialDepth;
+        StructuredBuffer<uint4> BinnedRays;
+        RWStructuredBuffer<float4> RayHits;
+
+        bool QueryHitSurfels(float3 hitPos, float3 hitNormal, out float3 irradiance)
+        {
+            int cell = WorldToGridCell(hitPos);
+            if (cell < 0)
+            {
+                irradiance = 0;
+                return false;
+            }
+            uint2 header = GridHeaders[cell];
+            uint count = min(header.y, 32u);
+            float3 sum = 0;
+            float weightSum = 0;
+            for (uint i = 0u; i < count; i++)
+            {
+                uint slot = header.x + i;
+                if (slot >= MaxGridEntries)
+                    break;
+                uint sIdx = GridSurfels[slot];
+                uint sOff = sIdx * 4u;
+                float4 sw2 = SurfelStates[sOff + 2u];
+                if (sw2.w <= 0.0)
+                    continue;
+                float4 sw0 = SurfelStates[sOff];
+                float4 sw1 = SurfelStates[sOff + 1u];
+                float w = EvaluateSurfelWeight(hitPos, hitNormal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
+                if (w > 0.0)
+                {
+                    sum += sw2.rgb * w;
+                    weightSum += w;
+                }
+            }
+            if (weightSum > 0.05)
+            {
+                irradiance = sum / weightSum;
+                return true;
+            }
+            irradiance = 0;
+            return false;
+        }
+
+        override void Compute()
+        {
+            uint binnedIdx = streams.DispatchThreadId.x;
+            uint totalRays = SurfelCounters[CounterAllocatedRays];
+            if (binnedIdx >= totalRays)
+                return;
+
+            uint4 rayInfo = BinnedRays[binnedIdx];
+            uint surfelIdx = rayInfo.x;
+            float3 dir = UnpackOct16(rayInfo.y);
+            uint originalIdx = rayInfo.w;
+
+            uint sOff = surfelIdx * 4u;
+            float4 sw0 = SurfelStates[sOff];
+            float4 sw1 = SurfelStates[sOff + 1u];
+            float3 origin = sw0.xyz + sw1.xyz * max(sw0.w * 0.05, 0.005);
+
+            RayDesc ray;
+            ray.Origin = origin;
+            ray.Direction = dir;
+            ray.TMin = 0.001;
+            ray.TMax = SurfelRayLength;
+
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+            while (query.Proceed())
+            {
+            }
+
+            float3 radiance = 0;
+            float hitDist = SurfelRayLength;
+            if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            {
+                uint instanceId = query.CommittedInstanceID();
+                uint primitive = query.CommittedPrimitiveIndex();
+                float2 barycentrics = query.CommittedTriangleBarycentrics();
+                hitDist = query.CommittedRayT();
+                bool backFace;
+                float3 hitNormal = HitNormal(instanceId, primitive, barycentrics, query.CommittedWorldToObject3x4(), dir, backFace);
+                if (!backFace)
+                {
+                    float3 hitPos = origin + dir * hitDist;
+                    float mipLevel = clamp(log2(max(hitDist * 0.5, 1.0)), 0.0, 6.0);
+                    float3 albedo = HitAlbedoMip(instanceId, primitive, barycentrics, mipLevel).rgb;
+                    float3 direct = DirectLighting(hitPos, hitNormal, max(0.01 * hitDist, 0.01));
+                    float3 indirect;
+                    if (!QueryHitSurfels(hitPos, hitNormal, indirect))
+                        indirect = SampleProbeIrradiance(hitPos, hitNormal);
+                    radiance = HitEmissive(instanceId) + albedo * (direct + indirect);
+                }
+            }
+            else
+            {
+                // Short-ray miss: reuse distant probe clipmap if covered, otherwise sky radiance
+                float3 rayEnd = origin + dir * SurfelRayLength;
+                float3 probeFallback;
+                radiance = TrySampleProbeIrradiance(rayEnd, -dir, probeFallback) ? probeFallback : SkyRadiance(dir);
+            }
+
+            RayHits[originalIdx] = float4(max(radiance, 0.0), hitDist);
+        }
+    };
+}

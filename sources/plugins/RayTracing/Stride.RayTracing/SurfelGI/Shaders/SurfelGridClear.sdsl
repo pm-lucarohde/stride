@@ -1,0 +1,27 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Clears spatial grid cell headers and resets per-frame surfel counters while preserving FreeTop.</summary>
+    shader SurfelGridClear : ComputeShaderBase, SurfelCommon
+    {
+        RWStructuredBuffer<uint> SurfelCounters;
+        RWStructuredBuffer<uint2> GridHeaders;
+
+        override void Compute()
+        {
+            uint cell = streams.DispatchThreadId.x;
+            if (cell == 0u)
+            {
+                SurfelCounters[CounterAlive] = 0u;
+                SurfelCounters[CounterRequestedRays] = 0u;
+                SurfelCounters[CounterAllocatedRays] = 0u;
+                SurfelCounters[CounterGridCursor] = 0u;
+                SurfelCounters[CounterSpawned] = 0u;
+            }
+            if (cell < (uint)TotalGridCells)
+                GridHeaders[cell] = uint2(0u, 0u);
+        }
+    };
+}
