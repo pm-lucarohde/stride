@@ -3,20 +3,32 @@
 
 namespace Stride.Rendering.RayTracing
 {
-    /// <summary>Lights ray hits with the directional lights of the scene, through shadow rays, and lights misses with the sky.</summary>
+    /// <summary>Lights ray hits with directional shadow-map taps, reservoir-sampled local lights and sky radiance.</summary>
     shader RayTracingLightingBase : RayTracingSceneBase
     {
         static const int MaxDirectionalLights = 4;
+        static const int MaxShadowCascades = 4;
         static const float Pi = 3.14159265;
 
         int DirectionalLightCount;
         // Color times intensity, and the direction the light travels in
         float4 DirectionalLightColors[MaxDirectionalLights];
         float4 DirectionalLightDirections[MaxDirectionalLights];
+        // Local point and spot lights: 4 float4 rows per light
+        int LocalLightCount;
+        StructuredBuffer<float4> LocalLights;
         // Order-3 spherical harmonics of the skybox, plus the ambient color in the first coefficient
         float4 SkyColors[9];
         // Rotates a direction into the skybox, as the skybox light does
         float4x4 SkyMatrix;
+        // Primary directional light shadow map cascades (0 when unavailable)
+        int SunShadowCascadeCount;
+        float4x4 SunShadowMatrices[MaxShadowCascades];
+        float4 SunShadowTexCoords[MaxShadowCascades];
+        float SunShadowDepthBias;
+        float SunShadowNormalOffset;
+        Texture2D<float> SunShadowMap;
+        SamplerState SunShadowSampler;
 
         /// <summary>Gets the radiance of the sky in a direction.</summary>
         float3 SkyRadiance(float3 direction)
@@ -36,7 +48,7 @@ namespace Stride.Rendering.RayTracing
             RayDesc ray;
             ray.Origin = origin;
             ray.Direction = direction;
-            ray.TMin = 0;
+            ray.TMin = 0.001;
             ray.TMax = distance;
             RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
             query.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, ray);
@@ -46,18 +58,152 @@ namespace Stride.Rendering.RayTracing
             return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
         }
 
-        /// <summary>Gets the irradiance over pi that the directional lights give a point, so albedo times it is the radiance it reflects.</summary>
-        float3 DirectLighting(float3 position, float3 normal, float bias)
+        // Uses the rendered directional shadow atlas where covered; returns false if outside all cascades
+        bool TrySunShadowMap(float3 position, float3 normal, out bool lit)
+        {
+            lit = true;
+            if (SunShadowCascadeCount <= 0)
+                return false;
+
+            float3 biasedPos = position + normal * SunShadowNormalOffset;
+            for (int c = 0; c < SunShadowCascadeCount; c++)
+            {
+                float4 projected = mul(float4(biasedPos, 1.0), SunShadowMatrices[c]);
+                if (projected.w <= 0.0)
+                    continue;
+                float3 coords = projected.xyz / projected.w;
+                float4 bounds = SunShadowTexCoords[c];
+                if (coords.x > bounds.x && coords.x < bounds.z && coords.y > bounds.y && coords.y < bounds.w && coords.z >= 0.0 && coords.z <= 1.0)
+                {
+                    float mapDepth = SunShadowMap.SampleLevel(SunShadowSampler, coords.xy, 0);
+                    lit = (coords.z - SunShadowDepthBias) <= mapDepth;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        uint LightHash(uint seed)
+        {
+            seed = (seed ^ 61u) ^ (seed >> 16u);
+            seed *= 9u;
+            seed = seed ^ (seed >> 4u);
+            seed *= 0x27d4eb2du;
+            seed = seed ^ (seed >> 15u);
+            return seed;
+        }
+
+        float LightRand01(inout uint rng)
+        {
+            rng = LightHash(rng);
+            return (float)(rng & 0x00FFFFFFu) / 16777216.0;
+        }
+
+        float3 EvaluateLocalLightUnshadowed(int lightIdx, float3 position, float3 normal, out float3 toLight, out float dist)
+        {
+            uint row = (uint)lightIdx * 4u;
+            float4 w0 = LocalLights[row];
+            float4 w1 = LocalLights[row + 1u];
+            float4 w2 = LocalLights[row + 2u];
+            float4 w3 = LocalLights[row + 3u];
+
+            float3 delta = w0.xyz - position;
+            float distSq = dot(delta, delta);
+            dist = sqrt(max(distSq, 1e-6));
+            toLight = delta / dist;
+            float radius = w0.w;
+            if (dist >= radius)
+                return 0;
+
+            float cosine = dot(normal, toLight);
+            if (cosine <= 0.0)
+                return 0;
+
+            // Smooth window attenuation matching Stride's inverse-square point/spot falloff
+            float ratio2 = distSq * w1.w;
+            float window = saturate(1.0 - ratio2 * ratio2);
+            float atten = (window * window) / max(distSq, 0.01);
+
+            if (w2.w > -1.5)
+            {
+                float spotCos = dot(-toLight, w2.xyz);
+                float spotFactor = saturate((spotCos - w2.w) * w3.x);
+                atten *= spotFactor * spotFactor;
+            }
+            return w1.rgb * (cosine * atten);
+        }
+
+        /// <summary>Gets the irradiance over pi from directional and reservoir-sampled local lights at a surface hit.</summary>
+        float3 DirectLightingSeeded(float3 position, float3 normal, float bias, uint seed)
         {
             float3 lighting = 0;
             for (int i = 0; i < DirectionalLightCount; i++)
             {
                 float3 toLight = -DirectionalLightDirections[i].xyz;
                 float cosine = dot(normal, toLight);
-                if (cosine > 0 && IsVisible(position + normal * bias, toLight, 1e6))
+                if (cosine <= 0.0)
+                    continue;
+                bool lit;
+                if (i == 0 && TrySunShadowMap(position, normal, lit))
+                {
+                    if (lit)
+                        lighting += DirectionalLightColors[i].rgb * cosine;
+                }
+                else if (IsVisible(position + normal * bias, toLight, 1e6))
+                {
                     lighting += DirectionalLightColors[i].rgb * cosine;
+                }
             }
+
+            // Weighted reservoir sampling over local lights: up to 8 candidates, 1 shadow ray
+            if (LocalLightCount > 0)
+            {
+                uint rng = LightHash(seed);
+                int candidates = min(LocalLightCount, 8);
+                float weightSum = 0.0;
+                int chosenIdx = -1;
+                float chosenPdf = 0.0;
+                float3 chosenContrib = 0;
+                float3 chosenDir = 0;
+                float chosenDist = 0;
+
+                for (int c = 0; c < candidates; c++)
+                {
+                    int idx = LocalLightCount <= 8 ? c : (int)(LightHash(rng + (uint)c * 7919u) % (uint)LocalLightCount);
+                    float3 dir;
+                    float d;
+                    float3 contrib = EvaluateLocalLightUnshadowed(idx, position, normal, dir, d);
+                    float pdf = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                    if (pdf <= 0.0)
+                        continue;
+                    weightSum += pdf;
+                    if (LightRand01(rng) * weightSum <= pdf)
+                    {
+                        chosenIdx = idx;
+                        chosenPdf = pdf;
+                        chosenContrib = contrib;
+                        chosenDir = dir;
+                        chosenDist = d;
+                    }
+                }
+
+                if (chosenIdx >= 0 && chosenPdf > 0.0)
+                {
+                    float scale = (weightSum / chosenPdf) * ((float)LocalLightCount / (float)candidates);
+                    if (IsVisible(position + normal * bias, chosenDir, max(chosenDist - bias, 0.01)))
+                        lighting += chosenContrib * scale;
+                }
+            }
+
             return lighting / Pi;
+        }
+
+        /// <summary>Gets the irradiance over pi that direct lights give a point, using a position-derived seed.</summary>
+        float3 DirectLighting(float3 position, float3 normal, float bias)
+        {
+            uint3 q = asuint(position);
+            uint seed = q.x * 1973u ^ q.y * 9277u ^ q.z * 26699u;
+            return DirectLightingSeeded(position, normal, bias, seed);
         }
     };
 }

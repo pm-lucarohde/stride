@@ -123,7 +123,7 @@ internal sealed class ProbeClipmap : IDisposable
         commandList.ResourceBarrierTransition(rays, BarrierLayout.UnorderedAccess);
         var trace = traceEffect.Parameters;
         scene.SetParameters(trace);
-        lighting.SetParameters(trace);
+        lighting.SetParameters(device, trace);
         SetSamplingParameters(trace);
         trace.Set(ProbeClipmapTraceKeys.ProbeUpdateStart, updateStart);
         trace.Set(ProbeClipmapTraceKeys.ProbeRayLength, settings.ProbeRayLength);

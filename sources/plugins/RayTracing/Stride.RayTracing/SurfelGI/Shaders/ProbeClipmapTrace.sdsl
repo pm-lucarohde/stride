@@ -47,7 +47,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     float3 position = ray.Origin + ray.Direction * distance;
                     float3 albedo = HitAlbedo(instanceId, primitive, barycentrics).rgb;
-                    float3 lighting = DirectLighting(position, normal, 0.01 * LevelSpacing(level)) + SampleProbeIrradiance(position, normal);
+                    float3 lighting = DirectLightingSeeded(position, normal, 0.01 * LevelSpacing(level), thread ^ (uint)ProbeUpdateStart) + SampleProbeIrradiance(position, normal);
                     result = float4(HitEmissive(instanceId) + albedo * lighting, distance);
                 }
             }

@@ -14,6 +14,7 @@ using Stride.Rendering.ComputeEffect;
 using Stride.Rendering.Images;
 using Stride.Rendering.Lights;
 using Stride.Rendering.RayTracing.SurfelGI;
+using Stride.Rendering.Shadows;
 
 namespace Stride.Rendering.RayTracing;
 
@@ -26,12 +27,14 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ForwardRendererRayTracing));
 
     private readonly RayTracingLighting lighting = new();
+    private IShadowMapRenderer shadowMapRenderer;
     private RayTracingScene scene;
     private ProbeClipmap clipmap;
     private SurfelGIPipeline surfelGI;
     private SurfelTransformTable transformTable;
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
+    private int lastClipmapFrame = -1;
 
     /// <summary>Gets or sets what is drawn over the view to inspect the ray tracing scene.</summary>
     [DefaultValue(RayTracingDebugView.None)]
@@ -46,6 +49,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
     public SurfelGISettings GlobalIllumination { get; set; } = new();
 
     internal RayTracingScene Scene => scene;
+
+    internal RayTracingLighting Lighting => lighting;
 
     internal ProbeClipmap Clipmap => clipmap;
 
@@ -74,6 +79,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
         // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
         var meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
+        shadowMapRenderer = meshFeature?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault()?.ShadowMapRenderer;
+        // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
         if (meshFeature is not null && !meshFeature.RenderFeatures.OfType<SurfelTransformIdRenderFeature>().Any())
         {
             var feature = new SurfelTransformIdRenderFeature();
@@ -149,9 +156,10 @@ public class ForwardRendererRayTracing : ForwardRenderer
             scene.Update(drawContext.CommandList, models ?? (IEnumerable<RenderModel>)[], ViewPosition(context), context.RenderSystem.FrameCounter);
             if (surfelGI is not null)
                 transformTable.Upload(drawContext.CommandList);
-            if (clipmap is not null)
+            if (clipmap is not null && !ShouldRunGBufferPass)
             {
                 lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights);
+                lighting.Upload(GraphicsDevice, drawContext.CommandList);
                 clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
             }
         }
@@ -161,7 +169,20 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
     {
         base.OnGBufferRendered(context, drawContext);
-        if (surfelGI is null || clipmap is null || scene?.TopLevel is null)
+        if (scene?.TopLevel is null)
+            return;
+
+        // Shadow maps are already drawn before DrawView, so probes and surfels can tap the directional atlas
+        if (clipmap is not null && lastClipmapFrame != context.RenderSystem.FrameCounter)
+        {
+            lastClipmapFrame = context.RenderSystem.FrameCounter;
+            var sceneInstance = SceneInstance.GetCurrent(context);
+            lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, shadowMapRenderer, context.RenderView);
+            lighting.Upload(GraphicsDevice, drawContext.CommandList);
+            clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
+        }
+
+        if (surfelGI is null || clipmap is null)
             return;
 
         var normalIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
@@ -189,6 +210,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     protected override void Destroy()
     {
+        lighting.Dispose();
         surfelGI?.Dispose();
         surfelGI = null;
         transformTable?.Dispose();

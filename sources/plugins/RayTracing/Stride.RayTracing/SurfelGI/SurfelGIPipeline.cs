@@ -350,7 +350,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         ComputeIndirectBarrier(commandList);
         SetCommon(traceEffect.Parameters, gridOrigin, cellSize, frameIndex);
         scene.SetParameters(traceEffect.Parameters);
-        lighting.SetParameters(traceEffect.Parameters);
+        lighting.SetParameters(device, traceEffect.Parameters);
         clipmap.SetSamplingParameters(traceEffect.Parameters);
         traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
         traceEffect.Parameters.Set(SurfelTraceKeys.SurfelCounters, surfelCounters);

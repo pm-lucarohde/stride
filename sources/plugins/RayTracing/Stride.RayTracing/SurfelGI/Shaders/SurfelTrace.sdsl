@@ -99,7 +99,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float3 hitPos = origin + dir * hitDist;
                     float mipLevel = clamp(log2(max(hitDist * 0.5, 1.0)), 0.0, 6.0);
                     float3 albedo = HitAlbedoMip(instanceId, primitive, barycentrics, mipLevel).rgb;
-                    float3 direct = DirectLighting(hitPos, hitNormal, max(0.01 * hitDist, 0.01));
+                    float3 direct = DirectLightingSeeded(hitPos, hitNormal, max(0.01 * hitDist, 0.01), originalIdx ^ (SurfelFrameIndex * 747796405u));
                     float3 indirect;
                     if (!QueryHitSurfels(hitPos, hitNormal, indirect))
                         indirect = SampleProbeIrradiance(hitPos, hitNormal);

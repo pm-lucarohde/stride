@@ -3,28 +3,49 @@
 
 using System;
 using Stride.Core.Mathematics;
+using Stride.Graphics;
 using Stride.Rendering.Lights;
+using Stride.Rendering.Shadows;
 using Stride.Rendering.Skyboxes;
+using Buffer = Stride.Graphics.Buffer;
 
 namespace Stride.Rendering.RayTracing;
 
-/// <summary>Gathers the lights that ray hits see: directional lights, ambient lights and the first skybox.</summary>
-/// <remarks>Point and spot lights are not lit at hits yet.</remarks>
-internal sealed class RayTracingLighting
+/// <summary>Gathers directional, point, spot, ambient, skybox lights and primary sun shadow-map cascades for ray hits.</summary>
+internal sealed class RayTracingLighting : IDisposable
 {
     private const int MaxDirectionalLights = 4;
+    private const int MaxLocalLights = 512;
+    private const int MaxShadowCascades = 4;
     private const int SkyCoefficients = 9;
+    private const int RowsPerLocalLight = 4;
 
     private readonly Vector4[] colors = new Vector4[MaxDirectionalLights];
     private readonly Vector4[] directions = new Vector4[MaxDirectionalLights];
     private readonly Vector4[] sky = new Vector4[SkyCoefficients];
+    private readonly Vector4[] localLightRows = new Vector4[MaxLocalLights * RowsPerLocalLight];
+    private readonly Matrix[] sunShadowMatrices = new Matrix[MaxShadowCascades];
+    private readonly Vector4[] sunShadowTexCoords = new Vector4[MaxShadowCascades];
     private Matrix skyMatrix = Matrix.Identity;
     private int directionalCount;
+    private int localLightCount;
+    private int sunShadowCascadeCount;
+    private float sunShadowDepthBias;
+    private float sunShadowNormalOffset;
+    private Texture sunShadowMap;
+    private Buffer localLightBuffer;
 
-    /// <summary>Reads the enabled lights of <paramref name="lights"/>, or none when it is null.</summary>
-    public void Update(RenderLightCollection lights)
+    internal int SunShadowCascadeCount => sunShadowCascadeCount;
+
+    /// <summary>Reads the enabled lights and optional directional shadow map for <paramref name="renderView"/>.</summary>
+    public void Update(RenderLightCollection lights, IShadowMapRenderer shadowMapRenderer = null, RenderView renderView = null)
     {
         directionalCount = 0;
+        localLightCount = 0;
+        sunShadowCascadeCount = 0;
+        sunShadowMap = null;
+        sunShadowDepthBias = 0.002f;
+        sunShadowNormalOffset = 0.02f;
         Array.Clear(sky);
         skyMatrix = Matrix.Identity;
         var hasSkybox = false;
@@ -38,8 +59,35 @@ internal sealed class RayTracingLighting
                 case LightDirectional when directionalCount < MaxDirectionalLights:
                     colors[directionalCount] = new Vector4(light.Color.R, light.Color.G, light.Color.B, 0);
                     directions[directionalCount] = new Vector4(light.Direction, 0);
+                    if (directionalCount == 0 && shadowMapRenderer is not null && renderView is not null)
+                        CaptureSunShadow(shadowMapRenderer.FindShadowMap(renderView, light));
                     directionalCount++;
                     break;
+                case LightPoint point when localLightCount < MaxLocalLights:
+                {
+                    var radius = MathF.Max(point.Radius, 0.01f);
+                    var row = localLightCount * RowsPerLocalLight;
+                    localLightRows[row] = new Vector4(light.Position, radius);
+                    localLightRows[row + 1] = new Vector4(light.Color.R, light.Color.G, light.Color.B, 1.0f / (radius * radius));
+                    localLightRows[row + 2] = new Vector4(0, -1, 0, -2.0f);
+                    localLightRows[row + 3] = Vector4.Zero;
+                    localLightCount++;
+                    break;
+                }
+                case LightSpot spot when localLightCount < MaxLocalLights:
+                {
+                    var range = MathF.Max(spot.Range, 0.01f);
+                    var cosOuter = MathF.Cos(MathUtil.DegreesToRadians(Math.Clamp(spot.AngleOuter, 0.5f, 89.5f)));
+                    var cosInner = MathF.Cos(MathUtil.DegreesToRadians(Math.Clamp(spot.AngleInner, 0.1f, spot.AngleOuter)));
+                    var invCosRange = 1.0f / MathF.Max(cosInner - cosOuter, 1e-4f);
+                    var row = localLightCount * RowsPerLocalLight;
+                    localLightRows[row] = new Vector4(light.Position, range);
+                    localLightRows[row + 1] = new Vector4(light.Color.R, light.Color.G, light.Color.B, 1.0f / (range * range));
+                    localLightRows[row + 2] = new Vector4(light.Direction, cosOuter);
+                    localLightRows[row + 3] = new Vector4(invCosRange, 0, 0, 0);
+                    localLightCount++;
+                    break;
+                }
                 case LightAmbient:
                     sky[0] += new Vector4(light.Color.R, light.Color.G, light.Color.B, 0);
                     break;
@@ -54,13 +102,55 @@ internal sealed class RayTracingLighting
         }
     }
 
-    /// <summary>Sets the lights that <c>RayTracingLightingBase</c> reads.</summary>
-    public void SetParameters(ParameterCollection parameters)
+    /// <summary>Uploads the gathered local lights to the GPU buffer.</summary>
+    public void Upload(GraphicsDevice device, CommandList commandList)
+    {
+        if (localLightBuffer is null)
+            localLightBuffer = Buffer.Structured.New<Vector4>(device, MaxLocalLights * RowsPerLocalLight);
+        if (localLightCount > 0)
+            localLightBuffer.SetData(commandList, (ReadOnlySpan<Vector4>)localLightRows.AsSpan(0, localLightCount * RowsPerLocalLight));
+    }
+
+    /// <summary>Sets the lights and optional shadow map that <c>RayTracingLightingBase</c> reads.</summary>
+    public void SetParameters(GraphicsDevice device, ParameterCollection parameters)
     {
         parameters.Set(RayTracingLightingBaseKeys.DirectionalLightCount, directionalCount);
         parameters.Set(RayTracingLightingBaseKeys.DirectionalLightColors, colors);
         parameters.Set(RayTracingLightingBaseKeys.DirectionalLightDirections, directions);
+        parameters.Set(RayTracingLightingBaseKeys.LocalLightCount, localLightCount);
+        parameters.Set(RayTracingLightingBaseKeys.LocalLights, localLightBuffer);
         parameters.Set(RayTracingLightingBaseKeys.SkyColors, sky);
         parameters.Set(RayTracingLightingBaseKeys.SkyMatrix, skyMatrix);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowCascadeCount, sunShadowCascadeCount);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowMatrices, sunShadowMatrices);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowTexCoords, sunShadowTexCoords);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowDepthBias, sunShadowDepthBias);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowNormalOffset, sunShadowNormalOffset);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowMap, sunShadowMap ?? device.GetSharedDepthTexture());
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowSampler, device.SamplerStates.PointClamp);
+    }
+
+    public void Dispose()
+    {
+        localLightBuffer?.Dispose();
+        localLightBuffer = null;
+    }
+
+    private void CaptureSunShadow(LightShadowMapTexture shadowMapTexture)
+    {
+        if (shadowMapTexture?.ShaderData is not LightDirectionalShadowMapRenderer.ShaderData data || data.Texture is null)
+            return;
+        var count = Math.Min(data.WorldToShadowCascadeUV.Length, MaxShadowCascades);
+        if (count <= 0)
+            return;
+        sunShadowMap = data.Texture;
+        sunShadowCascadeCount = count;
+        sunShadowDepthBias = MathF.Max(data.DepthBias, 0.001f);
+        sunShadowNormalOffset = MathF.Max(data.OffsetScale, 0.01f);
+        for (int i = 0; i < count; i++)
+        {
+            sunShadowMatrices[i] = data.WorldToShadowCascadeUV[i];
+            sunShadowTexCoords[i] = data.TextureCoords[i];
+        }
     }
 }
