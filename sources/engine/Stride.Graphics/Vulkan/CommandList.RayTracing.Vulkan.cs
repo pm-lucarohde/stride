@@ -12,6 +12,9 @@ namespace Stride.Graphics
     {
         private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds)
         {
+            if (currentCommandList.Builder is null)
+                ThrowCommandListClosed();
+
             var totalGeometryCount = 0;
             foreach (ref readonly var build in builds)
                 totalGeometryCount += AccelerationStructure.NativeGeometryCount(in build.Inputs);
@@ -67,6 +70,9 @@ namespace Stride.Graphics
 
         private unsafe partial void CopyAccelerationStructureImpl(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode)
         {
+            if (currentCommandList.Builder is null)
+                ThrowCommandListClosed();
+
             var copyInfo = new VkCopyAccelerationStructureInfoKHR
             {
                 sType = VkStructureType.CopyAccelerationStructureInfoKHR,
@@ -81,6 +87,9 @@ namespace Stride.Graphics
 
         private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset)
         {
+            if (currentCommandList.Builder is null)
+                ThrowCommandListClosed();
+
             var device = GraphicsDevice;
             var count = (uint) structures.Length;
 
