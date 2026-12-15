@@ -45,6 +45,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ImageScaler debugScaler;
     private QueryPool activeTimestampPool;
     private int timestampWriteIndex;
+    private long lastPrepassBytes;
     private int lastClipmapFrame = -1;
 
     /// <summary>Gets or sets what is drawn over the view to inspect the ray tracing scene.</summary>
@@ -66,6 +67,16 @@ public class ForwardRendererRayTracing : ForwardRenderer
     [DataMember(110)]
     [Display("Surfel GI")]
     public SurfelGISettings GlobalIllumination { get; set; } = new();
+
+    /// <summary>Reports the GPU memory allocated for probes, surfels, grid, rays, prepass, indirect diffuse and AS.</summary>
+    public SurfelGIMemoryReport GetMemoryReport()
+    {
+        var probesBytes = clipmap?.AllocatedBytes ?? 0L;
+        var (surfelsBytes, gridBytes, raysBytes, indirectBytes) = surfelGI?.GetMemoryUsage() ?? (0L, 0L, 0L, 0L);
+        surfelsBytes += transformTable?.Buffer?.SizeInBytes ?? 0L;
+        var (asBytes, auxBytes) = scene?.GetMemoryUsage() ?? (0L, 0L);
+        return new SurfelGIMemoryReport(probesBytes, surfelsBytes, gridBytes, raysBytes, lastPrepassBytes, indirectBytes, asBytes, auxBytes);
+    }
 
     internal RayTracingScene Scene => scene;
 
@@ -251,6 +262,10 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
         var normalTexture = CurrentGBufferRenderTargets[normalIndex];
         var transformIdTexture = CurrentGBufferRenderTargets[idIndex];
+        var samples = Math.Max((int)normalTexture.MultisampleCount, 1);
+        lastPrepassBytes = (long)normalTexture.Width * normalTexture.Height * samples
+            * (normalTexture.Format.SizeInBytes + transformIdTexture.Format.SizeInBytes);
+
         var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
         surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
                         CurrentDepthStencil, normalTexture, transformIdTexture,

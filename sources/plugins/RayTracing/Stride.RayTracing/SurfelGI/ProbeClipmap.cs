@@ -65,6 +65,13 @@ internal sealed class ProbeClipmap : IDisposable
     /// <summary>Gets the state of each probe: the world cell it was last updated in, and 1, or zero before its first update.</summary>
     internal Buffer States => states;
 
+    /// <summary>Gets total GPU memory in bytes allocated for probe irradiance, depth, states and ray buffers.</summary>
+    internal long AllocatedBytes
+        => TextureBytes(irradiance) + TextureBytes(depth) + (states?.SizeInBytes ?? 0L) + (rays?.SizeInBytes ?? 0L);
+
+    private static long TextureBytes(Texture texture)
+        => texture is null ? 0L : (long)texture.Width * texture.Height * texture.Format.SizeInBytes;
+
     /// <summary>Gets the clipmap that a renderer updates in the current frame, or null.</summary>
     public static ProbeClipmap GetCurrent(RenderContext context) => context.Tags.Get(CurrentKey);
 

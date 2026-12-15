@@ -123,6 +123,21 @@ internal sealed class SurfelGIPipeline : IDisposable
 
     internal Buffer States => surfelStates;
 
+    /// <summary>Gets GPU memory usage in bytes split into surfels, spatial grid, rays and indirect diffuse targets.</summary>
+    internal (long SurfelsBytes, long GridBytes, long RaysBytes, long IndirectBytes) GetMemoryUsage()
+    {
+        long surfelsBytes = surfelStates.SizeInBytes + surfelMoments.SizeInBytes + surfelFreeStack.SizeInBytes
+            + surfelAliveList.SizeInBytes + surfelCounters.SizeInBytes + surfelIndirectArgs.SizeInBytes
+            + TextureBytes(radialDepth) + TextureBytes(rayGuiding);
+        long gridBytes = gridHeaders.SizeInBytes + gridSurfels.SizeInBytes;
+        long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
+        long indirectBytes = TextureBytes(quarterIndirect) + TextureBytes(fullIndirect);
+        return (surfelsBytes, gridBytes, raysBytes, indirectBytes);
+    }
+
+    private static long TextureBytes(Texture texture)
+        => texture is null ? 0L : (long)texture.Width * texture.Height * texture.Format.SizeInBytes;
+
     public static SurfelGIPipeline GetCurrent(RenderContext context) => context.Tags.Get(CurrentKey);
 
     public static void SetCurrent(RenderContext context, SurfelGIPipeline pipeline) => context.Tags.Set(CurrentKey, pipeline);

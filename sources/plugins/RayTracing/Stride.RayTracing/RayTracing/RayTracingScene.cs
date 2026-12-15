@@ -52,6 +52,7 @@ internal sealed class RayTracingScene : IDisposable
     private Buffer instanceTableBuffer, geometryTableBuffer, materialTableBuffer;
     private Buffer bottomLevelScratch, topLevelScratch;
     private AccelerationStructure topLevel;
+    private long topLevelSize;
     private int instanceCapacity;
     private int lastFrame = -1;
 
@@ -68,6 +69,25 @@ internal sealed class RayTracingScene : IDisposable
 
     /// <summary>Gets the number of active per-instance deformed bottom-level structures.</summary>
     internal int DeformedCount => deformedGeometries.Count;
+
+    /// <summary>Gets GPU memory used by acceleration structures and by scratch/table buffers, in bytes.</summary>
+    internal (long AccelerationStructuresBytes, long ScratchAndTablesBytes) GetMemoryUsage()
+    {
+        long asBytes = topLevelSize;
+        foreach (var geometry in geometries.Values)
+            asBytes += geometry.AllocatedSize;
+        foreach (var deformed in deformedGeometries.Values)
+            asBytes += deformed.Sizes.AccelerationStructureSize;
+
+        long auxBytes = (bottomLevelScratch?.SizeInBytes ?? 0L)
+            + (topLevelScratch?.SizeInBytes ?? 0L)
+            + (instanceTableBuffer?.SizeInBytes ?? 0L)
+            + (geometryTableBuffer?.SizeInBytes ?? 0L)
+            + (materialTableBuffer?.SizeInBytes ?? 0L);
+        for (int i = 0; i < instanceBuffers.Length; i++)
+            auxBytes += instanceBuffers[i]?.SizeInBytes ?? 0L;
+        return (asBytes, auxBytes);
+    }
 
     /// <summary>Gets the number of cached bottom-level structures, how many are compacted and how many wait for their compacted size.</summary>
     /// <remarks>A structure whose compacted size is not smaller stays as built.</remarks>
@@ -330,7 +350,8 @@ internal sealed class RayTracingScene : IDisposable
         geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
                                                                   RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
         geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
-        geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.Sizes.AccelerationStructureSize);
+        geometry.AllocatedSize = geometry.Sizes.AccelerationStructureSize;
+        geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.AllocatedSize);
         return geometry;
     }
 
@@ -636,6 +657,7 @@ internal sealed class RayTracingScene : IDisposable
                 commandList.CopyAccelerationStructure(compactedLevel, geometry.BottomLevel, AccelerationStructureCopyMode.Compact);
                 geometry.BottomLevel.Dispose();
                 geometry.BottomLevel = compactedLevel;
+                geometry.AllocatedSize = (long)sizes[j];
                 geometry.IsCompacted = true;
                 compacted = true;
             }
@@ -670,7 +692,8 @@ internal sealed class RayTracingScene : IDisposable
             var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffers[0], instanceCapacity);
             var sizes = device.GetAccelerationStructureBuildSizes(in capacityInputs);
             topLevel?.Dispose();
-            topLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Top, sizes.AccelerationStructureSize);
+            topLevelSize = sizes.AccelerationStructureSize;
+            topLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Top, topLevelSize);
             EnsureScratch(ref topLevelScratch, sizes.BuildScratchSize);
         }
 
@@ -801,6 +824,7 @@ internal sealed class RayTracingScene : IDisposable
         public Buffer[] Buffers;
         public AccelerationStructureInputs Inputs;
         public AccelerationStructureBuildSizes Sizes;
+        public long AllocatedSize;
         public AccelerationStructure BottomLevel;
         public bool IsCompacted;
 
