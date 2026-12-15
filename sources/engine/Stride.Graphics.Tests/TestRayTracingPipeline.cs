@@ -54,6 +54,7 @@ public class TestRayTracingPipeline : GameTestBase
                 Assert.Throws<NotSupportedException>(() => ShaderBindingTable.New(device, null, new ShaderBindingTableDescription()));
                 Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.SetRayTracingPipelineState(null));
                 Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.DispatchRays(null, 1));
+                Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.DispatchRays(null, (Buffer)null));
             });
     }
 }

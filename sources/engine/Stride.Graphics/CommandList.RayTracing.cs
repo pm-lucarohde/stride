@@ -22,7 +22,7 @@ public partial class CommandList
     {
         GraphicsDevice.CheckAccelerationStructureSupport();
         foreach (ref readonly var build in builds)
-            AccelerationStructureValidation.CheckBuild(in build);
+            AccelerationStructureValidation.CheckBuild(GraphicsDevice, in build);
 
         if (builds.Length > 0)
             BuildAccelerationStructuresImpl(builds);
@@ -34,8 +34,8 @@ public partial class CommandList
     public void CopyAccelerationStructure(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode)
     {
         GraphicsDevice.CheckAccelerationStructureSupport();
-        ArgumentNullException.ThrowIfNull(destination);
-        ArgumentNullException.ThrowIfNull(source);
+        AccelerationStructureValidation.CheckStructure(destination, GraphicsDevice, nameof(destination));
+        AccelerationStructureValidation.CheckStructure(source, GraphicsDevice, nameof(source));
         if (destination.Level != source.Level)
             throw new ArgumentException($"The destination is a {destination.Level}-level structure, the source is {source.Level}-level.", nameof(destination));
 
@@ -48,13 +48,14 @@ public partial class CommandList
     public void WriteAccelerationStructureCompactedSizes(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset = 0)
     {
         GraphicsDevice.CheckAccelerationStructureSupport();
-        ArgumentNullException.ThrowIfNull(destination);
-        if (destination.Usage == GraphicsResourceUsage.Dynamic)
-            throw new ArgumentException("The destination can't be a Dynamic Buffer.", nameof(destination));
-        if (destinationOffset < 0 || destinationOffset % sizeof(ulong) != 0 || destinationOffset + (long) structures.Length * sizeof(ulong) > destination.SizeInBytes)
-            throw new ArgumentOutOfRangeException(nameof(destinationOffset), $"The sizes need {structures.Length * sizeof(ulong)} bytes at an offset that is a multiple of 8, inside the {destination.SizeInBytes}-byte Buffer.");
+        AccelerationStructureValidation.CheckResource(destination, GraphicsDevice, nameof(destination));
+        if (destination.Usage is GraphicsResourceUsage.Dynamic or GraphicsResourceUsage.Immutable)
+            throw new ArgumentException($"The destination can't be a {destination.Usage} Buffer.", nameof(destination));
+        var byteLength = (long)structures.Length * sizeof(ulong);
+        if (destinationOffset < 0 || destinationOffset % sizeof(ulong) != 0 || (long)destinationOffset + byteLength > destination.SizeInBytes)
+            throw new ArgumentOutOfRangeException(nameof(destinationOffset), $"The sizes need {byteLength} bytes at an offset that is a multiple of 8, inside the {destination.SizeInBytes}-byte Buffer.");
         foreach (var structure in structures)
-            ArgumentNullException.ThrowIfNull(structure, nameof(structures));
+            AccelerationStructureValidation.CheckStructure(structure, GraphicsDevice, nameof(structures));
 
         if (structures.Length > 0)
             WriteAccelerationStructureCompactedSizesImpl(structures, destination, destinationOffset);
@@ -72,7 +73,7 @@ public partial class CommandList
     public void SetRayTracingPipelineState(RayTracingPipelineState pipelineState)
     {
         GraphicsDevice.CheckRayTracingPipelineSupport();
-        ArgumentNullException.ThrowIfNull(pipelineState);
+        AccelerationStructureValidation.CheckResource(pipelineState, GraphicsDevice, nameof(pipelineState));
         SetRayTracingPipelineStateImpl(pipelineState);
     }
 
@@ -81,9 +82,10 @@ public partial class CommandList
     public void DispatchRays(ShaderBindingTable shaderBindingTable, int width, int height = 1, int depth = 1)
     {
         GraphicsDevice.CheckRayTracingPipelineSupport();
-        ArgumentNullException.ThrowIfNull(shaderBindingTable);
-        if (width < 0 || height < 0 || depth < 0)
-            throw new ArgumentOutOfRangeException(nameof(width), "DispatchRays dimensions cannot be negative.");
+        AccelerationStructureValidation.CheckResource(shaderBindingTable, GraphicsDevice, nameof(shaderBindingTable));
+        ArgumentOutOfRangeException.ThrowIfNegative(width);
+        ArgumentOutOfRangeException.ThrowIfNegative(height);
+        ArgumentOutOfRangeException.ThrowIfNegative(depth);
         if (width == 0 || height == 0 || depth == 0)
             return;
 
@@ -95,13 +97,13 @@ public partial class CommandList
     public void DispatchRays(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes = 0)
     {
         GraphicsDevice.CheckRayTracingPipelineSupport();
-        ArgumentNullException.ThrowIfNull(shaderBindingTable);
-        ArgumentNullException.ThrowIfNull(indirectArgumentsBuffer);
+        AccelerationStructureValidation.CheckResource(shaderBindingTable, GraphicsDevice, nameof(shaderBindingTable));
+        AccelerationStructureValidation.CheckResource(indirectArgumentsBuffer, GraphicsDevice, nameof(indirectArgumentsBuffer));
         if ((indirectArgumentsBuffer.ViewFlags & BufferFlags.ArgumentBuffer) == 0)
             throw new ArgumentException("The indirect arguments buffer must be created with BufferFlags.ArgumentBuffer.", nameof(indirectArgumentsBuffer));
         if (indirectArgumentsBuffer.Usage is GraphicsResourceUsage.Dynamic or GraphicsResourceUsage.Staging)
             throw new ArgumentException("The indirect arguments buffer cannot be Dynamic or Staging.", nameof(indirectArgumentsBuffer));
-        if (offsetInBytes < 0 || offsetInBytes % sizeof(uint) != 0 || offsetInBytes + 3 * sizeof(uint) > indirectArgumentsBuffer.SizeInBytes)
+        if (offsetInBytes < 0 || offsetInBytes % sizeof(uint) != 0 || (long)offsetInBytes + 3 * sizeof(uint) > indirectArgumentsBuffer.SizeInBytes)
             throw new ArgumentOutOfRangeException(nameof(offsetInBytes), $"Indirect DispatchRays needs 12 bytes at a 4-byte aligned offset inside the {indirectArgumentsBuffer.SizeInBytes}-byte buffer.");
 
         DispatchRaysIndirectImpl(shaderBindingTable, indirectArgumentsBuffer, offsetInBytes);

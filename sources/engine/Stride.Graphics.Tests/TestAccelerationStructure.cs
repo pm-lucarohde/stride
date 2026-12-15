@@ -174,6 +174,8 @@ namespace Stride.Graphics.Tests
                     var inputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.None, instanceBuffer: null, instanceCount: 1);
                     Assert.Throws<NotSupportedException>(() => device.GetAccelerationStructureBuildSizes(in inputs));
                     Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.BuildAccelerationStructures([]));
+                    Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.CopyAccelerationStructure(null, null, AccelerationStructureCopyMode.Clone));
+                    Assert.Throws<NotSupportedException>(() => game.GraphicsContext.CommandList.WriteAccelerationStructureCompactedSizes([], null));
                 });
         }
 
@@ -244,6 +246,25 @@ namespace Stride.Graphics.Tests
             Assert.Equal(2, RayTracingGeometryDescription.FromTriangles(new RayTracingTriangles { VertexCount = 6 }).PrimitiveCount);
             Assert.Equal(4, RayTracingGeometryDescription.FromTriangles(new RayTracingTriangles { VertexCount = 6, IndexCount = 12 }).PrimitiveCount);
             Assert.Equal(5, RayTracingGeometryDescription.FromAabbs(new RayTracingAabbs { Count = 5, Stride = 24 }).PrimitiveCount);
+        }
+
+        [Fact]
+        public void DefaultIndexFormatWithIndicesThrowsArgumentException()
+        {
+            var inputs = AccelerationStructureInputs.BottomLevel(AccelerationStructureBuildFlags.None,
+                RayTracingGeometryDescription.FromTriangles(new RayTracingTriangles
+                {
+                    VertexStride = 12, VertexCount = 3, VertexFormat = PixelFormat.R32G32B32_Float, IndexCount = 3,
+                }));
+
+            Assert.Throws<ArgumentException>(() => AccelerationStructureValidation.CheckInputs(in inputs, checkBuffers: false));
+        }
+
+        [Fact]
+        public void EmptyTopLevelAllowsNullInstanceBuffer()
+        {
+            var inputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.None, instanceBuffer: null, instanceCount: 0);
+            AccelerationStructureValidation.CheckInputs(in inputs, checkBuffers: true);
         }
     }
 }

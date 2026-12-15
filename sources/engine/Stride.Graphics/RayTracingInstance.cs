@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Runtime.InteropServices;
 using Stride.Core.Mathematics;
 
@@ -32,6 +33,11 @@ public struct RayTracingInstance
     /// </summary>
     public RayTracingInstance(in Matrix world, AccelerationStructure bottomLevel, uint instanceId = 0, byte mask = 0xFF)
     {
+        ArgumentNullException.ThrowIfNull(bottomLevel);
+        ObjectDisposedException.ThrowIf(bottomLevel.LifetimeState == GraphicsResourceLifetimeState.Destroyed, bottomLevel);
+        if (bottomLevel.Level != AccelerationStructureLevel.Bottom)
+            throw new ArgumentException("A ray tracing instance requires a bottom-level acceleration structure.", nameof(bottomLevel));
+
         this = default;
         SetTransform(world);
         AccelerationStructureAddress = bottomLevel.DeviceAddress;

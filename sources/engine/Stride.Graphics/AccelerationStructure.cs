@@ -36,6 +36,8 @@ public partial class AccelerationStructure : GraphicsResource
     public static AccelerationStructure New(GraphicsDevice device, AccelerationStructureLevel level, long sizeInBytes)
     {
         ArgumentNullException.ThrowIfNull(device);
+        if (level is not (AccelerationStructureLevel.Bottom or AccelerationStructureLevel.Top))
+            throw new ArgumentOutOfRangeException(nameof(level), level, "Use AccelerationStructureLevel.Bottom or Top.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sizeInBytes);
         device.CheckAccelerationStructureSupport();
 

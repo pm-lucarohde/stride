@@ -104,7 +104,7 @@ namespace Stride.Graphics
             if (inputs.Level == AccelerationStructureLevel.Top)
             {
                 var instances = new VkAccelerationStructureGeometryInstancesDataKHR { sType = VkStructureType.AccelerationStructureGeometryInstancesDataKHR };
-                if (withAddresses)
+                if (withAddresses && inputs.InstanceBuffer is not null)
                     instances.data.deviceAddress = inputs.InstanceBuffer.GetDeviceAddress() + (ulong) inputs.InstanceOffset;
 
                 geometries[0] = new VkAccelerationStructureGeometryKHR
