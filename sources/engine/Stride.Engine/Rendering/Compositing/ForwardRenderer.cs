@@ -55,8 +55,18 @@ namespace Stride.Rendering.Compositing
 
         private readonly List<Texture> currentRenderTargets = [];
         private readonly List<Texture> currentRenderTargetsNonMSAA = [];
+        private readonly List<Texture> currentGBufferRenderTargets = [];
         private Texture currentDepthStencil;
         private Texture currentDepthStencilNonMSAA;
+
+        /// <summary>Gets the active depth-stencil target for the current view.</summary>
+        protected Texture CurrentDepthStencil => currentDepthStencil;
+
+        /// <summary>Gets the active color targets written by <see cref="GBufferRenderStage"/> for the current view.</summary>
+        protected IReadOnlyList<Texture> CurrentGBufferRenderTargets => currentGBufferRenderTargets;
+
+        /// <summary>Gets whether <see cref="GBufferRenderStage"/> runs for the current frame.</summary>
+        protected virtual bool ShouldRunGBufferPass => LightProbes && GBufferRenderStage != null;
 
         protected Texture viewOutputTarget;
         protected Texture viewDepthStencil;
@@ -217,10 +227,22 @@ namespace Stride.Rendering.Compositing
                 TransparentRenderStage.OutputValidator.Validate(ref context.RenderOutput);
             }
 
-            if (GBufferRenderStage != null && LightProbes)
+            if (ShouldRunGBufferPass)
             {
-                GBufferRenderStage.Output = new RenderOutputDescription(PixelFormat.None, context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
+                GBufferRenderStage.OutputValidator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
+                ValidateGBufferStageOutput(GBufferRenderStage.OutputValidator, context);
+                GBufferRenderStage.OutputValidator.EndCustomValidation();
             }
+        }
+
+        /// <summary>Declares optional color outputs written by <see cref="GBufferRenderStage"/>; default is depth-only.</summary>
+        protected virtual void ValidateGBufferStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
+        {
+        }
+
+        /// <summary>Called immediately after <see cref="GBufferRenderStage"/> finishes drawing and before opaque geometry.</summary>
+        protected virtual void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
+        {
         }
 
         protected virtual void ValidateOpaqueStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
@@ -268,7 +290,7 @@ namespace Stride.Rendering.Compositing
                 context.RenderView.RenderStages.Add(TransparentRenderStage);
             }
 
-            if (GBufferRenderStage != null && LightProbes)
+            if (ShouldRunGBufferPass)
             {
                 context.RenderView.RenderStages.Add(GBufferRenderStage);
             }
@@ -459,23 +481,35 @@ namespace Stride.Rendering.Compositing
             PrepareVRConstantBuffer(context, eyeIndex, eyeCount);
 
             // Z Prepass
-            var lightProbes = LightProbes && GBufferRenderStage != null;
-            if (lightProbes)
+            if (ShouldRunGBufferPass)
             {
                 // Note: Baking lightprobe before GBuffer prepass because we are updating some cbuffer parameters needed by Opaque pass that GBuffer pass might upload early
-                PrepareLightprobeConstantBuffer(context);
+                if (LightProbes)
+                    PrepareLightprobeConstantBuffer(context);
 
                 using (drawContext.QueryManager.BeginProfile(Color.Green, CompositingProfilingKeys.GBuffer))
                 using (drawContext.PushRenderTargetsAndRestore())
                 {
-                    drawContext.CommandList.SetRenderTarget(drawContext.CommandList.DepthStencilBuffer, null);
+                    if (currentGBufferRenderTargets.Count > 0)
+                    {
+                        foreach (var target in currentGBufferRenderTargets)
+                            drawContext.CommandList.Clear(target, default);
+                        drawContext.CommandList.SetRenderTargets(drawContext.CommandList.DepthStencilBuffer, CollectionsMarshal.AsSpan(currentGBufferRenderTargets));
+                    }
+                    else
+                    {
+                        drawContext.CommandList.SetRenderTarget(drawContext.CommandList.DepthStencilBuffer, null);
+                    }
 
                     // Draw [main view | z-prepass stage]
                     renderSystem.Draw(drawContext, context.RenderView, GBufferRenderStage);
                 }
 
+                OnGBufferRendered(context, drawContext);
+
                 // Bake lightprobes against Z-buffer
-                BakeLightProbes(context, drawContext);
+                if (LightProbes)
+                    BakeLightProbes(context, drawContext);
             }
 
             using (drawContext.PushRenderTargetsAndRestore())
@@ -709,6 +743,7 @@ namespace Stride.Rendering.Compositing
             // Clear intermediate results
             currentRenderTargets.Clear();
             currentRenderTargetsNonMSAA.Clear();
+            currentGBufferRenderTargets.Clear();
             currentDepthStencil = null;
             currentDepthStencilNonMSAA = null;
         }
@@ -861,6 +896,19 @@ namespace Stride.Rendering.Compositing
                 currentDepthStencil = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
             }
             drawContext.CommandList.ResourceBarrierTransition(currentDepthStencil, BarrierLayout.DepthStencilWrite);
+
+            currentGBufferRenderTargets.Clear();
+            if (ShouldRunGBufferPass)
+            {
+                var gBufferTargets = GBufferRenderStage.OutputValidator.RenderTargets;
+                CollectionsMarshal.SetCount(currentGBufferRenderTargets, gBufferTargets.Count);
+                for (int index = 0; index < gBufferTargets.Count; index++)
+                {
+                    var textureDescription = TextureDescription.New2D(outputRenderTarget.Width, outputRenderTarget.Height, 1, gBufferTargets[index].Format, TextureFlags.RenderTarget | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, drawMultisampleCount);
+                    currentGBufferRenderTargets[index] = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
+                    drawContext.CommandList.ResourceBarrierTransition(currentGBufferRenderTargets[index], BarrierLayout.RenderTarget);
+                }
+            }
         }
 
         /// <summary>

@@ -50,4 +50,11 @@ namespace Stride.Rendering.Compositing
     {
         public ShaderSource ShaderClass { get; } = new ShaderClassSource("GBufferOutputIblRoughness");
     }
+
+    /// <summary>A render target that holds the transform index of each pixel, such as the dominant bone of a skinned mesh.</summary>
+    /// <remarks>No shader class: the effect of the stage writes it itself.</remarks>
+    public class TransformIdTargetSemantic : IRenderTargetSemantic
+    {
+        public ShaderSource ShaderClass { get; } = null;
+    }
 }

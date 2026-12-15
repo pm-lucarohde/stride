@@ -96,7 +96,7 @@ namespace Stride.Rendering.Compositing
                 for (var index = 0; index < renderTargets.Count; index++)
                 {
                     var renderTarget = renderTargets[index];
-                    if (index > 0)
+                    if (index > 0 && renderTarget.Semantic.ShaderClass != null)
                         ShaderSource.Compositions.Add($"ShadingColor{index}", renderTarget.Semantic.ShaderClass);
                 }
 
@@ -112,6 +112,10 @@ namespace Stride.Rendering.Compositing
                 for (int i = 0; i < renderTargets.Count; ++i)
                 {
                     formats[i] = renderTargets[i].Format;
+                }
+                for (int i = renderTargets.Count; i < RenderOutputDescription.MaximumRenderTargetCount; ++i)
+                {
+                    formats[i] = PixelFormat.None;
                 }
             }
         }
