@@ -58,8 +58,8 @@ namespace Stride.Graphics
             BindlessTier = GpuBindless.Tier;
             MaxBindlessSampledTextureCount = BindlessResources.GetTableCapacity(GpuBindless.MaxSampledTextureCount);
             GpuRayTracing = deviceRoot.GpuRayTracing;
-            // Shaders can use ray queries; ray tracing pipelines are not supported yet
-            RayTracing = GpuRayTracing.Support & RayTracingSupport.Inline;
+            RayTracing = GpuRayTracing.Support;
+            MaxRayRecursionDepth = (RayTracing & RayTracingSupport.Pipeline) != 0 ? GpuRayTracing.MaxRecursionDepth : 0;
 
             for (int i = 0; i < mapFeaturesPerFormat.Length; i++)
             {

@@ -67,6 +67,46 @@ public partial class CommandList
         GlobalBarrierImpl(syncBefore, accessBefore, syncAfter, accessAfter);
     }
 
+    /// <summary>Binds a ray tracing pipeline for subsequent <see cref="DispatchRays(ShaderBindingTable, int, int, int)"/> calls.</summary>
+    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
+    public void SetRayTracingPipelineState(RayTracingPipelineState pipelineState)
+    {
+        GraphicsDevice.CheckRayTracingPipelineSupport();
+        ArgumentNullException.ThrowIfNull(pipelineState);
+        SetRayTracingPipelineStateImpl(pipelineState);
+    }
+
+    /// <summary>Launches a grid of ray generation shader threads using the bound ray tracing pipeline and <paramref name="shaderBindingTable"/>.</summary>
+    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
+    public void DispatchRays(ShaderBindingTable shaderBindingTable, int width, int height = 1, int depth = 1)
+    {
+        GraphicsDevice.CheckRayTracingPipelineSupport();
+        ArgumentNullException.ThrowIfNull(shaderBindingTable);
+        if (width < 0 || height < 0 || depth < 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "DispatchRays dimensions cannot be negative.");
+        if (width == 0 || height == 0 || depth == 0)
+            return;
+
+        DispatchRaysImpl(shaderBindingTable, width, height, depth);
+    }
+
+    /// <summary>Launches ray generation threads whose (width, height, depth) uint3 dimensions are read from <paramref name="indirectArgumentsBuffer"/>.</summary>
+    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
+    public void DispatchRays(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes = 0)
+    {
+        GraphicsDevice.CheckRayTracingPipelineSupport();
+        ArgumentNullException.ThrowIfNull(shaderBindingTable);
+        ArgumentNullException.ThrowIfNull(indirectArgumentsBuffer);
+        if ((indirectArgumentsBuffer.ViewFlags & BufferFlags.ArgumentBuffer) == 0)
+            throw new ArgumentException("The indirect arguments buffer must be created with BufferFlags.ArgumentBuffer.", nameof(indirectArgumentsBuffer));
+        if (indirectArgumentsBuffer.Usage is GraphicsResourceUsage.Dynamic or GraphicsResourceUsage.Staging)
+            throw new ArgumentException("The indirect arguments buffer cannot be Dynamic or Staging.", nameof(indirectArgumentsBuffer));
+        if (offsetInBytes < 0 || offsetInBytes % sizeof(uint) != 0 || offsetInBytes + 3 * sizeof(uint) > indirectArgumentsBuffer.SizeInBytes)
+            throw new ArgumentOutOfRangeException(nameof(offsetInBytes), $"Indirect DispatchRays needs 12 bytes at a 4-byte aligned offset inside the {indirectArgumentsBuffer.SizeInBytes}-byte buffer.");
+
+        DispatchRaysIndirectImpl(shaderBindingTable, indirectArgumentsBuffer, offsetInBytes);
+    }
+
     private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds);
 
     private unsafe partial void CopyAccelerationStructureImpl(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode);
@@ -74,4 +114,10 @@ public partial class CommandList
     private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset);
 
     private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter);
+
+    private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState);
+
+    private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth);
+
+    private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes);
 }

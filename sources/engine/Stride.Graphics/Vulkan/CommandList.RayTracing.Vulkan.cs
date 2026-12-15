@@ -151,6 +151,65 @@ namespace Stride.Graphics
                                                                      Stage, VkAccessFlags.AccelerationStructureReadKHR | VkAccessFlags.AccelerationStructureWriteKHR));
             BeginCommandOutsideRenderPass();
         }
+
+        private RayTracingPipelineState activeRayTracingPipeline;
+        private bool rayTracingPipelineDirty;
+
+        private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState)
+        {
+            if (pipelineState == activeRayTracingPipeline)
+                return;
+            activeRayTracingPipeline = pipelineState;
+            rayTracingPipelineDirty = true;
+        }
+
+        private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth)
+        {
+            PrepareDispatchRays(shaderBindingTable);
+            var rayGen = shaderBindingTable.RayGenRegion;
+            var miss = shaderBindingTable.MissRegion;
+            var hit = shaderBindingTable.HitRegion;
+            var callable = shaderBindingTable.CallableRegion;
+            GraphicsDevice.NativeDeviceApi.vkCmdTraceRaysKHR(NativeCommandBuffer, &rayGen, &miss, &hit, &callable, (uint)width, (uint)height, (uint)depth);
+        }
+
+        private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes)
+        {
+            if (!GraphicsDevice.HasIndirectDispatchRays)
+                throw new NotSupportedException("Indirect DispatchRays (rayTracingPipelineTraceRaysIndirect) is not supported on this device.");
+
+            PrepareDispatchRays(shaderBindingTable);
+            var rayGen = shaderBindingTable.RayGenRegion;
+            var miss = shaderBindingTable.MissRegion;
+            var hit = shaderBindingTable.HitRegion;
+            var callable = shaderBindingTable.CallableRegion;
+            var indirectAddress = indirectArgumentsBuffer.GetDeviceAddress() + (ulong)offsetInBytes;
+            GraphicsDevice.NativeDeviceApi.vkCmdTraceRaysIndirectKHR(NativeCommandBuffer, &rayGen, &miss, &hit, &callable, indirectAddress);
+        }
+
+        private void PrepareDispatchRays(ShaderBindingTable shaderBindingTable)
+        {
+            if (currentCommandList.Builder is null)
+                ThrowCommandListClosed();
+            if (activeRayTracingPipeline is null)
+                throw new InvalidOperationException("DispatchRays requires a bound RayTracingPipelineState.");
+            if (shaderBindingTable.PipelineState != activeRayTracingPipeline)
+                throw new ArgumentException("The ShaderBindingTable was created for a different RayTracingPipelineState.", nameof(shaderBindingTable));
+
+            BeginCommandOutsideRenderPass();
+            if (rayTracingPipelineDirty)
+            {
+                GraphicsDevice.NativeDeviceApi.vkCmdBindPipeline(NativeCommandBuffer, VkPipelineBindPoint.RayTracingKHR, activeRayTracingPipeline.NativePipeline);
+                rayTracingPipelineDirty = false;
+            }
+            BindDescriptorSetsCore(
+                VkPipelineBindPoint.RayTracingKHR,
+                activeRayTracingPipeline.NativeLayout,
+                activeRayTracingPipeline.NativeDescriptorSetLayout,
+                activeRayTracingPipeline.DescriptorTypeCounts,
+                activeRayTracingPipeline.DescriptorBindingMapping,
+                activeRayTracingPipeline.UsesBindlessResources);
+        }
     }
 }
 

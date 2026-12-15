@@ -102,6 +102,18 @@ namespace Stride.Graphics
                     return VkShaderStageFlags.Fragment;
                 case ShaderStage.Compute:
                     return VkShaderStageFlags.Compute;
+                case ShaderStage.RayGeneration:
+                    return VkShaderStageFlags.RaygenKHR;
+                case ShaderStage.Intersection:
+                    return VkShaderStageFlags.IntersectionKHR;
+                case ShaderStage.AnyHit:
+                    return VkShaderStageFlags.AnyHitKHR;
+                case ShaderStage.ClosestHit:
+                    return VkShaderStageFlags.ClosestHitKHR;
+                case ShaderStage.Miss:
+                    return VkShaderStageFlags.MissKHR;
+                case ShaderStage.Callable:
+                    return VkShaderStageFlags.CallableKHR;
                 default:
                     throw new ArgumentOutOfRangeException();
             }

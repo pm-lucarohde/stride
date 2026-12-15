@@ -20,9 +20,10 @@ namespace Stride.Graphics.Tests
                 {
                     var features = game.GraphicsDevice.Features;
                     var gpu = features.GpuRayTracing;
-                    var expected = GraphicsDevice.Platform == GraphicsPlatform.Vulkan ? gpu.Support & RayTracingSupport.Inline : RayTracingSupport.None;
+                    var expected = GraphicsDevice.Platform == GraphicsPlatform.Vulkan ? gpu.Support : RayTracingSupport.None;
+                    var expectedDepth = (expected & RayTracingSupport.Pipeline) != 0 ? gpu.MaxRecursionDepth : 0;
                     Assert.Equal(expected, features.RayTracing);
-                    Assert.Equal(0, features.MaxRayRecursionDepth);
+                    Assert.Equal(expectedDepth, features.MaxRayRecursionDepth);
 
                     Assert.Equal((gpu.Support & RayTracingSupport.Pipeline) == 0, gpu.MaxRecursionDepth == 0);
                     if (GraphicsDevice.Platform == GraphicsPlatform.Direct3D11)
@@ -31,7 +32,7 @@ namespace Stride.Graphics.Tests
                         Assert.StartsWith("raytracing tier ", gpu.Detail);
 
                     Assert.Contains($"RayTracing: {expected} (GPU: {gpu.Support}", features.ToString());
-                    Assert.Contains($"MaxRayRecursionDepth: 0 (GPU: {gpu.MaxRecursionDepth})", features.ToString());
+                    Assert.Contains($"MaxRayRecursionDepth: {expectedDepth} (GPU: {gpu.MaxRecursionDepth})", features.ToString());
                 });
         }
     }

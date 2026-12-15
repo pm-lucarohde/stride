@@ -85,6 +85,12 @@ namespace Stride.Graphics
         /// </summary>
         internal uint MinAccelerationStructureScratchOffsetAlignment;
 
+        // Shader binding table handle and section alignment properties from VK_KHR_ray_tracing_pipeline
+        internal uint ShaderGroupHandleSize;
+        internal uint ShaderGroupHandleAlignment;
+        internal uint ShaderGroupBaseAlignment;
+        internal bool HasIndirectDispatchRays;
+
         /// <summary>
         ///   Whether the device can create and build acceleration structures.
         /// </summary>
@@ -772,10 +778,15 @@ namespace Stride.Graphics
                 sType = VkStructureType.PhysicalDevicePortabilitySubsetFeaturesKHR,
                 pNext = &supportedVulkan11Features,
             };
+            var supportedRayTracingPipelineFeatures = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR
+            {
+                sType = VkStructureType.PhysicalDeviceRayTracingPipelineFeaturesKHR,
+                pNext = isPortabilitySubsetDevice ? (void*)&portabilitySubsetFeatures : &supportedVulkan11Features,
+            };
             var physicalDeviceFeatures2 = new VkPhysicalDeviceFeatures2
             {
                 sType = VkStructureType.PhysicalDeviceFeatures2,
-                pNext = isPortabilitySubsetDevice ? (void*)&portabilitySubsetFeatures : &supportedVulkan11Features,
+                pNext = enablePipeline ? (void*)&supportedRayTracingPipelineFeatures : (isPortabilitySubsetDevice ? (void*)&portabilitySubsetFeatures : &supportedVulkan11Features),
             };
             NativeInstanceApi.vkGetPhysicalDeviceFeatures2(NativePhysicalDevice, &physicalDeviceFeatures2);
 
@@ -830,7 +841,9 @@ namespace Stride.Graphics
             {
                 sType = VkStructureType.PhysicalDeviceRayTracingPipelineFeaturesKHR,
                 rayTracingPipeline = VkBool32.True,
+                rayTracingPipelineTraceRaysIndirect = supportedRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect,
             };
+            HasIndirectDispatchRays = enablePipeline && supportedRayTracingPipelineFeatures.rayTracingPipelineTraceRaysIndirect;
             if (HasAccelerationStructures)
             {
                 enabledAccelerationStructureFeatures.pNext = pNextChainHead;
@@ -847,10 +860,25 @@ namespace Stride.Graphics
                 }
 
                 var accelerationStructureProperties = new VkPhysicalDeviceAccelerationStructurePropertiesKHR { sType = VkStructureType.PhysicalDeviceAccelerationStructurePropertiesKHR };
-                var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &accelerationStructureProperties };
+                var rayTracingPipelineProperties = new VkPhysicalDeviceRayTracingPipelinePropertiesKHR
+                {
+                    sType = VkStructureType.PhysicalDeviceRayTracingPipelinePropertiesKHR,
+                    pNext = &accelerationStructureProperties,
+                };
+                var properties2 = new VkPhysicalDeviceProperties2
+                {
+                    sType = VkStructureType.PhysicalDeviceProperties2,
+                    pNext = enablePipeline ? (void*)&rayTracingPipelineProperties : &accelerationStructureProperties,
+                };
                 NativeInstanceApi.vkGetPhysicalDeviceProperties2(NativePhysicalDevice, &properties2);
                 MinAccelerationStructureScratchOffsetAlignment = accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
                 MaxDescriptorTypeCounts[DescriptorSetLayout.AccelerationStructureTypeIndex] = Math.Min(64u, accelerationStructureProperties.maxDescriptorSetAccelerationStructures);
+                if (enablePipeline)
+                {
+                    ShaderGroupHandleSize = rayTracingPipelineProperties.shaderGroupHandleSize;
+                    ShaderGroupHandleAlignment = rayTracingPipelineProperties.shaderGroupHandleAlignment;
+                    ShaderGroupBaseAlignment = rayTracingPipelineProperties.shaderGroupBaseAlignment;
+                }
             }
             // Re-attach portability subset at the head of the create-info chain so MoltenVK sees the
             // feature flags it reported. The values were populated by the query above; pass them back as-is.
@@ -881,6 +909,8 @@ namespace Stride.Graphics
                 ShaderStages |= VkPipelineStageFlags.TessellationControlShader | VkPipelineStageFlags.TessellationEvaluationShader;
             if (enabledFeature.geometryShader)
                 ShaderStages |= VkPipelineStageFlags.GeometryShader;
+            if (enablePipeline)
+                ShaderStages |= VkPipelineStageFlags.RayTracingShaderKHR;
 
             nativeDeviceApi = new VkDeviceApi(NativeInstanceApi, in nativeDevice);
 

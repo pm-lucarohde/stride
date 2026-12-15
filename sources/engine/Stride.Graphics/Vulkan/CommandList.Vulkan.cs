@@ -178,6 +178,8 @@ namespace Stride.Graphics
             }
 
             activePipeline = null;
+            activeRayTracingPipeline = null;
+            rayTracingPipelineDirty = false;
             ClearBoundBuffers();
 
             var result = currentCommandList;
@@ -197,6 +199,7 @@ namespace Stride.Graphics
         {
             // The new command buffer starts with nothing bound: keep the state of the old one, so recording goes on as without a flush
             var pipelineState = activePipeline;
+            var rayTracingPipelineState = activeRayTracingPipeline;
             var descriptorSets = boundDescriptorSets.ToArray();
             var boundBuffers = SaveBoundBuffers();
             var stencilReference = activeStencilReference;
@@ -209,6 +212,8 @@ namespace Stride.Graphics
             Reset();
 
             SetPipelineState(pipelineState);
+            if (rayTracingPipelineState is not null)
+                SetRayTracingPipelineStateImpl(rayTracingPipelineState);
             boundDescriptorSets.AddRange(descriptorSets);
             RestoreBoundBuffers(boundBuffers);
             activeStencilReference = stencilReference;
@@ -339,11 +344,23 @@ namespace Stride.Graphics
 
         private unsafe void BindDescriptorSets()
         {
+            BindDescriptorSetsCore(
+                activePipeline.IsCompute ? VkPipelineBindPoint.Compute : VkPipelineBindPoint.Graphics,
+                activePipeline.NativeLayout,
+                activePipeline.NativeDescriptorSetLayout,
+                activePipeline.DescriptorTypeCounts,
+                activePipeline.DescriptorBindingMapping,
+                activePipeline.UsesBindlessResources);
+        }
+
+        private unsafe void BindDescriptorSetsCore(VkPipelineBindPoint bindPoint, VkPipelineLayout pipelineLayout, VkDescriptorSetLayout setLayout,
+            uint[] descriptorTypeCounts, List<PipelineState.DescriptorSetInfo> bindingMapping, bool usesBindless)
+        {
             // Keep track of descriptor pool usage
             bool isPoolExhausted = ++allocatedSetCount > GraphicsDevice.MaxDescriptorSetCount;
             for (int i = 0; i < DescriptorSetLayout.DescriptorTypeCount; i++)
             {
-                allocatedTypeCounts[i] += activePipeline.DescriptorTypeCounts[i];
+                allocatedTypeCounts[i] += descriptorTypeCounts[i];
                 if (allocatedTypeCounts[i] > GraphicsDevice.MaxDescriptorTypeCounts[i])
                 {
                     isPoolExhausted = true;
@@ -360,12 +377,12 @@ namespace Stride.Graphics
                 allocatedSetCount = 1;
                 for (int i = 0; i < DescriptorSetLayout.DescriptorTypeCount; i++)
                 {
-                    allocatedTypeCounts[i] = activePipeline.DescriptorTypeCounts[i];
+                    allocatedTypeCounts[i] = descriptorTypeCounts[i];
                 }
             }
 
             // Allocate descriptor set
-            var nativeDescriptorSetLayout = activePipeline.NativeDescriptorSetLayout;
+            var nativeDescriptorSetLayout = setLayout;
             var allocateInfo = new VkDescriptorSetAllocateInfo
             {
                 sType = VkStructureType.DescriptorSetAllocateInfo,
@@ -381,7 +398,7 @@ namespace Stride.Graphics
 #if !STRIDE_GRAPHICS_NO_DESCRIPTOR_COPIES
             copies.Clear();
 
-            foreach (var mapping in activePipeline.DescriptorBindingMapping)
+            foreach (var mapping in bindingMapping)
             {
                 copies.Add(new VkCopyDescriptorSet
                 {
@@ -399,13 +416,13 @@ namespace Stride.Graphics
             fixed (VkCopyDescriptorSet* fCopiesItems = CollectionsMarshal.AsSpan(copies))
                 GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 0, null, (uint) copies.Count, fCopiesItems);
 #else
-            var bindingCount = activePipeline.DescriptorBindingMapping.Count;
+            var bindingCount = bindingMapping.Count;
             var writes = stackalloc VkWriteDescriptorSet[bindingCount];
             var descriptorDatas = stackalloc DescriptorData[bindingCount];
 
             for (int index = 0; index < bindingCount; index++)
             {
-                var mapping = activePipeline.DescriptorBindingMapping[index];
+                var mapping = bindingMapping[index];
                 var sourceSet = boundDescriptorSets[mapping.SourceSet];
                 var heapObject = sourceSet.HeapObjects[sourceSet.DescriptorStartOffset + mapping.SourceBinding];
 
@@ -510,14 +527,14 @@ namespace Stride.Graphics
             // A new set 0 layout disturbs the sets after it: the bindless tables are bound again with it
             var sets = stackalloc VkDescriptorSet[3];
             sets[0] = localDescriptorSet;
-            if (activePipeline.UsesBindlessResources)
+            if (usesBindless)
             {
                 var bindless = GraphicsDevice.BindlessResources;
                 sets[BindlessResources.TextureSet] = bindless.NativeTextureSet;
                 sets[BindlessResources.BufferSet] = bindless.NativeBufferSet;
             }
-            GraphicsDevice.NativeDeviceApi.vkCmdBindDescriptorSets(NativeCommandBuffer, activePipeline.IsCompute ? VkPipelineBindPoint.Compute : VkPipelineBindPoint.Graphics, activePipeline.NativeLayout,
-                firstSet: 0, descriptorSetCount: activePipeline.UsesBindlessResources ? 3u : 1u, sets, dynamicOffsetCount: 0, dynamicOffsets: null);
+            GraphicsDevice.NativeDeviceApi.vkCmdBindDescriptorSets(NativeCommandBuffer, bindPoint, pipelineLayout,
+                firstSet: 0, descriptorSetCount: usesBindless ? 3u : 1u, sets, dynamicOffsetCount: 0, dynamicOffsets: null);
         }
 
         private readonly List<VkCopyDescriptorSet> copies = new();

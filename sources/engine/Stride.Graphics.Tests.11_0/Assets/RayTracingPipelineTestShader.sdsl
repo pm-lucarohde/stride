@@ -1,0 +1,74 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Graphics.Tests
+{
+    /// <summary>Traces 4 rays with RayGen, Miss, ClosestHit, AnyHit, Callable and inline SBT data.</summary>
+    internal shader RayTracingPipelineTestShader
+    {
+        struct Payload
+        {
+            float4 Color;
+        };
+
+        struct CallData
+        {
+            float4 Value;
+        };
+
+        struct HitRecord
+        {
+            float4 Tint;
+        };
+
+        stage RaytracingAccelerationStructure Scene;
+        stage RWStructuredBuffer<float4> Output;
+        [shaderrecord] HitRecord Record;
+
+        [shader("raygeneration")]
+        void RayGen()
+        {
+            uint index = DispatchRaysIndex().x;
+            RayDesc ray;
+            // Rays 0: hits inst 0; 1: misses; 2: hits inst 1 (kept by AnyHit); 3: hits inst 1 (ignored by AnyHit)
+            ray.Origin = float3(index == 0 ? 0.25 : index == 1 ? 5.0 : index == 2 ? 10.6 : 10.1, 0.2, 0);
+            ray.TMin = 0.001;
+            ray.Direction = float3(0, 0, 1);
+            ray.TMax = 100;
+
+            Payload payload;
+            payload.Color = float4(0, 0, 0, 0);
+            TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, payload);
+
+            CallData callData;
+            callData.Value = payload.Color;
+            CallShader(0, callData);
+            Output[index] = callData.Value;
+        }
+
+        [shader("miss")]
+        void Miss(inout Payload payload)
+        {
+            payload.Color = float4(0, 0, 1, 1);
+        }
+
+        [shader("closesthit")]
+        void ClosestHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attribs)
+        {
+            payload.Color = float4(Record.Tint.rgb, RayTCurrent());
+        }
+
+        [shader("anyhit")]
+        void AnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attribs)
+        {
+            if (attribs.barycentrics.x < 0.3)
+                IgnoreHit();
+        }
+
+        [shader("callable")]
+        void ScaleAlpha(inout CallData data)
+        {
+            data.Value.w *= 2.0;
+        }
+    };
+}

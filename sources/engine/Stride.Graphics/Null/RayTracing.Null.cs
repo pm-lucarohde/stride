@@ -29,6 +29,22 @@ namespace Stride.Graphics
         private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset) => throw new NotSupportedException();
 
         private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter) { }
+
+        private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState) => throw new NotSupportedException();
+
+        private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth) => throw new NotSupportedException();
+
+        private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes) => throw new NotSupportedException();
+    }
+
+    public partial class RayTracingPipelineState
+    {
+        private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description) => throw new NotSupportedException();
+    }
+
+    public partial class ShaderBindingTable
+    {
+        private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description) => throw new NotSupportedException();
     }
 }
 
