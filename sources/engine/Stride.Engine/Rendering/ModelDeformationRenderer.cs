@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Stride.Core;
+using Stride.Core.Diagnostics;
 using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Graphics;
@@ -51,13 +52,19 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     // The compute kernel reads entries as dword pairs (StructuredBuffer<uint2>); the vertex shader reads single dwords.
     private static readonly int EntryPairSize = 2 * sizeof(uint);
 
+    private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ModelDeformationRenderer));
     private readonly Dictionary<(Mesh, MeshDraw, MeshMorphData), SharedMesh> sharedMeshes = new();
     private readonly Dictionary<ModelComponent, Instance[]> instances = new();
+    private readonly Dictionary<RenderModel, Instance[]> instancesByRenderModel = new();
+    private readonly Dictionary<ModelComponent, RenderModel> componentToRenderModel = new();
     private readonly Dictionary<DeformationThreadGroup, ComputeEffectShader> effects = new();
     private readonly HashSet<Batch> pending = new();
     private readonly List<Instance> pendingWeights = new();
     // Models scheduled this frame and not deformed yet: a view must collect them first.
     private readonly Dictionary<RenderModel, ModelComponent> scheduled = new();
+    private readonly HashSet<RenderModel> deformedThisFrame = new();
+    private readonly HashSet<RenderModel> computeSkinningScheduled = new();
+    private readonly HashSet<Mesh> warnedUnsupportedMeshes = new();
     private readonly RenderDrawContext context;
     // Per-frame data of every batch, each uploaded once per frame: node world matrices of each skeleton (one pose per
     // skeleton, shared by all its meshes), instance records and morph weights.
@@ -76,7 +83,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     /// Compute deformation needs compute shaders on the device and a shader profile with a compute stage:
     /// effects compile for the requested profile, which may be lower than what the device supports.
     /// </summary>
-    private bool ComputeAvailable
+    internal bool ComputeAvailable
     {
         get
         {
@@ -94,17 +101,30 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
             throw new NotSupportedException("Compute deformation requires compute shader support on this graphics device.");
         foreach (var component in instances.Keys.ToArray())
             Remove(component);
+        warnedUnsupportedMeshes.Clear();
         deformationOverride = value;
     }
 
     /// <summary>Forgets the models scheduled last frame and not collected by any view.</summary>
-    public void BeginFrame() => scheduled.Clear();
+    public void BeginFrame()
+    {
+        scheduled.Clear();
+        deformedThisFrame.Clear();
+        computeSkinningScheduled.Clear();
+    }
 
     /// <summary>The models scheduled this frame that no view collected, so they were not deformed.</summary>
     internal int UncollectedModelCount => scheduled.Count;
 
     public void Remove(ModelComponent component)
     {
+        if (componentToRenderModel.Remove(component, out var renderModel))
+        {
+            instancesByRenderModel.Remove(renderModel);
+            scheduled.Remove(renderModel);
+            deformedThisFrame.Remove(renderModel);
+            computeSkinningScheduled.Remove(renderModel);
+        }
         if (!instances.Remove(component, out var owned))
             return;
         foreach (var instance in owned)
@@ -130,11 +150,10 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         }
     }
 
-    /// <summary>
-    /// Updates the instances of <paramref name="model"/>, points its render meshes at their deformed vertices and keeps
-    /// this frame's deformation until a view collects the model.
-    /// </summary>
-    public void Schedule(ModelComponent model, RenderModel renderModel)
+    /// <summary>Updates the instances of <paramref name="model"/>, points its render meshes at their deformed vertices and keeps
+    /// this frame's deformation until a view collects the model.</summary>
+    /// <param name="forceComputeSkinning">Skins in compute the meshes whose layout allows it, so their vertices can be read.</param>
+    public void Schedule(ModelComponent model, RenderModel renderModel, bool forceComputeSkinning = false)
     {
         if (!model.Enabled || model.Model == null)
         {
@@ -148,11 +167,20 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         var owned = OwnedInstances(model, meshes);
         var forced = deformationOverride?.Mode;
         bool morphCompute = forced == MeshDeformationMode.Compute || (forced == null && ComputeAvailable);
+        bool requestCompute = forceComputeSkinning && ComputeAvailable;
         for (int meshIndex = 0; meshIndex < meshes.Count; meshIndex++)
         {
             var mesh = meshes[meshIndex];
             bool deformMorph = morphEnabled && mesh.MorphTargets?.VertexCount > 0;
-            bool deformSkin = mesh.Skinning != null && (forced == MeshDeformationMode.Compute || (deformMorph && morphCompute));
+            bool allowComputeSkin = forced == MeshDeformationMode.Compute || (deformMorph && morphCompute);
+            if (!allowComputeSkin && requestCompute && mesh.Skinning != null)
+            {
+                if (UnsupportedComputeLayout(mesh.Draw, skinned: true) is not { } problem)
+                    allowComputeSkin = true;
+                else if (warnedUnsupportedMeshes.Add(mesh))
+                    Log.Warning($"Mesh '{mesh.Name}' stays skinned in the vertex shader, so its deformed vertices can't be read: {problem}.");
+            }
+            bool deformSkin = mesh.Skinning != null && allowComputeSkin;
             bool compute = deformSkin || (deformMorph && morphCompute);
             bool deformed = deformMorph || deformSkin;
             // Release an instance prepared for the other path, or of a mesh that is no longer deformed.
@@ -185,6 +213,10 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
                     rendered.MorphBuffers = instance.Buffers;
             }
         }
+        componentToRenderModel[model] = renderModel;
+        instancesByRenderModel[renderModel] = owned;
+        if (forceComputeSkinning)
+            computeSkinningScheduled.Add(renderModel);
         renderModel.Deformer = this;
         scheduled[renderModel] = model;
     }
@@ -194,6 +226,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     {
         if (!scheduled.Remove(renderModel, out var model) || !instances.TryGetValue(model, out var owned))
             return;
+        deformedThisFrame.Add(renderModel);
         int pose = -1;
         foreach (var instance in owned)
         {
@@ -207,6 +240,64 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
             else
                 pendingWeights.Add(instance);
         }
+    }
+
+    /// <summary>Gets the compute-deformed vertex buffer binding of <paramref name="renderMesh"/>, if deformed in compute.</summary>
+    public bool TryGetDeformedVertexBuffer(RenderMesh renderMesh, out VertexBufferBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(renderMesh);
+        if (renderMesh.RenderModel is { } renderModel && instancesByRenderModel.TryGetValue(renderModel, out var owned))
+        {
+            foreach (var instance in owned)
+            {
+                if (instance is { Batch: not null } && instance.Mesh == renderMesh.Mesh)
+                {
+                    binding = instance.Batch.Binding(instance.Slot);
+                    return true;
+                }
+            }
+        }
+        binding = default;
+        return false;
+    }
+
+    internal bool HasComputeInstances(RenderModel renderModel)
+    {
+        if (!instancesByRenderModel.TryGetValue(renderModel, out var owned))
+            return false;
+        foreach (var instance in owned)
+            if (instance is { Batch: not null })
+                return true;
+        return false;
+    }
+
+    internal bool IsScheduledWithComputeSkinning(RenderModel renderModel) => computeSkinningScheduled.Contains(renderModel);
+
+    internal bool IsDeformedThisFrame(RenderModel renderModel) => deformedThisFrame.Contains(renderModel);
+
+    // Why compute can't deform a mesh with this vertex layout, or null: Schedule checks it to keep the mesh on the
+    // vertex shader with a warning, SharedMesh to throw.
+    private static string UnsupportedComputeLayout(MeshDraw draw, bool skinned)
+    {
+        if (draw?.VertexBuffers is not { Length: 1 })
+            return "it has no single interleaved vertex buffer";
+        var binding = draw.VertexBuffers[0];
+        if (binding.Stride % DwordSize != 0)
+            return $"its vertex stride {binding.Stride} is not a multiple of 4";
+        var elements = binding.Declaration.EnumerateWithOffsets().ToArray();
+        string Check(string name, bool required, params PixelFormat[] formats)
+        {
+            var matches = elements.Where(placedElement => placedElement.VertexElement.SemanticName == name && placedElement.VertexElement.SemanticIndex == 0).ToArray();
+            if (matches.Length == 0 && !required)
+                return null;
+            return matches.Length == 1 && matches[0].Offset % DwordSize == 0 && formats.Contains(matches[0].VertexElement.Format)
+                ? null : $"its {name} attribute is missing, unaligned or in an unsupported format";
+        }
+        return Check("POSITION", true, PixelFormat.R32G32B32_Float)
+            ?? Check("NORMAL", false, PixelFormat.R32G32B32_Float)
+            ?? Check("TANGENT", false, PixelFormat.R32G32B32_Float, PixelFormat.R32G32B32A32_Float)
+            ?? Check("BLENDINDICES", skinned, PixelFormat.R8G8B8A8_UInt, PixelFormat.R16G16B16A16_UInt)
+            ?? Check("BLENDWEIGHT", skinned, PixelFormat.R32G32B32A32_Float);
     }
 
     // The instances of a model, recreated when its meshes were replaced or edited.
@@ -407,6 +498,7 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
     {
         foreach (var component in instances.Keys.ToArray())
             Remove(component);
+        warnedUnsupportedMeshes.Clear();
         foreach (var effect in effects.Values)
             effect.Dispose();
         effects.Clear();
@@ -504,29 +596,23 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
                 catch { Dispose(); throw; }
                 return;
             }
-            if (Draw.VertexBuffers.Length != 1)
-                throw new NotSupportedException("Compute deformation requires an interleaved vertex buffer.");
+            if (UnsupportedComputeLayout(Draw, mesh.Skinning != null) is { } problem)
+                throw new NotSupportedException($"Compute can't deform mesh '{mesh.Name}': {problem}.");
             Binding = Draw.VertexBuffers[0];
-            if (Binding.Stride % DwordSize != 0)
-                throw new InvalidOperationException("Deformation vertex layout mismatch.");
             var elements = Binding.Declaration.EnumerateWithOffsets().ToArray();
-            int Offset(string name, bool required, params PixelFormat[] formats)
+            int Offset(string name)
             {
-                var matches = elements.Where(placedElement => placedElement.VertexElement.SemanticName == name && placedElement.VertexElement.SemanticIndex == 0).ToArray();
-                if (matches.Length == 0 && !required)
-                    return -1;
-                if (matches.Length != 1 || matches[0].Offset % DwordSize != 0 || !formats.Contains(matches[0].VertexElement.Format))
-                    throw new NotSupportedException($"Unsupported compute deformation vertex attribute: {name}.");
-                return matches[0].Offset;
+                var match = elements.SingleOrDefault(placedElement => placedElement.VertexElement.SemanticName == name && placedElement.VertexElement.SemanticIndex == 0);
+                return match.VertexElement.SemanticName == null ? -1 : match.Offset;
             }
-            PositionOffset = Offset("POSITION", true, PixelFormat.R32G32B32_Float);
-            NormalOffset = Offset("NORMAL", false, PixelFormat.R32G32B32_Float);
-            TangentOffset = Offset("TANGENT", false, PixelFormat.R32G32B32_Float, PixelFormat.R32G32B32A32_Float);
+            PositionOffset = Offset("POSITION");
+            NormalOffset = Offset("NORMAL");
+            TangentOffset = Offset("TANGENT");
             MorphFlags = MeshMorphBuffers.Enabled;
             if (NormalOffset >= 0)
                 MorphFlags |= MeshMorphBuffers.Normal | (TangentOffset >= 0 ? MeshMorphBuffers.Tangent : 0);
-            IndicesOffset = Offset("BLENDINDICES", mesh.Skinning != null, PixelFormat.R8G8B8A8_UInt, PixelFormat.R16G16B16A16_UInt);
-            WeightsOffset = Offset("BLENDWEIGHT", mesh.Skinning != null, PixelFormat.R32G32B32A32_Float);
+            IndicesOffset = Offset("BLENDINDICES");
+            WeightsOffset = Offset("BLENDWEIGHT");
             Index16 = elements.Any(placedElement => placedElement.VertexElement.SemanticName == "BLENDINDICES" && placedElement.VertexElement.Format == PixelFormat.R16G16B16A16_UInt) ? 1 : 0;
             bool IsDeformed(VertexElement element) => element.SemanticIndex == 0 && element.SemanticName is "POSITION" or "NORMAL" or "TANGENT";
             var source = elements.Where(placedElement => !IsDeformed(placedElement.VertexElement))
