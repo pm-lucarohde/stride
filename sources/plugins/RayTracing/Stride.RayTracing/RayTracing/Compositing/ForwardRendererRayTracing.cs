@@ -43,6 +43,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private SurfelTransformTable transformTable;
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
+    private ModelRenderProcessor lastModelProcessor;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
     private int activeTimestampNext;
@@ -287,6 +288,18 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     protected override void Destroy()
     {
+        if (Context is not null)
+        {
+            ProbeClipmap.SetCurrent(Context, null);
+            SurfelGIPipeline.SetCurrent(Context, null);
+            SurfelTransformIdRenderFeature.SetCurrent(Context, null);
+        }
+        if (lastModelProcessor is not null)
+        {
+            foreach (var renderModel in requestedDeformations)
+                lastModelProcessor.ReleaseComputeDeformation(renderModel);
+            lastModelProcessor = null;
+        }
         for (int i = 0; i < timestampPools.Length; i++)
         {
             timestampPools[i]?.Dispose();
@@ -310,6 +323,16 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     private void SyncComputeDeformations(ModelRenderProcessor modelProcessor)
     {
+        if (!ReferenceEquals(lastModelProcessor, modelProcessor))
+        {
+            if (lastModelProcessor is not null)
+            {
+                foreach (var renderModel in requestedDeformations)
+                    lastModelProcessor.ReleaseComputeDeformation(renderModel);
+            }
+            requestedDeformations.Clear();
+            lastModelProcessor = modelProcessor;
+        }
         currentDeformations.Clear();
         if (modelProcessor is not null)
         {
