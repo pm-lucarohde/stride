@@ -77,8 +77,10 @@ internal sealed class RayTracingLighting : IDisposable
                 case LightSpot spot when localLightCount < MaxLocalLights:
                 {
                     var range = MathF.Max(spot.Range, 0.01f);
-                    var cosOuter = MathF.Cos(MathUtil.DegreesToRadians(Math.Clamp(spot.AngleOuter, 0.5f, 89.5f)));
-                    var cosInner = MathF.Cos(MathUtil.DegreesToRadians(Math.Clamp(spot.AngleInner, 0.1f, spot.AngleOuter)));
+                    var outerAngle = Math.Clamp(spot.AngleOuter, 0.5f, 89.5f);
+                    var innerAngle = Math.Clamp(spot.AngleInner, 0.1f, outerAngle);
+                    var cosOuter = MathF.Cos(MathUtil.DegreesToRadians(outerAngle));
+                    var cosInner = MathF.Cos(MathUtil.DegreesToRadians(innerAngle));
                     var invCosRange = 1.0f / MathF.Max(cosInner - cosOuter, 1e-4f);
                     var row = localLightCount * RowsPerLocalLight;
                     localLightRows[row] = new Vector4(light.Position, range);
