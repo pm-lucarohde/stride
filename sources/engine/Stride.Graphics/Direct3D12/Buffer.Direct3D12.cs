@@ -271,7 +271,13 @@ namespace Stride.Graphics
         {
             CpuDescriptorHandle srv = default;
 
-            if (ViewFlags.HasFlag(BufferFlags.ShaderResource))
+            bool rawGeometrySrv = !ViewFlags.HasFlag(BufferFlags.ShaderResource)
+                && Usage is GraphicsResourceUsage.Default or GraphicsResourceUsage.Immutable
+                && (ViewFlags & (BufferFlags.VertexBuffer | BufferFlags.IndexBuffer)) != 0
+                && SizeInBytes >= 4
+                && (GraphicsDevice.HasAccelerationStructures || GraphicsDevice.Features.BindlessTier != BindlessTier.None);
+
+            if (ViewFlags.HasFlag(BufferFlags.ShaderResource) || rawGeometrySrv)
             {
                 // The DXIL produced by mesa's spirv_to_dxil lowers SPIR-V SSBOs to ByteAddressBuffer
                 // (DXIL_RESOURCE_KIND_RAW_BUFFER) regardless of whether the original SDSL declared
@@ -280,7 +286,8 @@ namespace Stride.Graphics
                 // observed clamp on NVIDIA is NumElements * 16 bytes, hiding ~3/4 of the buffer.
                 // Always emit raw SRVs for buffers flagged as ShaderResource so byte-addressed
                 // access from DXIL covers the full buffer.
-                bool useRawView = ViewFlags.HasFlag(BufferFlags.RawBuffer)
+                bool useRawView = rawGeometrySrv
+                    || ViewFlags.HasFlag(BufferFlags.RawBuffer)
                     || ViewFlags.HasFlag(BufferFlags.StructuredBuffer);
 
                 var description = new ShaderResourceViewDesc

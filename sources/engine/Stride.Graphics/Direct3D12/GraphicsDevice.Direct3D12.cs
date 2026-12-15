@@ -80,7 +80,11 @@ namespace Stride.Graphics
         private string rendererName;
 
         private ID3D12Device* nativeDevice;
+        private ID3D12Device5* nativeDevice5;
         private ID3D12CommandQueue* nativeCommandQueue;
+
+        /// <summary>Gets the DXR device interface when the runtime supports it, or null.</summary>
+        internal ComPtr<ID3D12Device5> NativeDevice5 => ToComPtr(nativeDevice5);
 
         /// <summary>
         ///   Gets the internal Direct3D 12 Device.
@@ -504,6 +508,9 @@ namespace Stride.Graphics
                 }
 
                 nativeDevice = device;
+                HResult device5Result = nativeDevice->QueryInterface(out ComPtr<ID3D12Device5> device5);
+                if (device5Result.IsSuccess)
+                    nativeDevice5 = device5;
                 deviceRemovedLogged = false;
                 lock (nativeDeviceUsers)
                     nativeDeviceUsers[(nint)nativeDevice] = nativeDeviceUsers.GetValueOrDefault((nint)nativeDevice) + 1;
@@ -1009,6 +1016,7 @@ namespace Stride.Graphics
             SafeRelease(ref drawCommandSignature);
             SafeRelease(ref drawIndexedCommandSignature);
             SafeRelease(ref dispatchCommandSignature);
+            SafeRelease(ref nativeDevice5);
 
             SafeRelease(ref nativeUploadBuffer);
             nativeUploadBufferLease = null;

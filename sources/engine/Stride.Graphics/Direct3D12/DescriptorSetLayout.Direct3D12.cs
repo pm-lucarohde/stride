@@ -200,6 +200,11 @@ public partial class DescriptorSetLayout
                 description.Format = Format.FormatR32Typeless;
                 description.Buffer.Flags = BufferSrvFlags.Raw;
                 break;
+            case EffectParameterType.AccelerationStructure:
+                description.ViewDimension = SrvDimension.RaytracingAccelerationStructure;
+                description.Format = Format.FormatUnknown;
+                description.RaytracingAccelerationStructure.Location = 0;
+                break;
             default:
                 description.ViewDimension = SrvDimension.Texture2D;
                 description.Texture2D.MipLevels = 1;
