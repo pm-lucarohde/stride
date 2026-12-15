@@ -46,7 +46,7 @@ public sealed partial class BindlessResources
 
         lock (writeLock)
         {
-            var index = textures.Allocate("texture", TextureCapacity);
+            var index = textures.Allocate("texture");
             WriteTextureImpl(index, texture);
             return index;
         }
@@ -64,10 +64,12 @@ public sealed partial class BindlessResources
             throw new ArgumentException($"Buffer '{buffer.Name}' is {buffer.Usage}: the bindless table holds Default and Immutable buffers only.", nameof(buffer));
         if ((buffer.ViewFlags & (BufferFlags.StructuredBuffer | BufferFlags.RawBuffer | BufferFlags.VertexBuffer | BufferFlags.IndexBuffer)) == 0)
             throw new ArgumentException($"Buffer '{buffer.Name}' is not a structured, raw, vertex or index buffer: shaders read the bindless buffer table as ByteAddressBuffer or StructuredBuffer<T>.", nameof(buffer));
+        if (buffer.SizeInBytes <= 0)
+            throw new ArgumentException($"Buffer '{buffer.Name}' is empty and cannot be added to the bindless buffer table.", nameof(buffer));
 
         lock (writeLock)
         {
-            var index = buffers.Allocate("buffer", BufferCapacity);
+            var index = buffers.Allocate("buffer");
             WriteBufferImpl(index, buffer);
             return index;
         }
@@ -110,6 +112,7 @@ public sealed partial class BindlessResources
 
     private void CheckDevice(GraphicsResource resource)
     {
+        ObjectDisposedException.ThrowIf(resource.LifetimeState == GraphicsResourceLifetimeState.Destroyed, resource);
         if (resource.GraphicsDevice != GraphicsDevice)
             throw new ArgumentException($"'{resource.Name}' belongs to another graphics device.", nameof(resource));
     }
@@ -134,7 +137,7 @@ public sealed partial class BindlessResources
 
         public int Capacity { get; } = capacity;
 
-        public int Allocate(string kind, int capacity)
+        public int Allocate(string kind)
         {
             int index;
             if (free.Count > 0)
@@ -142,7 +145,7 @@ public sealed partial class BindlessResources
             else if (nextUnused < Capacity)
                 index = nextUnused++;
             else
-                throw new InvalidOperationException($"The bindless {kind} table is full ({capacity} entries): remove the entries that are no longer read.");
+                throw new InvalidOperationException($"The bindless {kind} table is full ({Capacity} entries): remove the entries that are no longer read.");
             used.Add(index);
             return index;
         }
