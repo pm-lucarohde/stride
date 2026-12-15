@@ -476,7 +476,7 @@ public partial class MethodCall(Identifier name, ShaderExpressionList arguments,
             && (parameter.Modifiers == ParameterModifiers.Ref
                 || pointerType.BaseType.IsOpaqueResource()
                 || pointerType.BaseType is StructuredBufferType or ByteAddressBufferType
-                || pointerType.BaseType is GeometryStreamType);
+                || pointerType.BaseType is GeometryStreamType or RayQueryType);
 
     private static bool IsWritableSwizzle(Expression argument) => argument switch
     {

@@ -84,9 +84,9 @@ public class RayQueryTests : IDisposable
         Assert.Equal("RayQueryAll.Scene", scene.KeyInfo.KeyName);
     }
 
-    // A ray query reached through a method parameter, and the acceleration structure given to a method
+    // A ray query passed as a method parameter (by pointer, never OpLoad/OpStore) and an acceleration structure parameter
     [Fact]
-    public void AccelerationStructureCanBeAMethodParameter()
+    public void RayQueryAndAccelerationStructureCanBeMethodParameters()
     {
         Mix("RayQueryParameter", """
             shader RayQueryParameter
@@ -96,13 +96,18 @@ public class RayQueryTests : IDisposable
 
                 static const uint Flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
 
+                float Finish(RayQuery<Flags> query)
+                {
+                    query.Proceed();
+                    return query.CommittedStatus() == COMMITTED_NOTHING ? -1 : query.CommittedRayT();
+                }
+
                 float Trace(RaytracingAccelerationStructure scene, float3 origin)
                 {
                     RayDesc ray = { origin, 0.01, float3(0, -1, 0), 50 };
                     RayQuery<Flags> query;
                     query.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE, 1, ray);
-                    query.Proceed();
-                    return query.CommittedStatus() == COMMITTED_NOTHING ? -1 : query.CommittedRayT();
+                    return Finish(query);
                 }
 
                 [numthreads(1, 1, 1)]
@@ -134,6 +139,25 @@ public class RayQueryTests : IDisposable
             """);
 
         var (ok, log) = TryMix("RayQueryFlags");
+        Assert.False(ok);
+        Assert.Contains("SDSL0326", log);
+    }
+
+    [Theory]
+    [InlineData("RayQuery<RAY_FLAG_NONE> BadMember;")]
+    [InlineData("groupshared RayQuery<RAY_FLAG_NONE> BadShared;")]
+    public void NonStaticRayQueryMemberReportsSDSL0326(string declaration)
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "RayQueryMember.sdsl"), $$"""
+            shader RayQueryMember
+            {
+                {{declaration}}
+                [numthreads(1, 1, 1)]
+                void CSMain() {}
+            }
+            """);
+
+        var (ok, log) = TryMix("RayQueryMember");
         Assert.False(ok);
         Assert.Contains("SDSL0326", log);
     }

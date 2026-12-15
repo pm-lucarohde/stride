@@ -1123,8 +1123,6 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
         uint flags = 0;
         foreach (var part in Generics[0] is FlagsLiteral joined ? joined.Parts : [Generics[0]])
         {
-            if (part is Identifier identifier)
-                identifier.ProcessSymbol(table);
             if (part is Identifier { BuiltinConstant: null, ResolvedSymbol: null } || part is not (Identifier or NumberLiteral))
                 table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
             else if (part.TryEvaluateConstantInteger(table, context, out var value))
@@ -1203,8 +1201,12 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
         if (includeGenerics && Generics.Count > 0)
         {
             builder.Append('<');
-            foreach (var g in Generics)
-                builder.Append(g.ToString()).Append(", ");
+            for (var idx = 0; idx < Generics.Count; idx++)
+            {
+                if (idx > 0)
+                    builder.Append(", ");
+                builder.Append(Generics[idx].ToString());
+            }
             builder.Append('>');
         }
         if (includeArray && ArraySize != null)

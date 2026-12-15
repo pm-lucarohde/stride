@@ -232,6 +232,12 @@ public sealed partial class ShaderMember(
             return;
         }
 
+        if (memberType is RayQueryType && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None))
+        {
+            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0326, TypeName.Info.Text)));
+            return;
+        }
+
         var isShaderRecord = Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true;
         if (isShaderRecord && (memberType is not StructType || StorageClass != StorageClass.None || StreamKind != StreamKind.None || Value != null))
         {
