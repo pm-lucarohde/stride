@@ -223,6 +223,81 @@ public class RayTracingPipelineTests : IDisposable
     }
 
     [Fact]
+    public void AnyHitHelperCopiesItsPayloadBackBeforeEndingTheHit()
+    {
+        const string code = """
+            shader RtAnyHitHelper
+            {
+                struct Payload { float4 Color; };
+
+                void Reject(inout Payload q)
+                {
+                    q.Color = float4(0, 0, 1, 1);
+                    IgnoreHit();
+                }
+
+                void Check(inout Payload r, float x)
+                {
+                    r.Color.x = x;
+                    if (x < 0.5)
+                        Reject(r);
+                }
+
+                [shader("anyhit")]
+                void AnyHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    p.Color = float4(1, 0, 0, 1);
+                    Check(p, a.barycentrics.x);
+                }
+            }
+            """;
+
+        var (_, _, disassembly) = Mix("RtAnyHitHelper", code);
+        var incoming = System.Text.RegularExpressions.Regex.Match(disassembly, @"(%\S+) = OpVariable %\S+ IncomingRayPayloadKHR").Groups[1].Value;
+        // Each helper writes back its own parameter, which holds its writes, before it ends or may end the hit
+        foreach (var helper in new[] { "Reject", "Check" })
+        {
+            var body = System.Text.RegularExpressions.Regex.Match(disassembly, $@"%[^\s]*{helper}[^\s]* = OpFunction .*?OpFunctionEnd", System.Text.RegularExpressions.RegexOptions.Singleline).Value;
+            var parameter = System.Text.RegularExpressions.Regex.Match(body, @"(%\S+) = OpFunctionParameter").Groups[1].Value;
+            var loaded = System.Text.RegularExpressions.Regex.Match(body, $@"(%\S+) = OpLoad %\S+ {System.Text.RegularExpressions.Regex.Escape(parameter)}\s*\n\s*OpStore {System.Text.RegularExpressions.Regex.Escape(incoming)} \1\b");
+            Assert.True(loaded.Success, $"{helper} must copy its payload parameter back:\n{body}");
+        }
+    }
+
+    [Fact]
+    public void AnyHitShadersShareTheirPayloadVariableAndHelper()
+    {
+        const string code = """
+            shader RtAnyHitShared
+            {
+                struct Payload { float4 Color; };
+
+                void Reject(inout Payload q)
+                {
+                    q.Color = float4(0, 0, 1, 1);
+                    IgnoreHit();
+                }
+
+                [shader("anyhit")]
+                void FirstAnyHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a) { Reject(p); }
+
+                [shader("anyhit")]
+                void SecondAnyHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a) { Reject(p); }
+            }
+            """;
+
+        var (_, _, disassembly) = Mix("RtAnyHitShared", code);
+        // Both stages list the one payload variable, which the shared helper writes back
+        var incoming = System.Text.RegularExpressions.Regex.Matches(disassembly, @"(%\S+) = OpVariable %\S+ IncomingRayPayloadKHR");
+        Assert.Single(incoming);
+        var entryPointLines = System.Text.RegularExpressions.Regex.Matches(disassembly, @"OpEntryPoint AnyHitKHR .*");
+        Assert.Equal(2, entryPointLines.Count);
+        Assert.All(entryPointLines, line => Assert.Matches($@"{System.Text.RegularExpressions.Regex.Escape(incoming[0].Groups[1].Value)}\b", line.Value));
+        var reject = System.Text.RegularExpressions.Regex.Match(disassembly, @"%\S*Reject = OpFunction .*?OpFunctionEnd", System.Text.RegularExpressions.RegexOptions.Singleline).Value;
+        Assert.Contains($"OpStore {incoming[0].Groups[1].Value} ", reject);
+    }
+
+    [Fact]
     public void ShaderRecordSupportsNestedStructsArraysBoolsAndSharedStruct()
     {
         const string code = """

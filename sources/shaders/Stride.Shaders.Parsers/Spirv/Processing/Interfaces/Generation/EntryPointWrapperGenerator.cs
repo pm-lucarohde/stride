@@ -468,7 +468,8 @@ internal static class EntryPointWrapperGenerator
         Symbol entryPoint,
         ExecutionModel executionModel,
         AnalysisResult analysisResult,
-        LiveAnalysis liveAnalysis)
+        LiveAnalysis liveAnalysis,
+        List<AnyHitPayload> anyHitPayloads)
     {
         var functionType = (FunctionType)entryPoint.Type;
         var voidType = context.GetOrRegister(ScalarType.Void);
@@ -501,7 +502,7 @@ internal static class EntryPointWrapperGenerator
                 : Specification.StorageClass.IncomingRayPayloadKHR;
             var payloadType = ((PointerType)functionType.ParameterTypes[0].Type).BaseType;
             var payloadTypeId = context.GetOrRegister(payloadType);
-            var incomingVar = context.Add(new OpVariable(context.GetOrRegister(new PointerType(payloadType, incomingClass)), context.Bound++, incomingClass, null)).ResultId;
+            var incomingVar = IncomingVariable(context, context.GetOrRegister(new PointerType(payloadType, incomingClass)), incomingClass);
             extraInterface.Add(incomingVar);
 
             var localPayload = buffer.Insert(variableInsertIndex++, new OpVariable(context.GetOrRegister(new PointerType(payloadType, Specification.StorageClass.Function)), context.Bound++, Specification.StorageClass.Function, null)).ResultId;
@@ -525,7 +526,7 @@ internal static class EntryPointWrapperGenerator
         }
 
         if (executionModel == ExecutionModel.AnyHitKHR && copyBackGlobal != 0)
-            InsertAnyHitPayloadCopyBacks(context, buffer, entryPoint.IdRef, copyBackGlobal, copyBackTypeId);
+            anyHitPayloads.Add(new(entryPoint.IdRef, copyBackGlobal, copyBackTypeId));
 
         buffer.Add(new OpFunctionCall(voidType, context.Bound++, entryPoint.IdRef, new(arguments)));
 
@@ -599,23 +600,40 @@ internal static class EntryPointWrapperGenerator
         return new InterfaceProcessor.EntryPointInfo(entryPoint.Id.Name, wrapper.ResultId, executionModel, [.. interfaceVars]);
     }
 
-    // AnyHit terminators exit without returning to the wrapper, so copy inout payload back before them
-    private static void InsertAnyHitPayloadCopyBacks(SpirvContext context, SpirvBuffer buffer, int entryPointId, int incomingVar, int payloadTypeId)
+    /// <summary>An any-hit entry point with its payload: the variable it is read from and written back to, and its type.</summary>
+    public readonly record struct AnyHitPayload(int Function, int IncomingVariable, int PayloadType);
+
+    // Stages with the same payload type share one incoming variable, so a helper they share can write it back
+    private static int IncomingVariable(SpirvContext context, int pointerType, Specification.StorageClass storageClass)
     {
+        foreach (var i in context)
+        {
+            if (i.Op == Op.OpVariable && (OpVariable)i is { } v && v.StorageClass == storageClass && v.ResultType == pointerType)
+                return v.ResultId;
+        }
+        return context.Add(new OpVariable(pointerType, context.Bound++, storageClass, null)).ResultId;
+    }
+
+    /// <summary>Copies the payload back before each instruction that ends an any-hit invocation, and before each call that may.</summary>
+    /// <remarks>Such an invocation never returns, so the copies out of inout arguments after the calls would never run.</remarks>
+    public static void InsertAnyHitPayloadCopyBacks(SpirvContext context, SpirvBuffer buffer, List<AnyHitPayload> anyHitPayloads)
+    {
+        if (anyHitPayloads.Count == 0)
+            return;
         var terminating = new HashSet<int>();
-        var callees = new Dictionary<int, List<int>>();
+        var callSites = new Dictionary<int, List<(int Caller, int CallId)>>();
         var currentFn = 0;
         foreach (var i in buffer)
         {
             if (i.Op == Op.OpFunction)
-                currentFn = ((OpFunction)i).ResultId;
+                currentFn = i.Words[2];
             else if (i.Op is Op.OpTerminateRayKHR or Op.OpIgnoreIntersectionKHR)
                 terminating.Add(currentFn);
             else if (i.Op == Op.OpFunctionCall)
             {
-                if (!callees.TryGetValue(currentFn, out var list))
-                    callees[currentFn] = list = [];
-                list.Add(((OpFunctionCall)i).Function);
+                if (!callSites.TryGetValue(i.Words[3], out var list))
+                    callSites[i.Words[3]] = list = [];
+                list.Add((currentFn, i.Words[2]));
             }
         }
         if (terminating.Count == 0)
@@ -625,47 +643,113 @@ internal static class EntryPointWrapperGenerator
         do
         {
             changed = false;
-            foreach (var (fn, calls) in callees)
+            foreach (var (callee, sites) in callSites)
             {
-                if (terminating.Contains(fn))
-                    continue;
-                foreach (var callee in calls)
+                if (terminating.Contains(callee))
                 {
-                    if (terminating.Contains(callee))
-                    {
-                        terminating.Add(fn);
-                        changed = true;
-                        break;
-                    }
+                    foreach (var site in sites)
+                        changed |= terminating.Add(site.Caller);
                 }
             }
         } while (changed);
 
-        var (start, end) = SpirvBuilder.FindMethodBounds(buffer, entryPointId);
-        var payloadParamId = 0;
+        var payloads = new Dictionary<int, (int Pointer, AnyHitPayload Payload)>();
+        foreach (var anyHit in anyHitPayloads)
+        {
+            if (FunctionParameters(buffer, anyHit.Function) is [var parameter, ..])
+                payloads[anyHit.Function] = (parameter, anyHit);
+        }
+        FindHelperPayloads(buffer, terminating, callSites, payloads);
+
+        foreach (var (fn, (pointer, payload)) in payloads)
+        {
+            var (start, end) = SpirvBuilder.FindMethodBounds(buffer, fn);
+            for (var idx = end - 1; idx >= start; idx--)
+            {
+                var instruction = buffer[idx];
+                if (instruction.Op is Op.OpTerminateRayKHR or Op.OpIgnoreIntersectionKHR
+                    || (instruction.Op == Op.OpFunctionCall && terminating.Contains(instruction.Words[3])))
+                {
+                    var loaded = buffer.Insert(idx, new OpLoad(payload.PayloadType, context.Bound++, pointer, null, [])).ResultId;
+                    buffer.Insert(idx + 1, new OpStore(payload.IncomingVariable, loaded, null, []));
+                }
+            }
+        }
+    }
+
+    // A helper that may end the hit holds the payload in a parameter when every call passes the caller's payload,
+    // as a pointer or as an inout copy (stored from it before the call, copied back to it after)
+    private static void FindHelperPayloads(SpirvBuffer buffer, HashSet<int> terminating,
+        Dictionary<int, List<(int Caller, int CallId)>> callSites, Dictionary<int, (int Pointer, AnyHitPayload Payload)> payloads)
+    {
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var callee in terminating)
+            {
+                if (payloads.ContainsKey(callee) || !callSites.TryGetValue(callee, out var sites))
+                    continue;
+                var argumentIndex = -1;
+                AnyHitPayload payload = default;
+                foreach (var (caller, callId) in sites)
+                {
+                    var index = payloads.TryGetValue(caller, out var callerPayload) ? PayloadArgumentIndex(buffer, caller, callId, callerPayload.Pointer) : -1;
+                    if (index < 0 || (argumentIndex >= 0 && (index != argumentIndex || callerPayload.Payload.IncomingVariable != payload.IncomingVariable)))
+                    {
+                        argumentIndex = -1;
+                        break;
+                    }
+                    (argumentIndex, payload) = (index, callerPayload.Payload);
+                }
+                if (argumentIndex >= 0)
+                {
+                    payloads[callee] = (FunctionParameters(buffer, callee)[argumentIndex], payload);
+                    changed = true;
+                }
+            }
+        } while (changed);
+    }
+
+    private static int PayloadArgumentIndex(SpirvBuffer buffer, int caller, int callId, int payload)
+    {
+        var (start, end) = SpirvBuilder.FindMethodBounds(buffer, caller);
+        var loadSources = new Dictionary<int, int>();
+        var copiedIn = new HashSet<int>();
+        var copiedOut = new HashSet<int>();
+        var arguments = Array.Empty<int>();
         for (var idx = start; idx < end; idx++)
         {
-            if (buffer[idx].Op == Op.OpFunctionParameter)
+            var instruction = buffer[idx];
+            if (instruction.Op == Op.OpLoad)
+                loadSources[instruction.Words[2]] = instruction.Words[3];
+            else if (instruction.Op == Op.OpStore && loadSources.TryGetValue(instruction.Words[2], out var source))
             {
-                payloadParamId = ((OpFunctionParameter)buffer[idx]).ResultId;
-                break;
+                if (source == payload)
+                    copiedIn.Add(instruction.Words[1]);
+                if (instruction.Words[1] == payload)
+                    copiedOut.Add(source);
             }
-            if (buffer[idx].Op == Op.OpLabel)
-                break;
+            else if (instruction.Op == Op.OpFunctionCall && instruction.Words[2] == callId)
+                arguments = instruction.Words[4..].ToArray();
         }
-        if (payloadParamId == 0)
-            return;
-
-        for (var idx = end - 1; idx >= start; idx--)
+        for (var index = 0; index < arguments.Length; index++)
         {
-            var op = buffer[idx].Op;
-            var needsCopyBack = op is Op.OpTerminateRayKHR or Op.OpIgnoreIntersectionKHR
-                || (op == Op.OpFunctionCall && terminating.Contains(((OpFunctionCall)buffer[idx]).Function));
-            if (needsCopyBack)
-            {
-                var loaded = buffer.Insert(idx, new OpLoad(payloadTypeId, context.Bound++, payloadParamId, null, [])).ResultId;
-                buffer.Insert(idx + 1, new OpStore(incomingVar, loaded, null, []));
-            }
+            if (arguments[index] == payload || (copiedIn.Contains(arguments[index]) && copiedOut.Contains(arguments[index])))
+                return index;
         }
+        return -1;
+    }
+
+    private static List<int> FunctionParameters(SpirvBuffer buffer, int functionId)
+    {
+        var (start, end) = SpirvBuilder.FindMethodBounds(buffer, functionId);
+        var parameters = new List<int>();
+        for (var idx = start + 1; idx < end && buffer[idx].Op != Op.OpLabel; idx++)
+        {
+            if (buffer[idx].Op == Op.OpFunctionParameter)
+                parameters.Add(buffer[idx].Words[2]);
+        }
+        return parameters;
     }
 }

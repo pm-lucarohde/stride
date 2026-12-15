@@ -170,13 +170,15 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
 
                 var rtAnalysis = StreamAnalyzer.Analyze(buffer, context);
                 var rtLive = new LiveAnalysis();
+                var anyHitPayloads = new List<EntryPointWrapperGenerator.AnyHitPayload>();
                 DeduplicateBuiltInInputsAndAssignRayTracingLocations(buffer, context);
                 foreach (var (model, rtEntryPoint) in rtEntryPoints)
                 {
                     ReadWriteAnalyzer.AnalyzeStreamReadWrites(buffer, context, rtEntryPoint.IdRef, rtAnalysis, rtLive);
-                    entryPoints.Add(EntryPointWrapperGenerator.GenerateRayTracingWrapper(context, buffer, rtEntryPoint, model, rtAnalysis, rtLive));
+                    entryPoints.Add(EntryPointWrapperGenerator.GenerateRayTracingWrapper(context, buffer, rtEntryPoint, model, rtAnalysis, rtLive, anyHitPayloads));
                     DeadCodeRemover.ResetUsedThisStage(rtAnalysis, rtLive);
                 }
+                EntryPointWrapperGenerator.InsertAnyHitPayloadCopyBacks(context, buffer, anyHitPayloads);
                 foreach (var ep in entryPoints)
                     context.Add(new OpEntryPoint(ep.Model, ep.Id, ep.Name, [.. ep.InterfaceVariables]));
                 DeadCodeRemover.RemoveUnreferencedCode(buffer, context, rtAnalysis, rtLive);
