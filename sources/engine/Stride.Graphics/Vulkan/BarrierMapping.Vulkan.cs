@@ -91,6 +91,79 @@ internal static class BarrierMapping
         BarrierLayout.IndirectArgument => VkPipelineStageFlags.DrawIndirect,
         _ => VkPipelineStageFlags.TopOfPipe,
     };
+
+    /// <summary>
+    ///   Converts <see cref="BarrierSync"/> flags to Vulkan pipeline stages; <paramref name="access"/> adds the stages its accesses need.
+    /// </summary>
+    internal static VkPipelineStageFlags ToVkPipelineStageFlags(BarrierSync sync, BarrierAccess access, VkPipelineStageFlags shaderStages)
+    {
+        if ((sync & BarrierSync.All) != 0)
+            return VkPipelineStageFlags.AllCommands;
+
+        var stages = VkPipelineStageFlags.None;
+        if ((sync & BarrierSync.Draw) != 0)
+            stages |= VkPipelineStageFlags.AllGraphics;
+        if ((sync & BarrierSync.VertexInput) != 0)
+            stages |= VkPipelineStageFlags.VertexInput;
+        if ((sync & BarrierSync.PixelShader) != 0)
+            stages |= VkPipelineStageFlags.FragmentShader;
+        if ((sync & BarrierSync.NonPixelShader) != 0)
+            stages |= shaderStages & ~(VkPipelineStageFlags.FragmentShader | VkPipelineStageFlags.ComputeShader);
+        if ((sync & BarrierSync.ComputeShader) != 0)
+            stages |= VkPipelineStageFlags.ComputeShader;
+        if ((sync & BarrierSync.DepthStencil) != 0)
+            stages |= VkPipelineStageFlags.EarlyFragmentTests | VkPipelineStageFlags.LateFragmentTests;
+        if ((sync & BarrierSync.RenderTarget) != 0)
+            stages |= VkPipelineStageFlags.ColorAttachmentOutput;
+        if ((sync & (BarrierSync.Copy | BarrierSync.Resolve)) != 0)
+            stages |= VkPipelineStageFlags.Transfer;
+        if ((sync & BarrierSync.AccelerationStructureBuild) != 0)
+            stages |= VkPipelineStageFlags.AccelerationStructureBuildKHR;
+        if ((sync & BarrierSync.RayTracing) != 0)
+            stages |= VkPipelineStageFlags.RayTracingShaderKHR;
+
+        // Indirect arguments are read in a stage of their own, which no BarrierSync value names
+        if ((access & BarrierAccess.IndirectArgument) != 0)
+            stages |= VkPipelineStageFlags.DrawIndirect;
+        return stages;
+    }
+
+    /// <summary>
+    ///   Converts <see cref="BarrierAccess"/> flags to Vulkan access flags.
+    /// </summary>
+    internal static VkAccessFlags ToVkAccessFlags(BarrierAccess access)
+    {
+        var flags = VkAccessFlags.None;
+        if ((access & BarrierAccess.VertexBuffer) != 0)
+            flags |= VkAccessFlags.VertexAttributeRead;
+        if ((access & BarrierAccess.IndexBuffer) != 0)
+            flags |= VkAccessFlags.IndexRead;
+        if ((access & BarrierAccess.ConstantBuffer) != 0)
+            flags |= VkAccessFlags.UniformRead;
+        if ((access & BarrierAccess.ShaderRead) != 0)
+            flags |= VkAccessFlags.ShaderRead;
+        if ((access & BarrierAccess.ShaderWrite) != 0)
+            flags |= VkAccessFlags.ShaderWrite;
+        if ((access & BarrierAccess.RenderTarget) != 0)
+            flags |= VkAccessFlags.ColorAttachmentRead | VkAccessFlags.ColorAttachmentWrite;
+        if ((access & BarrierAccess.DepthStencilRead) != 0)
+            flags |= VkAccessFlags.DepthStencilAttachmentRead;
+        if ((access & BarrierAccess.DepthStencilWrite) != 0)
+            flags |= VkAccessFlags.DepthStencilAttachmentRead | VkAccessFlags.DepthStencilAttachmentWrite;
+        if ((access & (BarrierAccess.CopyRead | BarrierAccess.ResolveRead)) != 0)
+            flags |= VkAccessFlags.TransferRead;
+        if ((access & (BarrierAccess.CopyWrite | BarrierAccess.ResolveWrite)) != 0)
+            flags |= VkAccessFlags.TransferWrite;
+        if ((access & BarrierAccess.IndirectArgument) != 0)
+            flags |= VkAccessFlags.IndirectCommandRead;
+        if ((access & BarrierAccess.Present) != 0)
+            flags |= VkAccessFlags.MemoryRead;
+        if ((access & BarrierAccess.AccelerationStructureRead) != 0)
+            flags |= VkAccessFlags.AccelerationStructureReadKHR;
+        if ((access & BarrierAccess.AccelerationStructureWrite) != 0)
+            flags |= VkAccessFlags.AccelerationStructureWriteKHR;
+        return flags;
+    }
 }
 
 #endif

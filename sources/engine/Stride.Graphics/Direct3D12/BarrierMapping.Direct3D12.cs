@@ -113,6 +113,80 @@ internal static class BarrierMapping
         BarrierLayout.IndirectArgument => D3D12BarrierSync.ExecuteIndirect,
         _ => D3D12BarrierSync.All,
     };
+
+    /// <summary>
+    ///   Converts <see cref="BarrierSync"/> flags to D3D12 Enhanced Barriers sync flags.
+    /// </summary>
+    internal static D3D12BarrierSync ToEnhancedSync(BarrierSync sync)
+    {
+        if ((sync & BarrierSync.All) != 0)
+            return D3D12BarrierSync.All;
+
+        var native = D3D12BarrierSync.None;
+        if ((sync & BarrierSync.Draw) != 0)
+            native |= D3D12BarrierSync.Draw;
+        if ((sync & BarrierSync.VertexInput) != 0)
+            native |= D3D12BarrierSync.InputAssembler;
+        if ((sync & BarrierSync.PixelShader) != 0)
+            native |= D3D12BarrierSync.PixelShading;
+        if ((sync & BarrierSync.NonPixelShader) != 0)
+            native |= D3D12BarrierSync.NonPixelShading;
+        if ((sync & BarrierSync.ComputeShader) != 0)
+            native |= D3D12BarrierSync.ComputeShading;
+        if ((sync & BarrierSync.DepthStencil) != 0)
+            native |= D3D12BarrierSync.DepthStencil;
+        if ((sync & BarrierSync.RenderTarget) != 0)
+            native |= D3D12BarrierSync.RenderTarget;
+        if ((sync & BarrierSync.Copy) != 0)
+            native |= D3D12BarrierSync.Copy;
+        if ((sync & BarrierSync.Resolve) != 0)
+            native |= D3D12BarrierSync.Resolve;
+        if ((sync & BarrierSync.AccelerationStructureBuild) != 0)
+            native |= D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure
+                    | D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo;
+        if ((sync & BarrierSync.RayTracing) != 0)
+            native |= D3D12BarrierSync.Raytracing;
+        return native;
+    }
+
+    /// <summary>
+    ///   Converts <see cref="BarrierAccess"/> flags to D3D12 Enhanced Barriers access flags; none is <c>NO_ACCESS</c>.
+    /// </summary>
+    internal static D3D12BarrierAccess ToEnhancedAccess(BarrierAccess access)
+    {
+        var native = D3D12BarrierAccess.Common;
+        if ((access & BarrierAccess.VertexBuffer) != 0)
+            native |= D3D12BarrierAccess.VertexBuffer;
+        if ((access & BarrierAccess.IndexBuffer) != 0)
+            native |= D3D12BarrierAccess.IndexBuffer;
+        if ((access & BarrierAccess.ConstantBuffer) != 0)
+            native |= D3D12BarrierAccess.ConstantBuffer;
+        if ((access & BarrierAccess.ShaderRead) != 0)
+            native |= D3D12BarrierAccess.ShaderResource;
+        if ((access & BarrierAccess.ShaderWrite) != 0)
+            native |= D3D12BarrierAccess.UnorderedAccess;
+        if ((access & BarrierAccess.RenderTarget) != 0)
+            native |= D3D12BarrierAccess.RenderTarget;
+        if ((access & BarrierAccess.DepthStencilRead) != 0)
+            native |= D3D12BarrierAccess.DepthStencilRead;
+        if ((access & BarrierAccess.DepthStencilWrite) != 0)
+            native |= D3D12BarrierAccess.DepthStencilWrite;
+        if ((access & BarrierAccess.CopyRead) != 0)
+            native |= D3D12BarrierAccess.CopySource;
+        if ((access & BarrierAccess.CopyWrite) != 0)
+            native |= D3D12BarrierAccess.CopyDest;
+        if ((access & BarrierAccess.IndirectArgument) != 0)
+            native |= D3D12BarrierAccess.IndirectArgument;
+        if ((access & BarrierAccess.ResolveRead) != 0)
+            native |= D3D12BarrierAccess.ResolveSource;
+        if ((access & BarrierAccess.ResolveWrite) != 0)
+            native |= D3D12BarrierAccess.ResolveDest;
+        if ((access & BarrierAccess.AccelerationStructureRead) != 0)
+            native |= D3D12BarrierAccess.RaytracingAccelerationStructureRead;
+        if ((access & BarrierAccess.AccelerationStructureWrite) != 0)
+            native |= D3D12BarrierAccess.RaytracingAccelerationStructureWrite;
+        return native == D3D12BarrierAccess.Common ? D3D12BarrierAccess.NoAccess : native;
+    }
 }
 
 #endif

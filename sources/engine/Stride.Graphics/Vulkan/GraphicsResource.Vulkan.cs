@@ -70,6 +70,7 @@ namespace Stride.Graphics
                 Texture { ParentTexture: null } texture when texture.NativeImage != VkImage.Null => (VkObjectType.Image, texture.NativeImage.Handle),
                 Texture { ParentTexture: null } texture when texture.NativeBuffer != VkBuffer.Null => (VkObjectType.Buffer, texture.NativeBuffer.Handle),
                 Buffer buffer when buffer.NativeBuffer != VkBuffer.Null => (VkObjectType.Buffer, buffer.NativeBuffer.Handle),
+                AccelerationStructure structure when structure.NativeAccelerationStructure != VkAccelerationStructureKHR.Null => (VkObjectType.AccelerationStructureKHR, structure.NativeAccelerationStructure.Handle),
                 _ => (VkObjectType.Unknown, 0UL),
             };
             if (objectHandle == 0)
@@ -89,7 +90,10 @@ namespace Stride.Graphics
             }
         }
 
-        protected unsafe void AllocateMemory(VkMemoryPropertyFlags memoryProperties, VkMemoryRequirements memoryRequirements)
+        /// <summary>
+        /// Allocates the native memory of the resource; <paramref name="deviceAddress"/> is set for buffers with <c>ShaderDeviceAddress</c> usage.
+        /// </summary>
+        protected unsafe void AllocateMemory(VkMemoryPropertyFlags memoryProperties, VkMemoryRequirements memoryRequirements, bool deviceAddress = false)
         {
             if (NativeMemory != VkDeviceMemory.Null)
                 return;
@@ -97,9 +101,15 @@ namespace Stride.Graphics
             if (memoryRequirements.size == 0)
                 return;
 
+            var allocateFlagsInfo = new VkMemoryAllocateFlagsInfo
+            {
+                sType = VkStructureType.MemoryAllocateFlagsInfo,
+                flags = VkMemoryAllocateFlags.DeviceAddress,
+            };
             var allocateInfo = new VkMemoryAllocateInfo
             {
                 sType = VkStructureType.MemoryAllocateInfo,
+                pNext = deviceAddress ? &allocateFlagsInfo : null,
                 allocationSize = memoryRequirements.size,
             };
 

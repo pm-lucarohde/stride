@@ -47,6 +47,7 @@ namespace Stride.Graphics
         protected partial Buffer InitializeFromImpl(ref readonly BufferDescription description, BufferFlags viewFlags, PixelFormat viewFormat, IntPtr dataPointer)
         {
             CheckRawBufferSize(description.SizeInBytes, viewFlags);
+            CheckAccelerationStructureInputUsage(viewFlags, description.Usage);
 
             bufferDescription = description;
             nativeDescription = ConvertToNativeDescription(in description);

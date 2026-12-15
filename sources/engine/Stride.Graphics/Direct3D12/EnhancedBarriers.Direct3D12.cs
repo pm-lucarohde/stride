@@ -36,6 +36,7 @@ internal enum D3D12BarrierSync : uint
     ExecuteIndirect = 0x800,
     AllShading = 0x1000,
     NonPixelShading = 0x2000,
+    EmitRaytracingAccelerationStructurePostbuildInfo = 0x4000,
     ClearUnorderedAccessView = 0x8000,
     BuildRaytracingAccelerationStructure = 0x800000,
     CopyRaytracingAccelerationStructure = 0x1000000,
@@ -62,6 +63,8 @@ internal enum D3D12BarrierAccess : uint
     CopySource = 0x800,
     ResolveDest = 0x1000,
     ResolveSource = 0x2000,
+    RaytracingAccelerationStructureRead = 0x4000,
+    RaytracingAccelerationStructureWrite = 0x8000,
     NoAccess = 0x80000000,
 }
 

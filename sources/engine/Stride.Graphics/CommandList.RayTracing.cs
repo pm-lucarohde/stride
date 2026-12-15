@@ -1,0 +1,77 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System;
+
+namespace Stride.Graphics;
+
+public partial class CommandList
+{
+    /// <summary>
+    ///   Builds or updates an acceleration structure; see <see cref="BuildAccelerationStructures"/>.
+    /// </summary>
+    public void BuildAccelerationStructure(in AccelerationStructureBuildDescription build)
+    {
+        BuildAccelerationStructures(new ReadOnlySpan<AccelerationStructureBuildDescription>(in build));
+    }
+
+    /// <summary>Builds or updates acceleration structures in parallel, each with its own scratch memory, after earlier builds and copies.</summary>
+    /// <remarks>Shader writes of the inputs and traces of the results need a <see cref="GlobalBarrier"/> before and after.</remarks>
+    /// <exception cref="NotSupportedException">The device has no hardware ray tracing.</exception>
+    public void BuildAccelerationStructures(ReadOnlySpan<AccelerationStructureBuildDescription> builds)
+    {
+        GraphicsDevice.CheckAccelerationStructureSupport();
+        foreach (ref readonly var build in builds)
+            AccelerationStructureValidation.CheckBuild(in build);
+
+        if (builds.Length > 0)
+            BuildAccelerationStructuresImpl(builds);
+    }
+
+    /// <summary>Copies an acceleration structure, after earlier builds and copies, into one as large as the source or its compacted size.</summary>
+    /// <remarks>The compacted size comes from <see cref="WriteAccelerationStructureCompactedSizes"/>; compaction also changes the address.</remarks>
+    /// <exception cref="NotSupportedException">The device has no hardware ray tracing.</exception>
+    public void CopyAccelerationStructure(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode)
+    {
+        GraphicsDevice.CheckAccelerationStructureSupport();
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(source);
+        if (destination.Level != source.Level)
+            throw new ArgumentException($"The destination is a {destination.Level}-level structure, the source is {source.Level}-level.", nameof(destination));
+
+        CopyAccelerationStructureImpl(destination, source, mode);
+    }
+
+    /// <summary>Writes the compacted size of each structure, as a 64-bit value, to a Buffer, after earlier builds and copies.</summary>
+    /// <remarks>The structures need <see cref="AccelerationStructureBuildFlags.AllowCompaction"/>; read a Staging Buffer back after the frame.</remarks>
+    /// <exception cref="NotSupportedException">The device has no hardware ray tracing.</exception>
+    public void WriteAccelerationStructureCompactedSizes(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset = 0)
+    {
+        GraphicsDevice.CheckAccelerationStructureSupport();
+        ArgumentNullException.ThrowIfNull(destination);
+        if (destination.Usage == GraphicsResourceUsage.Dynamic)
+            throw new ArgumentException("The destination can't be a Dynamic Buffer.", nameof(destination));
+        if (destinationOffset < 0 || destinationOffset % sizeof(ulong) != 0 || destinationOffset + (long) structures.Length * sizeof(ulong) > destination.SizeInBytes)
+            throw new ArgumentOutOfRangeException(nameof(destinationOffset), $"The sizes need {structures.Length * sizeof(ulong)} bytes at an offset that is a multiple of 8, inside the {destination.SizeInBytes}-byte Buffer.");
+        foreach (var structure in structures)
+            ArgumentNullException.ThrowIfNull(structure, nameof(structures));
+
+        if (structures.Length > 0)
+            WriteAccelerationStructureCompactedSizesImpl(structures, destination, destinationOffset);
+    }
+
+    /// <summary>Makes the accesses of the stages before visible to the accesses of the stages after, for all resources.</summary>
+    /// <remarks>Ray tracing needs it where resources have no layout to transition: around acceleration structure builds.</remarks>
+    public void GlobalBarrier(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
+    {
+        GlobalBarrierImpl(syncBefore, accessBefore, syncAfter, accessAfter);
+    }
+
+    private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds);
+
+    private unsafe partial void CopyAccelerationStructureImpl(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode);
+
+    private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset);
+
+    private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter);
+}

@@ -86,4 +86,14 @@ public enum BarrierAccess
     ///   The resource is used for presentation.
     /// </summary>
     Present = 1 << 13,
+
+    /// <summary>
+    ///   An acceleration structure is read: traced, or read by a build, an update or a copy.
+    /// </summary>
+    AccelerationStructureRead = 1 << 14,
+
+    /// <summary>
+    ///   An acceleration structure, or the scratch memory of its build, is written.
+    /// </summary>
+    AccelerationStructureWrite = 1 << 15,
 }

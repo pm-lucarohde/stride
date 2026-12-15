@@ -50,6 +50,7 @@ namespace Stride.Graphics
         protected partial Buffer InitializeFromImpl(ref readonly BufferDescription description, BufferFlags viewFlags, PixelFormat viewFormat, IntPtr dataPointer)
         {
             CheckRawBufferSize(description.SizeInBytes, viewFlags);
+            CheckAccelerationStructureInputUsage(viewFlags, description.Usage);
 
             bufferDescription = description;
             //nativeDescription = ConvertToNativeDescription(Description);
@@ -291,6 +292,18 @@ namespace Stride.Graphics
                     NativeAccessMask |= VkAccessFlags.IndirectCommandRead;
                     NativePipelineStageMask |= VkPipelineStageFlags.DrawIndirect;
                 }
+
+                // Builds read their inputs and scratch memory through device addresses; a Dynamic buffer changes address
+                if (GraphicsDevice.HasAccelerationStructures && Usage != GraphicsResourceUsage.Dynamic)
+                {
+                    createInfo.usage |= VkBufferUsageFlags.ShaderDeviceAddress;
+                    if ((ViewFlags & (BufferFlags.VertexBuffer | BufferFlags.IndexBuffer | BufferFlags.AccelerationStructureInput)) != 0)
+                    {
+                        createInfo.usage |= VkBufferUsageFlags.AccelerationStructureBuildInputReadOnlyKHR;
+                        NativeAccessMask |= VkAccessFlags.ShaderRead;
+                        NativePipelineStageMask |= VkPipelineStageFlags.AccelerationStructureBuildKHR;
+                    }
+                }
             }
 
             NativeAllocationCount++;
@@ -309,7 +322,7 @@ namespace Stride.Graphics
 
             GraphicsDevice.NativeDeviceApi.vkGetBufferMemoryRequirements(GraphicsDevice.NativeDevice, NativeBuffer, out var memoryRequirements);
 
-            AllocateMemory(memoryProperties, memoryRequirements);
+            AllocateMemory(memoryProperties, memoryRequirements, deviceAddress: (createInfo.usage & VkBufferUsageFlags.ShaderDeviceAddress) != 0);
 
             if (NativeMemory != VkDeviceMemory.Null)
             {
@@ -401,6 +414,15 @@ namespace Stride.Graphics
             {
                 NativeBufferView = GetShaderResourceView(ViewFormat);
             }
+        }
+
+        /// <summary>
+        /// Gets the GPU address of the native buffer, which has one on devices with acceleration structures unless it is Dynamic or Staging.
+        /// </summary>
+        internal unsafe ulong GetDeviceAddress()
+        {
+            var info = new VkBufferDeviceAddressInfo { sType = VkStructureType.BufferDeviceAddressInfo, buffer = NativeBuffer };
+            return GraphicsDevice.NativeDeviceApi.vkGetBufferDeviceAddress(GraphicsDevice.NativeDevice, &info);
         }
 
         /// <summary>

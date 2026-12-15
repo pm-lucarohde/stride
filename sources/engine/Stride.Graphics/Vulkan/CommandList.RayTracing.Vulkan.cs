@@ -1,0 +1,157 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+#if STRIDE_GRAPHICS_API_VULKAN
+
+using System;
+using Vortice.Vulkan;
+
+namespace Stride.Graphics
+{
+    public partial class CommandList
+    {
+        private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds)
+        {
+            var totalGeometryCount = 0;
+            foreach (ref readonly var build in builds)
+                totalGeometryCount += AccelerationStructure.NativeGeometryCount(in build.Inputs);
+
+            const int StackLimit = 16;
+            Span<VkAccelerationStructureGeometryKHR> geometries = totalGeometryCount <= StackLimit ? stackalloc VkAccelerationStructureGeometryKHR[totalGeometryCount] : new VkAccelerationStructureGeometryKHR[totalGeometryCount];
+            Span<uint> primitiveCounts = totalGeometryCount <= StackLimit ? stackalloc uint[totalGeometryCount] : new uint[totalGeometryCount];
+            Span<VkAccelerationStructureBuildRangeInfoKHR> ranges = totalGeometryCount <= StackLimit ? stackalloc VkAccelerationStructureBuildRangeInfoKHR[totalGeometryCount] : new VkAccelerationStructureBuildRangeInfoKHR[totalGeometryCount];
+            Span<VkAccelerationStructureBuildGeometryInfoKHR> buildInfos = builds.Length <= StackLimit ? stackalloc VkAccelerationStructureBuildGeometryInfoKHR[builds.Length] : new VkAccelerationStructureBuildGeometryInfoKHR[builds.Length];
+            Span<IntPtr> rangePointers = builds.Length <= StackLimit ? stackalloc IntPtr[builds.Length] : new IntPtr[builds.Length];
+
+            var scratchAlignment = GraphicsDevice.MinAccelerationStructureScratchOffsetAlignment;
+            fixed (VkAccelerationStructureGeometryKHR* geometriesPointer = geometries)
+            fixed (VkAccelerationStructureBuildRangeInfoKHR* rangesPointer = ranges)
+            fixed (VkAccelerationStructureBuildGeometryInfoKHR* buildInfosPointer = buildInfos)
+            fixed (IntPtr* rangePointersPointer = rangePointers)
+            {
+                var firstGeometry = 0;
+                for (int i = 0; i < builds.Length; i++)
+                {
+                    ref readonly var build = ref builds[i];
+                    var geometryCount = AccelerationStructure.NativeGeometryCount(in build.Inputs);
+                    AccelerationStructure.ToNative(in build.Inputs, withAddresses: true,
+                                                   geometries.Slice(firstGeometry, geometryCount), primitiveCounts.Slice(firstGeometry, geometryCount));
+                    for (int j = firstGeometry; j < firstGeometry + geometryCount; j++)
+                        ranges[j] = new VkAccelerationStructureBuildRangeInfoKHR { primitiveCount = primitiveCounts[j] };
+
+                    var scratchAddress = build.ScratchBuffer.GetDeviceAddress() + (ulong) build.ScratchOffset;
+                    if (scratchAlignment != 0 && scratchAddress % scratchAlignment != 0)
+                        throw new InvalidOperationException($"The scratch memory of an acceleration structure build must be aligned to {scratchAlignment} bytes on this device.");
+
+                    buildInfos[i] = new VkAccelerationStructureBuildGeometryInfoKHR
+                    {
+                        sType = VkStructureType.AccelerationStructureBuildGeometryInfoKHR,
+                        type = AccelerationStructure.ToNative(build.Inputs.Level),
+                        flags = AccelerationStructure.ToNative(build.Inputs.Flags),
+                        mode = build.UpdateSource is null ? VkBuildAccelerationStructureModeKHR.Build : VkBuildAccelerationStructureModeKHR.Update,
+                        srcAccelerationStructure = build.UpdateSource?.NativeAccelerationStructure ?? VkAccelerationStructureKHR.Null,
+                        dstAccelerationStructure = build.Destination.NativeAccelerationStructure,
+                        geometryCount = (uint) geometryCount,
+                        pGeometries = geometriesPointer + firstGeometry,
+                    };
+                    buildInfos[i].scratchData.deviceAddress = scratchAddress;
+                    rangePointers[i] = (IntPtr) (rangesPointer + firstGeometry);
+                    firstGeometry += geometryCount;
+                }
+
+                BeginAccelerationStructureCommand();
+                GraphicsDevice.NativeDeviceApi.vkCmdBuildAccelerationStructuresKHR(NativeCommandBuffer, (uint) builds.Length, buildInfosPointer,
+                                                                                   (VkAccelerationStructureBuildRangeInfoKHR**) rangePointersPointer);
+            }
+        }
+
+        private unsafe partial void CopyAccelerationStructureImpl(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode)
+        {
+            var copyInfo = new VkCopyAccelerationStructureInfoKHR
+            {
+                sType = VkStructureType.CopyAccelerationStructureInfoKHR,
+                src = source.NativeAccelerationStructure,
+                dst = destination.NativeAccelerationStructure,
+                mode = mode == AccelerationStructureCopyMode.Compact ? VkCopyAccelerationStructureModeKHR.Compact : VkCopyAccelerationStructureModeKHR.Clone,
+            };
+
+            BeginAccelerationStructureCommand();
+            GraphicsDevice.NativeDeviceApi.vkCmdCopyAccelerationStructureKHR(NativeCommandBuffer, &copyInfo);
+        }
+
+        private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset)
+        {
+            var device = GraphicsDevice;
+            var count = (uint) structures.Length;
+
+            // A pool per call, destroyed once the frame is done: compaction is rare, a ring would not pay off
+            var poolCreateInfo = new VkQueryPoolCreateInfo
+            {
+                sType = VkStructureType.QueryPoolCreateInfo,
+                queryType = VkQueryType.AccelerationStructureCompactedSizeKHR,
+                queryCount = count,
+            };
+            device.CheckResult(device.NativeDeviceApi.vkCreateQueryPool(device.NativeDevice, &poolCreateInfo, null, out var queryPool));
+            device.Collect(queryPool);
+
+            Span<VkAccelerationStructureKHR> handles = count <= 64 ? stackalloc VkAccelerationStructureKHR[(int) count] : new VkAccelerationStructureKHR[count];
+            for (int i = 0; i < structures.Length; i++)
+                handles[i] = structures[i].NativeAccelerationStructure;
+
+            var offset = (ulong) destinationOffset;
+            var size = (ulong) count * sizeof(ulong);
+            BeginBufferTransfer(destination.NativeBuffer, destination.NativePipelineStageMask, destination.NativeAccessMask, VkAccessFlags.TransferWrite, offset, size);
+            BeginAccelerationStructureCommand();
+
+            device.NativeDeviceApi.vkCmdResetQueryPool(NativeCommandBuffer, queryPool, 0, count);
+            fixed (VkAccelerationStructureKHR* handlesPointer = handles)
+                device.NativeDeviceApi.vkCmdWriteAccelerationStructuresPropertiesKHR(NativeCommandBuffer, count, handlesPointer, VkQueryType.AccelerationStructureCompactedSizeKHR, queryPool, 0);
+
+            // The results are copied by a transfer once the size writes are done
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(VkPipelineStageFlags.AccelerationStructureBuildKHR, VkAccessFlags.None, VkPipelineStageFlags.Transfer, VkAccessFlags.None));
+            FlushBarriers();
+            device.NativeDeviceApi.vkCmdCopyQueryPoolResults(NativeCommandBuffer, queryPool, 0, count, destination.NativeBuffer, offset, sizeof(ulong),
+                                                             VkQueryResultFlags.Bit64 | VkQueryResultFlags.Wait);
+
+            if (destination.Usage == GraphicsResourceUsage.Staging)
+            {
+                // VkFence for host access
+                destination.CommandListFenceValue = null;
+                destination.UpdatingCommandList = this;
+                OpenCommandList.StagingResources.Add(destination);
+            }
+
+            EndBufferTransfer(destination.NativeBuffer, destination.NativePipelineStageMask, destination.NativeAccessMask, VkAccessFlags.TransferWrite, offset, size);
+        }
+
+        private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
+        {
+            if (currentCommandList.Builder is null)
+                ThrowCommandListClosed();
+
+            RecordDebugCounter(DebugCounterKind.Barrier);
+            var shaderStages = GraphicsDevice.ShaderStages;
+            var srcStages = BarrierMapping.ToVkPipelineStageFlags(syncBefore, accessBefore, shaderStages);
+            var dstStages = BarrierMapping.ToVkPipelineStageFlags(syncAfter, accessAfter, shaderStages);
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(srcStages, BarrierMapping.ToVkAccessFlags(accessBefore),
+                                                                     dstStages, BarrierMapping.ToVkAccessFlags(accessAfter)));
+        }
+
+        /// <summary>
+        ///   Ends the render pass and orders an acceleration structure command after earlier builds, copies and traces, then flushes the barriers.
+        /// </summary>
+        private void BeginAccelerationStructureCommand()
+        {
+            const VkPipelineStageFlags Stage = VkPipelineStageFlags.AccelerationStructureBuildKHR;
+            var earlierReaders = GraphicsDevice.ShaderStages;
+            if ((GraphicsDevice.GpuRayTracing.Support & RayTracingSupport.Pipeline) != 0)
+                earlierReaders |= VkPipelineStageFlags.RayTracingShaderKHR;
+
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(Stage | earlierReaders, VkAccessFlags.AccelerationStructureWriteKHR,
+                                                                     Stage, VkAccessFlags.AccelerationStructureReadKHR | VkAccessFlags.AccelerationStructureWriteKHR));
+            BeginCommandOutsideRenderPass();
+        }
+    }
+}
+
+#endif

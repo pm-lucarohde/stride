@@ -71,6 +71,11 @@ namespace Stride.Graphics
         /// <summary>
         ///   The buffer is an indirect arguments buffer.
         /// </summary>
-        ArgumentBuffer = 1024
+        ArgumentBuffer = 1024,
+
+        /// <summary>
+        ///   The buffer is read by acceleration structure builds: vertices, indices, transforms, boxes or instances.
+        /// </summary>
+        AccelerationStructureInput = 2048,
     }
 }

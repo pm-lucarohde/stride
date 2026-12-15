@@ -71,6 +71,21 @@ namespace Stride.Graphics
         ///   Whether the device can export memory and semaphores as POSIX file descriptors (<see cref="ExportableTexture"/>).
         /// </summary>
         internal bool HasExternalObjectsSupport;
+
+        /// <summary>
+        ///   The ray tracing the GPU supports; its extensions and features are enabled on the device.
+        /// </summary>
+        internal RayTracingCapabilities GpuRayTracing;
+
+        /// <summary>
+        ///   The alignment of acceleration structure build scratch memory, in bytes.
+        /// </summary>
+        internal uint MinAccelerationStructureScratchOffsetAlignment;
+
+        /// <summary>
+        ///   Whether the device can create and build acceleration structures.
+        /// </summary>
+        internal bool HasAccelerationStructures => GpuRayTracing.Support != RayTracingSupport.None;
         internal object QueueLock = new object();
 
         internal ThreadLocal<CommandBufferPool> NativeCopyCommandPools;
@@ -688,6 +703,20 @@ namespace Stride.Graphics
             // a VK_EXT_debug_report dependency to satisfy validation.
             IsProfilingSupported = IsDebugMode && GraphicsAdapterFactory.GetInstance(IsDebugMode).HasDebugUtilsSupport;
 
+            // Ray tracing is enabled wherever the GPU has it: it adds device addresses to buffers, nothing else
+            GpuRayTracing = GraphicsDeviceFeatures.GetVulkanRayTracingSupport(GraphicsDeviceFeatures.QueryRayTracingSupport(NativeInstanceApi, NativePhysicalDevice));
+            var enableInline = (GpuRayTracing.Support & RayTracingSupport.Inline) != 0;
+            var enablePipeline = (GpuRayTracing.Support & RayTracingSupport.Pipeline) != 0;
+            if (HasAccelerationStructures)
+            {
+                desiredExtensionProperties.Add(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+                desiredExtensionProperties.Add(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                if (enableInline)
+                    desiredExtensionProperties.Add(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                if (enablePipeline)
+                    desiredExtensionProperties.Add(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+            }
+
             // Activate VK_KHR_uniform_buffer_standard_layout (promoted Vulkan 1.2)
             // Query supported features through the aggregate per-version structs, then enable
             // below only the features Stride uses
@@ -735,6 +764,7 @@ namespace Stride.Graphics
                 shaderFloat16 = supportedVulkan12Features.shaderFloat16,
                 // Structured buffers in Direct3D's tight layout (float3 elements...): see SupportsScalarBlockLayout
                 scalarBlockLayout = supportedVulkan12Features.scalarBlockLayout,
+                bufferDeviceAddress = HasAccelerationStructures,
             };
             SupportsScalarBlockLayout = supportedVulkan12Features.scalarBlockLayout;
             var enabledVulkan11Features = new VkPhysicalDeviceVulkan11Features
@@ -746,6 +776,42 @@ namespace Stride.Graphics
             };
 
             void* pNextChainHead = &enabledVulkan11Features;
+
+            var enabledAccelerationStructureFeatures = new VkPhysicalDeviceAccelerationStructureFeaturesKHR
+            {
+                sType = VkStructureType.PhysicalDeviceAccelerationStructureFeaturesKHR,
+                accelerationStructure = VkBool32.True,
+            };
+            var enabledRayQueryFeatures = new VkPhysicalDeviceRayQueryFeaturesKHR
+            {
+                sType = VkStructureType.PhysicalDeviceRayQueryFeaturesKHR,
+                rayQuery = VkBool32.True,
+            };
+            var enabledRayTracingPipelineFeatures = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR
+            {
+                sType = VkStructureType.PhysicalDeviceRayTracingPipelineFeaturesKHR,
+                rayTracingPipeline = VkBool32.True,
+            };
+            if (HasAccelerationStructures)
+            {
+                enabledAccelerationStructureFeatures.pNext = pNextChainHead;
+                pNextChainHead = &enabledAccelerationStructureFeatures;
+                if (enableInline)
+                {
+                    enabledRayQueryFeatures.pNext = pNextChainHead;
+                    pNextChainHead = &enabledRayQueryFeatures;
+                }
+                if (enablePipeline)
+                {
+                    enabledRayTracingPipelineFeatures.pNext = pNextChainHead;
+                    pNextChainHead = &enabledRayTracingPipelineFeatures;
+                }
+
+                var accelerationStructureProperties = new VkPhysicalDeviceAccelerationStructurePropertiesKHR { sType = VkStructureType.PhysicalDeviceAccelerationStructurePropertiesKHR };
+                var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &accelerationStructureProperties };
+                NativeInstanceApi.vkGetPhysicalDeviceProperties2(NativePhysicalDevice, &properties2);
+                MinAccelerationStructureScratchOffsetAlignment = accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
+            }
             // Re-attach portability subset at the head of the create-info chain so MoltenVK sees the
             // feature flags it reported. The values were populated by the query above; pass them back as-is.
             if (isPortabilitySubsetDevice)
@@ -1706,6 +1772,11 @@ namespace Stride.Graphics
             return new NativeResource(VkDebugReportObjectTypeEXT.SamplerYcbcrConversion, *(ulong*)&handle);
         }
 
+        public static unsafe implicit operator NativeResource(VkAccelerationStructureKHR handle)
+        {
+            return new NativeResource(VkDebugReportObjectTypeEXT.AccelerationStructureKHR, *(ulong*)&handle);
+        }
+
         public unsafe void Destroy(GraphicsDevice device)
         {
             var handleCopy = handle;
@@ -1750,6 +1821,9 @@ namespace Stride.Graphics
                     break;
                 case VkDebugReportObjectTypeEXT.SamplerYcbcrConversion:
                     device.NativeDeviceApi.vkDestroySamplerYcbcrConversion(device.NativeDevice, *(VkSamplerYcbcrConversion*)&handleCopy, null);
+                    break;
+                case VkDebugReportObjectTypeEXT.AccelerationStructureKHR:
+                    device.NativeDeviceApi.vkDestroyAccelerationStructureKHR(device.NativeDevice, *(VkAccelerationStructureKHR*)&handleCopy, null);
                     break;
             }
         }

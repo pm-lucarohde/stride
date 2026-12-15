@@ -66,4 +66,14 @@ public enum BarrierSync
     ///   Synchronize with multisample resolve operations.
     /// </summary>
     Resolve = 1 << 9,
+
+    /// <summary>
+    ///   Synchronize with acceleration structure builds, copies and compacted-size writes.
+    /// </summary>
+    AccelerationStructureBuild = 1 << 10,
+
+    /// <summary>
+    ///   Synchronize with the shaders of ray tracing pipelines.
+    /// </summary>
+    RayTracing = 1 << 11,
 }

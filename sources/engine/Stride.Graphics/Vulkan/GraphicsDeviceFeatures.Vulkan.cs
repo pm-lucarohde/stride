@@ -56,7 +56,7 @@ namespace Stride.Graphics
 
             // The GPU level, for the log; BindlessTier is what the backend uses
             GpuBindless = GetVulkanBindlessSupport(QueryDescriptorIndexingSupport(instanceApi, physicalDevice));
-            GpuRayTracing = GetVulkanRayTracingSupport(QueryRayTracingSupport(instanceApi, physicalDevice));
+            GpuRayTracing = deviceRoot.GpuRayTracing;
 
             for (int i = 0; i < mapFeaturesPerFormat.Length; i++)
             {
@@ -110,7 +110,7 @@ namespace Stride.Graphics
                 vulkan12Properties.maxPerStageUpdateAfterBindResources);
         }
 
-        private static unsafe VulkanRayTracingSupport QueryRayTracingSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice)
+        internal static unsafe VulkanRayTracingSupport QueryRayTracingSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice)
         {
             instanceApi.vkEnumerateDeviceExtensionProperties(physicalDevice, out uint extensionCount).CheckResult();
             var extensions = new VkExtensionProperties[extensionCount];

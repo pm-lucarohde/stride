@@ -902,6 +902,15 @@ namespace Stride.Graphics
         }
 
         /// <summary>
+        ///   Checks that a Buffer read by acceleration structure builds keeps its memory: a Dynamic Buffer gets new memory on each discard.
+        /// </summary>
+        private static void CheckAccelerationStructureInputUsage(BufferFlags viewFlags, GraphicsResourceUsage usage)
+        {
+            if (viewFlags.HasFlag(BufferFlags.AccelerationStructureInput) && usage is GraphicsResourceUsage.Dynamic or GraphicsResourceUsage.Staging)
+                throw new ArgumentException($"A Buffer with {nameof(BufferFlags.AccelerationStructureInput)} can't be {usage}: use a Default Buffer and update it", nameof(viewFlags));
+        }
+
+        /// <summary>
         ///   Determines the number of elements and the element format depending on the type of buffer and intended view format.
         /// </summary>
         /// <exception cref="ArgumentException">
