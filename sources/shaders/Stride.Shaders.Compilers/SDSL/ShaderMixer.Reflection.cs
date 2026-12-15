@@ -328,9 +328,8 @@ public partial class ShaderMixer
                 // Shader record buffers hold inline SBT data: laid out as a Block without descriptor bindings
                 if (variable.StorageClass == Specification.StorageClass.ShaderRecordBufferKHR && variableType is StructType recordStruct)
                 {
-                    var laidOutId = LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.StructuredBuffer);
-                    context.Add(new OpDecorate(laidOutId, Specification.Decoration.Block, []));
-                    layoutTypes.ByStorageClass[(Specification.StorageClass.ShaderRecordBufferKHR, context.Types[recordStruct])] = laidOutId;
+                    LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.StructuredBuffer,
+                               Specification.StorageClass.ShaderRecordBufferKHR, isBlock: true);
                 }
                 // A bindless table is bound by the device, not by the effect: every table of a set aliases its binding 0
                 else if (variableType.GetBindlessDescriptorSet() is { } bindlessSet)

@@ -18,8 +18,8 @@ public partial class ShaderMixer
     /// </summary>
     private sealed class LayoutTypes
     {
-        /// <summary>The layouts of each type: its size (the stride of an array), its offsets and its members (the element of an array), and the type laid out so.</summary>
-        public readonly Dictionary<int, List<(int Size, int[] Offsets, int[] Members, int TypeId)>> Variants = new();
+        /// <summary>The layouts of each type: its size (the stride of an array), offsets, members, block flag, and the laid-out type id.</summary>
+        public readonly Dictionary<int, List<(int Size, int[] Offsets, int[] Members, bool IsBlock, int TypeId)>> Variants = new();
 
         /// <summary>The type laid out for a type in a storage class: a storage class of buffers has one layout rule for a given type.</summary>
         public readonly Dictionary<(StorageClass StorageClass, int TypeId), int> ByStorageClass = new();
@@ -36,27 +36,29 @@ public partial class ShaderMixer
     /// <summary>
     /// Returns the id of the type laid out with <paramref name="alignmentRules"/>, and writes its layout decorations once.
     /// </summary>
-    private int LayoutType(SpirvContext context, SymbolType symbolType, TypeModifier typeModifier, SpirvBuilder.AlignmentRules alignmentRules)
+    private int LayoutType(SpirvContext context, SymbolType symbolType, TypeModifier typeModifier, SpirvBuilder.AlignmentRules alignmentRules,
+                           StorageClass? storageClassOverride = null, bool isBlock = false)
     {
+        var storageClass = storageClassOverride ?? StorageClassOf(alignmentRules);
         var typeId = context.Types[symbolType];
         int size;
         int[] offsets, members, declaredMembers;
         switch (symbolType)
         {
             case ArrayType a:
-                members = [LayoutType(context, a.BaseType, typeModifier, alignmentRules)];
+                members = [LayoutType(context, a.BaseType, typeModifier, alignmentRules, storageClass)];
                 declaredMembers = [context.Types[a.BaseType]];
                 size = ArrayStride(a, typeModifier, alignmentRules);
                 offsets = [];
                 break;
             case StructType s:
-                members = s.Members.Select(member => LayoutType(context, member.Type, member.TypeModifier, alignmentRules)).ToArray();
+                members = s.Members.Select(member => LayoutType(context, member.Type, member.TypeModifier, alignmentRules, storageClass)).ToArray();
                 declaredMembers = s.Members.Select(member => context.Types[member.Type]).ToArray();
                 (size, offsets) = StructLayout(s, alignmentRules);
                 break;
             case ScalarType { Type: Scalar.Boolean }:
             case VectorType { BaseType.Type: Scalar.Boolean }:
-                return BoolStorageType(context, symbolType, alignmentRules);
+                return BoolStorageType(context, symbolType, alignmentRules, storageClass);
             case VectorType:
             case MatrixType:
             case ScalarType:
@@ -70,14 +72,14 @@ public partial class ShaderMixer
         foreach (var variant in variants)
         {
             // Two rules can lay a type out the same (std430 and the tight layout often do)
-            if (variant.Size == size && variant.Offsets.AsSpan().SequenceEqual(offsets) && variant.Members.AsSpan().SequenceEqual(members))
+            if (variant.IsBlock == isBlock && variant.Size == size && variant.Offsets.AsSpan().SequenceEqual(offsets) && variant.Members.AsSpan().SequenceEqual(members))
                 laidOutId = variant.TypeId;
         }
         if (laidOutId == -1)
         {
-            // The first layout of a struct or array keeps its id, unless a variable without layout holds it; each other layout is a new type
+            // The first layout of a struct or array keeps its id, unless a variable without layout or a top-level Block needs a copy
             layoutTypes.WithoutLayout ??= TypesWithoutLayout(context.GetBuffer());
-            var ownLayout = !layoutTypes.WithoutLayout.Contains(typeId) && members.AsSpan().SequenceEqual(declaredMembers) && variants.All(x => x.TypeId != typeId);
+            var ownLayout = !isBlock && !layoutTypes.WithoutLayout.Contains(typeId) && members.AsSpan().SequenceEqual(declaredMembers) && variants.All(x => x.TypeId != typeId);
             laidOutId = ownLayout ? typeId : context.Bound++;
             if (symbolType is StructType s)
             {
@@ -88,6 +90,8 @@ public partial class ShaderMixer
                     for (int i = 0; i < s.Members.Count; ++i)
                         context.Add(new OpMemberName(laidOutId, i, s.Members[i].Name));
                 }
+                if (isBlock)
+                    context.Add(new OpDecorate(laidOutId, Decoration.Block, []));
                 for (int i = 0; i < s.Members.Count; ++i)
                     DecorateMember(context, laidOutId, i, offsets[i], s.Members[i].Type, s.Members[i].TypeModifier, alignmentRules, declaredMatrixLayout: ownLayout);
             }
@@ -102,10 +106,9 @@ public partial class ShaderMixer
                 layoutTypes.Added[laidOutId] = typeId;
                 context.ReverseTypes[laidOutId] = symbolType;
             }
-            variants.Add((size, offsets, members, laidOutId));
+            variants.Add((size, offsets, members, isBlock, laidOutId));
         }
 
-        var storageClass = StorageClassOf(alignmentRules);
         if (layoutTypes.ByStorageClass.TryGetValue((storageClass, typeId), out var other) && other != laidOutId)
             throw new InvalidOperationException($"Using type {symbolType.ToId()} with two layouts in storage class {storageClass}");
         layoutTypes.ByStorageClass[(storageClass, typeId)] = laidOutId;
@@ -117,11 +120,12 @@ public partial class ShaderMixer
     /// Returns the id of the uint type that stores a bool or bool vector type in buffers: SPIR-V gives a bool no size in memory,
     /// so each component takes 32 bits there, 1 for true and 0 for false, as in HLSL. <see cref="UseLayoutTypes"/> converts the values.
     /// </summary>
-    private int BoolStorageType(SpirvContext context, SymbolType boolType, SpirvBuilder.AlignmentRules alignmentRules)
+    private int BoolStorageType(SpirvContext context, SymbolType boolType, SpirvBuilder.AlignmentRules alignmentRules, StorageClass? storageClassOverride = null)
     {
+        var storageClass = storageClassOverride ?? StorageClassOf(alignmentRules);
         // An access chain to a component of a vector gives a pointer to the component type
         if (boolType is VectorType { BaseType: var component })
-            BoolStorageType(context, component, alignmentRules);
+            BoolStorageType(context, component, alignmentRules, storageClass);
 
         SymbolType uintType = boolType is VectorType v ? new VectorType(ScalarType.UInt, v.Size) : ScalarType.UInt;
         var uintTypeId = context.GetOrRegister(uintType);
@@ -133,7 +137,7 @@ public partial class ShaderMixer
                 (zero, one) = (context.CreateConstantCompositeRepeat(vector, zero, vector.Size), context.CreateConstantCompositeRepeat(vector, one, vector.Size));
             layoutTypes.BoolStorage.Add(uintTypeId, (zero.Id, one.Id));
         }
-        layoutTypes.ByStorageClass[(StorageClassOf(alignmentRules), context.GetOrRegister(boolType))] = uintTypeId;
+        layoutTypes.ByStorageClass[(storageClass, context.GetOrRegister(boolType))] = uintTypeId;
         return uintTypeId;
     }
 
