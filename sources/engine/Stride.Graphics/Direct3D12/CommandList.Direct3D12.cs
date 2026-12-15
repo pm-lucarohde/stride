@@ -325,6 +325,7 @@ namespace Stride.Graphics
         {
             // The new native Command List starts with nothing bound: keep the state of the old one, so recording goes on as without a flush
             var pipelineState = boundPipelineState;
+            var rayTracingPipelineState = boundRayTracingPipelineState;
             var descriptorSets = boundDescriptorSets;
             var boundBuffers = SaveBoundBuffers();
             var stencilReference = boundStencilReference;
@@ -342,6 +343,12 @@ namespace Stride.Graphics
             if (pipelineState is not null)
             {
                 SetPipelineState(pipelineState);
+                if (descriptorSets is not null)
+                    SetDescriptorSets(0, descriptorSets);
+            }
+            else if (rayTracingPipelineState is not null)
+            {
+                SetRayTracingPipelineStateImpl(rayTracingPipelineState);
                 if (descriptorSets is not null)
                     SetDescriptorSets(0, descriptorSets);
             }
