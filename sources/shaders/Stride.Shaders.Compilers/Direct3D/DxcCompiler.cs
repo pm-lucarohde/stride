@@ -18,7 +18,7 @@ using DxcBuffer = Silk.NET.Direct3D.Compilers.Buffer;
 
 namespace Stride.Shaders.Compiler.Direct3D;
 
-/// <summary>Compiles SM 6.5 HLSL stages and DXR libraries (<c>lib_6_3</c>) to signed DXIL via <c>dxcompiler.dll</c>.</summary>
+/// <summary>Compiles SM 6.5 HLSL stages and DXR libraries (<c>lib_6_5</c>) to signed DXIL via <c>dxcompiler.dll</c>.</summary>
 internal static unsafe class DxcCompiler
 {
     private static readonly Guid ClsidDxcUtils = new("6245d6af-66e0-48fd-80b4-4d271796748c");
@@ -46,9 +46,10 @@ internal static unsafe class DxcCompiler
         return dxil is null ? null : new ShaderBytecode(stage, ObjectId.FromBytes(dxil), dxil);
     }
 
-    /// <summary>Compiles a DXR shader library (<c>lib_6_3</c>) containing ray generation, miss, hit and callable exports.</summary>
+    /// <summary>Compiles a DXR shader library (<c>lib_6_5</c>) that exports only its ray tracing shaders.</summary>
+    /// <remarks>Helper functions stay internal, so libraries of one pipeline can share their names.</remarks>
     public static byte[]? CompileLibrary(string hlslSource, EffectCompilerParameters effectParameters, string? sourceName, ILogger log)
-        => CompileCore(hlslSource, entryPoint: null, targetProfile: "lib_6_3", effectParameters, sourceName, log);
+        => CompileCore(hlslSource, entryPoint: null, targetProfile: "lib_6_5", effectParameters, sourceName, log);
 
     private static byte[]? CompileCore(string hlslSource, string? entryPoint, string targetProfile,
                                        EffectCompilerParameters effectParameters, string? sourceName, ILogger log)
@@ -72,6 +73,10 @@ internal static unsafe class DxcCompiler
         {
             args.Add("-E");
             args.Add(entryPoint);
+        }
+        else
+        {
+            args.Add("-export-shaders-only");
         }
         if (effectParameters.Debug)
         {

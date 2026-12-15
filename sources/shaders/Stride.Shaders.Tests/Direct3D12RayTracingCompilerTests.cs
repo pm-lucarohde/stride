@@ -139,51 +139,74 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         Assert.Contains("ByteAddressBuffer", hlsl);
     }
 
+    private const string RayTracingLibrarySource = """
+        shader RtLibraryD3D12
+        {
+            struct Payload { float4 Color; };
+            struct HitRecord { uint MaterialId; float Intensity; };
+
+            RaytracingAccelerationStructure Scene;
+            RWTexture2D<float4> Output;
+            [shaderrecord] HitRecord Record;
+
+            [shader("raygeneration")]
+            void RayGen()
+            {
+                uint3 idx = DispatchRaysIndex();
+                RayDesc ray;
+                ray.Origin = float3(0, 0, -2);
+                ray.Direction = float3(0, 0, 1);
+                ray.TMin = 0.001;
+                ray.TMax = 100.0;
+                Payload p;
+                p.Color = float4(0, 0, 0, 1);
+                TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, p);
+                Output[idx.xy] = p.Color;
+            }
+
+            [shader("miss")]
+            void Miss(inout Payload p)
+            {
+                p.Color = float4(0.1, 0.2, 0.3, 1);
+            }
+
+            [shader("closesthit")]
+            void ClosestHit(inout Payload p, BuiltInTriangleIntersectionAttributes attr)
+            {
+                p.Color = float4(attr.barycentrics, Record.Intensity, 1);
+            }
+        }
+        """;
+
     [Fact]
     public void RayTracingLibraryRoutesToDxcLibrary()
     {
-        var (bytecode, entryPoints) = Mix("RtLibraryD3D12", """
-            shader RtLibraryD3D12
-            {
-                struct Payload { float4 Color; };
-                struct HitRecord { uint MaterialId; float Intensity; };
-
-                RaytracingAccelerationStructure Scene;
-                RWTexture2D<float4> Output;
-                [shaderrecord] HitRecord Record;
-
-                [shader("raygeneration")]
-                void RayGen()
-                {
-                    uint3 idx = DispatchRaysIndex();
-                    RayDesc ray;
-                    ray.Origin = float3(0, 0, -2);
-                    ray.Direction = float3(0, 0, 1);
-                    ray.TMin = 0.001;
-                    ray.TMax = 100.0;
-                    Payload p;
-                    p.Color = float4(0, 0, 0, 1);
-                    TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, p);
-                    Output[idx.xy] = p.Color;
-                }
-
-                [shader("miss")]
-                void Miss(inout Payload p)
-                {
-                    p.Color = float4(0.1, 0.2, 0.3, 1);
-                }
-
-                [shader("closesthit")]
-                void ClosestHit(inout Payload p, BuiltInTriangleIntersectionAttributes attr)
-                {
-                    p.Color = float4(attr.barycentrics, Record.Intensity, 1);
-                }
-            }
-            """);
+        var (bytecode, entryPoints) = Mix("RtLibraryD3D12", RayTracingLibrarySource);
 
         var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
         Assert.True(hasRtLib);
         Assert.True(needsDxc);
+    }
+
+    [Fact]
+    public void RayTracingLibraryTranslatesToDxrShaders()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        var (bytecode, _) = Mix("RtLibraryD3D12", RayTracingLibrarySource);
+
+        var legalized = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(bytecode));
+        var translator = new SpirvTranslator(legalized.AsMemory());
+        var hlsl = translator.GetEntryPoints().ToDictionary(e => e.RealName,
+            e => translator.Translate(Backend.Hlsl, e, hlslShaderModel: 65, preserveStructuredBuffers: false));
+
+        Assert.Equal(["ClosestHit", "Miss", "RayGen"], hlsl.Keys.Order());
+        Assert.Contains("[shader(\"raygeneration\")]\nvoid RayGen()", hlsl["RayGen"]);
+        Assert.Contains("TraceRay(", hlsl["RayGen"]);
+        Assert.Contains("DispatchRaysIndex()", hlsl["RayGen"]);
+        Assert.Contains("[shader(\"miss\")]\nvoid Miss(inout Payload ", hlsl["Miss"]);
+        Assert.Contains("[shader(\"closesthit\")]\nvoid ClosestHit(inout Payload ", hlsl["ClosestHit"]);
+        // The shader record comes from the root constants of the local root signature
+        Assert.Contains($"register(b0, space{SpirvTranslator.ShaderRecordRegisterSpace})", hlsl["ClosestHit"]);
     }
 
     private (byte[] Bytecode, List<InterfaceProcessor.EntryPointInfo> EntryPoints) Mix(string name, string code)

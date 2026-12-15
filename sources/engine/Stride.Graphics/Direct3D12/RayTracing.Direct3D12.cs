@@ -12,6 +12,7 @@ using Silk.NET.Direct3D12;
 using Silk.NET.DXGI;
 using Stride.Core;
 using Stride.Core.Mathematics;
+using Stride.Core.Storage;
 using Stride.Shaders;
 using D3D12Range = Silk.NET.Direct3D12.Range;
 using static Stride.Graphics.ComPtrHelpers;
@@ -319,17 +320,24 @@ namespace Stride.Graphics
             if (shaderRecordSize > 0)
                 nativeLocalRootSignature = CreateShaderRecordLocalRootSignature(GraphicsDevice, shaderRecordSize);
 
-            var tempStrings = new List<nint>();
+            var nativeAllocations = new List<nint>();
             nint AllocWide(string text)
             {
                 if (string.IsNullOrEmpty(text))
                     return 0;
                 var ptr = Marshal.StringToHGlobalUni(text);
-                tempStrings.Add(ptr);
+                nativeAllocations.Add(ptr);
                 return ptr;
             }
 
-            var libraryBytes = description.EffectBytecode.Stages[0].Data;
+            // The effect compiler writes one DXIL library per ray tracing shader, each exporting that shader only
+            var libraries = new List<byte[]>();
+            var libraryIds = new HashSet<ObjectId>();
+            foreach (var stage in description.EffectBytecode.Stages)
+            {
+                if (libraryIds.Add(stage.Id))
+                    libraries.Add(stage.Data);
+            }
             var hitGroupIndices = new List<int>();
             var groupExportNames = new string[description.ShaderGroups.Length];
             for (int i = 0; i < description.ShaderGroups.Length; i++)
@@ -363,19 +371,28 @@ namespace Stride.Graphics
                     };
                 }
 
-                fixed (byte* pLibrary = libraryBytes)
-                fixed (HitGroupDesc* pHitGroups = hitGroupDescs)
+                var dxilLibraries = new DxilLibraryDesc[libraries.Count];
+                for (int l = 0; l < libraries.Count; l++)
                 {
-                    var dxilLibrary = new DxilLibraryDesc
+                    var library = libraries[l];
+                    var pLibrary = Marshal.AllocHGlobal(library.Length);
+                    nativeAllocations.Add(pLibrary);
+                    Marshal.Copy(library, 0, pLibrary, library.Length);
+                    dxilLibraries[l] = new DxilLibraryDesc
                     {
                         DXILLibrary = new Silk.NET.Direct3D12.ShaderBytecode
                         {
-                            PShaderBytecode = pLibrary,
-                            BytecodeLength = (nuint)libraryBytes.Length,
+                            PShaderBytecode = (void*)pLibrary,
+                            BytecodeLength = (nuint)library.Length,
                         },
                         NumExports = 0,
                         PExports = null,
                     };
+                }
+
+                fixed (DxilLibraryDesc* pLibraries = dxilLibraries)
+                fixed (HitGroupDesc* pHitGroups = hitGroupDescs)
+                {
                     var shaderConfig = new RaytracingShaderConfig
                     {
                         MaxPayloadSizeInBytes = (uint)Math.Max(MaxPayloadSize, 4),
@@ -394,10 +411,11 @@ namespace Stride.Graphics
                         PLocalRootSignature = nativeLocalRootSignature,
                     };
 
-                    var subobjectCount = 4 + hitGroupDescs.Length + (nativeLocalRootSignature != null ? 1 : 0);
+                    var subobjectCount = dxilLibraries.Length + 3 + hitGroupDescs.Length + (nativeLocalRootSignature != null ? 1 : 0);
                     var subobjects = stackalloc StateSubobject[subobjectCount];
                     int s = 0;
-                    subobjects[s++] = new StateSubobject { Type = StateSubobjectType.DxilLibrary, PDesc = &dxilLibrary };
+                    for (int l = 0; l < dxilLibraries.Length; l++)
+                        subobjects[s++] = new StateSubobject { Type = StateSubobjectType.DxilLibrary, PDesc = &pLibraries[l] };
                     for (int h = 0; h < hitGroupDescs.Length; h++)
                         subobjects[s++] = new StateSubobject { Type = StateSubobjectType.HitGroup, PDesc = &pHitGroups[h] };
                     subobjects[s++] = new StateSubobject { Type = StateSubobjectType.RaytracingShaderConfig, PDesc = &shaderConfig };
@@ -444,7 +462,7 @@ namespace Stride.Graphics
             }
             finally
             {
-                foreach (var ptr in tempStrings)
+                foreach (var ptr in nativeAllocations)
                     Marshal.FreeHGlobal(ptr);
             }
         }
@@ -472,7 +490,8 @@ namespace Stride.Graphics
             base.OnDestroyed(immediately);
         }
 
-        // Binds inline SBT record bytes right after the 32-byte shader identifier to cbuffer register(b0, space30)
+        // Binds inline SBT record bytes right after the 32-byte shader identifier to cbuffer register(b0, space30),
+        // where the effect compiler puts the shader record (SpirvTranslator.ShaderRecordRegisterSpace)
         private static ComPtr<ID3D12RootSignature> CreateShaderRecordLocalRootSignature(GraphicsDevice device, int byteSize)
         {
             var rootParam = new RootParameter1

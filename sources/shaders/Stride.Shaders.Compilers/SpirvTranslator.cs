@@ -152,6 +152,20 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
             cross.CompilerHlslAddVertexAttributeRemap(compiler, vertexInputRemap, (nuint)vertexInputRemapCount);
 
             cross.CompilerHlslSetResourceBindingFlags(compiler, 0);
+
+            // A ray tracing shader reads its shader record from the root constants of the local root signature
+            var executionModel = cross.CompilerGetExecutionModel(compiler);
+            if (executionModel is >= ExecutionModel.RayGenerationKhr and <= ExecutionModel.CallableKhr)
+            {
+                HlslResourceBinding shaderRecord;
+                cross.HlslResourceBindingInit(&shaderRecord);
+                shaderRecord.Stage = executionModel;
+                shaderRecord.DescSet = ShaderRecordDescriptorSet;
+                shaderRecord.Binding = 0;
+                shaderRecord.Cbv.RegisterSpace = ShaderRecordRegisterSpace;
+                shaderRecord.Cbv.RegisterBinding = 0;
+                cross.CompilerHlslAddResourceBinding(compiler, &shaderRecord);
+            }
         }
 
         if (backend == Backend.Glsl)
@@ -180,6 +194,12 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
         cross.ContextDestroy(context);
         return translatedCode ?? throw new Exception("Could not translate code");
     }
+
+    /// <summary>The register space of the shader record constants on Direct3D 12, as the local root signature of a ray tracing pipeline declares it.</summary>
+    internal const uint ShaderRecordRegisterSpace = 30;
+
+    // SPVC_HLSL_SHADER_RECORD_DESC_SET, from the patch of deps/spirv-cross
+    const uint ShaderRecordDescriptorSet = ~1u;
 
     // SPVC_COMPILER_OPTION_HLSL_TESS_INPUT_CONTROL_POINTS, which Silk.NET's CompilerOption doesn't have yet.
     const CompilerOption HlslTessInputControlPoints = (CompilerOption)(97 | 0x4000000);

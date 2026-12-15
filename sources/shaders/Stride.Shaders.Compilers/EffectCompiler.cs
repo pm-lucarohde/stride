@@ -702,33 +702,40 @@ namespace Stride.Shaders.Compiler
 
             if (hasRayTracingLibrary)
             {
-                // DXR library compilation translates all ray tracing entry points into one lib_6_3 DXIL module
+                // One DXIL library per ray tracing shader, since SPIRV-Cross writes one entry point at a time
                 var translator = new SpirvTranslator(legalizedSpirv.AsMemory());
-                string libraryHlsl;
-                try
+                foreach (var entryPoint in translator.GetEntryPoints())
                 {
-                    libraryHlsl = translator.Translate(Backend.Hlsl, entryPoint: null, hlslShaderModel: 65, preserveStructuredBuffers: false);
-                }
-                catch (Exception ex)
-                {
-                    log.Error($"Ray tracing pipeline effect {fullEffectName} cannot be compiled for Direct3D 12 yet: SPIRV-Cross does not write ray tracing libraries ({ex.Message})", ex);
-                    return false;
-                }
-                var dxil = Direct3D.DxcCompiler.CompileLibrary(libraryHlsl, effectParameters, $"{fullEffectName}_rtlib.hlsl", log);
-                if (dxil is null)
-                    return false;
+                    var info = entryPoints.Find(e => e.Name == entryPoint.RealName);
+                    if (info is null || info.Stage is not (ShaderStage.RayGeneration or ShaderStage.Intersection or ShaderStage.AnyHit
+                        or ShaderStage.ClosestHit or ShaderStage.Miss or ShaderStage.Callable))
+                    {
+                        log.Error($"Ray tracing pipeline effect {fullEffectName} (id: {mixinObjectId}) has entry point {entryPoint.RealName}, which is not a ray tracing shader: Direct3D 12 libraries hold ray tracing shaders only");
+                        return false;
+                    }
 
-                var dxilId = ObjectId.FromBytes(dxil);
-                foreach (var ep in entryPoints)
-                {
-                    var epBytes = new byte[Encoding.UTF8.GetByteCount(ep.Name) + 1];
-                    Encoding.UTF8.GetBytes(ep.Name.AsSpan(), epBytes);
+                    string libraryHlsl;
+                    try
+                    {
+                        libraryHlsl = translator.Translate(Backend.Hlsl, entryPoint, hlslShaderModel: 65, preserveStructuredBuffers: false);
+                    }
+                    catch (Exception ex)
+                    {
+                        log.Error($"Ray tracing shader {entryPoint.RealName} of effect {fullEffectName} (id: {mixinObjectId}) cannot be translated to HLSL: {ex.Message}", ex);
+                        return false;
+                    }
+                    var dxil = Direct3D.DxcCompiler.CompileLibrary(libraryHlsl, effectParameters, $"{fullEffectName}_{entryPoint.RealName}.hlsl", log);
+                    if (dxil is null)
+                        return false;
+
+                    var entryPointName = new byte[Encoding.UTF8.GetByteCount(info.Name) + 1];
+                    Encoding.UTF8.GetBytes(info.Name.AsSpan(), entryPointName);
                     shaderStageBytecodes.Add(new ShaderBytecode
                     {
-                        Stage = ep.Stage,
+                        Stage = info.Stage,
                         Data = dxil,
-                        Id = dxilId,
-                        EntryPoint = epBytes,
+                        Id = ObjectId.FromBytes(dxil),
+                        EntryPoint = entryPointName,
                     });
                 }
                 return true;
