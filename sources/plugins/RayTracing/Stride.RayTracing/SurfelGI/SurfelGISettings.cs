@@ -8,14 +8,46 @@ using Stride.Core.Mathematics;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
+/// <summary>Preset tiers controlling surfel pool size, ray budget, probe clipmap density and trace length.</summary>
+public enum SurfelGIQuality
+{
+    /// <summary>Lower ray and surfel budgets for entry-level hardware ray tracing GPUs.</summary>
+    Low,
+
+    /// <summary>Balanced default preset targeting under 2.8 ms at 1440p and under 128 MB fixed memory.</summary>
+    Medium,
+
+    /// <summary>Higher surfel pool, probe density and ray budget; may exceed 128 MB fixed memory.</summary>
+    High,
+
+    /// <summary>Manual configuration without overriding individual budget properties.</summary>
+    Custom,
+}
+
 /// <summary>Sets up surfel GI: probe clipmap and surfel pool budgets, ray lengths and update rates.</summary>
 [DataContract("SurfelGISettings")]
 public class SurfelGISettings
 {
+    private SurfelGIQuality quality = SurfelGIQuality.Medium;
+
     /// <summary>Gets or sets a value indicating whether surfel GI traces and lights the scene.</summary>
     [DataMember(0)]
     [DefaultValue(true)]
     public bool Enabled { get; set; } = true;
+
+    /// <summary>Gets or sets the quality preset; assigning a non-custom preset updates the budget properties.</summary>
+    [DataMember(2)]
+    [DefaultValue(SurfelGIQuality.Medium)]
+    public SurfelGIQuality Quality
+    {
+        get => quality;
+        set
+        {
+            quality = value;
+            if (value != SurfelGIQuality.Custom)
+                ApplyPreset(value);
+        }
+    }
 
     /// <summary>Gets or sets a value indicating whether screen-spawned surfels run in addition to the probe clipmap.</summary>
     [DataMember(5)]
@@ -41,8 +73,8 @@ public class SurfelGISettings
     /// <summary>Gets or sets the number of probes that trace their rays each frame.</summary>
     [DataMember(40)]
     [DataMemberRange(64, 0)]
-    [DefaultValue(2048)]
-    public int ProbesPerFrame { get; set; } = 2048;
+    [DefaultValue(1024)]
+    public int ProbesPerFrame { get; set; } = 1024;
 
     /// <summary>Gets or sets how far the rays of the probes go, in world units.</summary>
     [DataMember(50)]
@@ -90,4 +122,37 @@ public class SurfelGISettings
     [DataMemberRange(4, 600, 4, 30, 0)]
     [DefaultValue(60)]
     public int SurfelRecycleFrames { get; set; } = 60;
+
+    /// <summary>Applies the budgets and ray length of a quality preset.</summary>
+    public void ApplyPreset(SurfelGIQuality preset)
+    {
+        quality = preset;
+        switch (preset)
+        {
+            case SurfelGIQuality.Low:
+                MaxSurfels = 65536;
+                SurfelRayBudget = 65536;
+                SurfelRayLength = 15.0f;
+                ProbeGridSize = new Int3(16, 8, 16);
+                ProbeLevels = 3;
+                ProbesPerFrame = 512;
+                break;
+            case SurfelGIQuality.Medium:
+                MaxSurfels = 131072;
+                SurfelRayBudget = 131072;
+                SurfelRayLength = 20.0f;
+                ProbeGridSize = new Int3(24, 12, 24);
+                ProbeLevels = 3;
+                ProbesPerFrame = 1024;
+                break;
+            case SurfelGIQuality.High:
+                MaxSurfels = 262144;
+                SurfelRayBudget = 262144;
+                SurfelRayLength = 30.0f;
+                ProbeGridSize = new Int3(28, 14, 28);
+                ProbeLevels = 3;
+                ProbesPerFrame = 1536;
+                break;
+        }
+    }
 }
