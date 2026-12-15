@@ -190,6 +190,129 @@ public class RayTracingPipelineTests : IDisposable
         Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(disassembly, @"OpDecorate %\S+ BuiltIn LaunchIdKHR\b").Count);
     }
 
+    [Fact]
+    public void AnyHitCopiesPayloadBackBeforeTerminators()
+    {
+        const string code = """
+            shader RtAnyHitPayload
+            {
+                struct Payload { float4 Color; };
+
+                [shader("anyhit")]
+                void AnyHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    if (a.barycentrics.x < 0.25)
+                    {
+                        p.Color = float4(0, 1, 0, 1);
+                        IgnoreHit();
+                    }
+                    p.Color = float4(1, 0, 0, 1);
+                    AcceptHitAndEndSearch();
+                }
+            }
+            """;
+
+        var (_, _, disassembly) = Mix("RtAnyHitPayload", code);
+        // IncomingRayPayloadKHR must be written before both OpIgnoreIntersectionKHR and OpTerminateRayKHR
+        Assert.Contains("OpIgnoreIntersectionKHR", disassembly);
+        Assert.Contains("OpTerminateRayKHR", disassembly);
+        var incomingMatch = System.Text.RegularExpressions.Regex.Match(disassembly, @"%(\S+) = OpVariable %\S+ IncomingRayPayloadKHR");
+        Assert.True(incomingMatch.Success);
+        var storeCount = System.Text.RegularExpressions.Regex.Matches(disassembly, $@"OpStore %{System.Text.RegularExpressions.Regex.Escape(incomingMatch.Groups[1].Value)}\b").Count;
+        Assert.True(storeCount >= 3, $"Expected payload copy-backs before both terminators and wrapper return, got {storeCount}");
+    }
+
+    [Fact]
+    public void ShaderRecordSupportsNestedStructsArraysBoolsAndSharedStruct()
+    {
+        const string code = """
+            shader RtComplexRecord
+            {
+                struct Inner { bool Flag; float3 Tint; };
+                struct SharedRec { Inner Nested; float Weights[2]; bool Enabled; };
+                struct Payload { float4 Color; };
+
+                StructuredBuffer<SharedRec> Records;
+                [shaderrecord] SharedRec Local;
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    float w = Local.Enabled ? Local.Weights[0] : Records[0].Weights[1];
+                    p.Color = float4(Local.Nested.Flag ? Local.Nested.Tint : Records[0].Nested.Tint, w);
+                }
+            }
+            """;
+
+        Mix("RtComplexRecord", code);
+    }
+
+    [Fact]
+    public void OverrideInheritsRayTracingStageAndDeduplicatesHitAttributes()
+    {
+        const string baseCode = """
+            shader RtInheritBase
+            {
+                struct Payload { float4 Color; };
+                struct CustomAttr { float2 Uv; };
+
+                void HelperReport()
+                {
+                    CustomAttr attr = { float2(0.25, 0.75) };
+                    ReportHit(1.0, 0, attr);
+                }
+
+                [shader("miss")]
+                void Miss(inout Payload p) { p.Color = float4(0, 0, 0, 1); }
+
+                [shader("intersection")]
+                void Intersect() { HelperReport(); }
+            }
+            """;
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "RtInheritBase.sdsl"), baseCode);
+
+        const string derivedCode = """
+            shader RtInheritDerived : RtInheritBase
+            {
+                override void Miss(inout Payload p) { p.Color = float4(1, 1, 1, 1); }
+
+                override void Intersect()
+                {
+                    HelperReport();
+                    CustomAttr attr = { float2(0.5, 0.5) };
+                    ReportHit(2.0, 1, attr);
+                }
+            }
+            """;
+
+        var (_, entryPoints, disassembly) = Mix("RtInheritDerived", derivedCode);
+        Assert.Equal(2, entryPoints.Count);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(disassembly, @"OpVariable %\S+ HitAttributeKHR\b").Count);
+    }
+
+    [Fact]
+    public void DerivativesInRayTracingStageAreRejected()
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "RtDeriv.sdsl"), """
+            shader RtDeriv
+            {
+                struct Payload { float4 Color; };
+                Texture2D Tex;
+                SamplerState Linear;
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    p.Color = Tex.Sample(Linear, a.barycentrics);
+                }
+            }
+            """);
+
+        var (ok, log, _, _, _) = MixCore("RtDeriv");
+        Assert.False(ok);
+        Assert.Contains("ClosestHit", log);
+    }
+
     [Theory]
     [InlineData("[shader(\"unknown\")] void F() {}")]
     [InlineData("[shader(\"raygeneration\")] int F() { return 0; }")]
