@@ -370,7 +370,7 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
     internal static bool IsResource(SymbolType? type) => type switch
     {
         ArrayType array => IsResource(array.BaseType),
-        TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType or AccelerationStructureType => true,
+        TextureType or SamplerType or BufferType or StructuredBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType or ByteAddressBufferType or AccelerationStructureType => true,
         _ => false,
     };
 
@@ -383,6 +383,8 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
             cbMember.Type = cbMember.TypeName.Type;
             if (ShaderMember.FindIntegerMatrix(cbMember.Type) is { } integerMatrix)
                 table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0195, cbMember.Name, integerMatrix, new VectorType(integerMatrix.BaseType, integerMatrix.Rows))));
+            if (cbMember.Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true)
+                table.AddError(new(cbMember.Name.Info, string.Format(SDSLErrorMessages.SDSL0328, cbMember.Name, "[shaderrecord] cannot be declared inside a cbuffer.")));
             if (IsResource(cbMember.Type))
                 table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0316, cbMember.Name, cbMember.TypeName.Info.Text, LogicalGroup != null ? $"{Name}.{LogicalGroup}" : Name)));
         }

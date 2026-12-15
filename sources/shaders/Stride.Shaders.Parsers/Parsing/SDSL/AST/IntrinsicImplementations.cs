@@ -619,6 +619,8 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     // A copy of the index decorated NonUniform: the mixer decorates what is reached through it (DecorateNonUniformResources)
     public override SpirvValue CompileNonUniformResourceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue index, TextLocation location = default)
     {
+        if (functionType.ReturnType is not ScalarType { Type: Scalar.Int or Scalar.UInt })
+            table.AddError(new(location, string.Format(SDSLErrorMessages.SDSL0327, functionType.ReturnType, "NonUniformResourceIndex")));
         var copy = builder.Insert(new OpCopyObject(context.GetOrRegister(functionType.ReturnType), context.Bound++, index.Id));
         context.Add(new OpDecorate(copy.ResultId, Specification.Decoration.NonUniform, []));
         return new(copy.ResultId, copy.ResultType);

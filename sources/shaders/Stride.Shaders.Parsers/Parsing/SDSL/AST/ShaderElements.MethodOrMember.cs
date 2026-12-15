@@ -226,7 +226,7 @@ public sealed partial class ShaderMember(
         }
 
         if (memberType is ArrayType resourceArray && CBuffer.IsResource(resourceArray)
-            && (memberType.GetBindlessDescriptorSet() == null || StorageClass is StorageClass.Static or StorageClass.GroupShared))
+            && (memberType.GetBindlessDescriptorSet() == null || StorageClass is StorageClass.Static or StorageClass.GroupShared || StreamKind != StreamKind.None))
         {
             table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0327, TypeName.Info.Text, Name)));
             return;
@@ -260,8 +260,8 @@ public sealed partial class ShaderMember(
         if (Value != null && StreamKind is StreamKind.Stream or StreamKind.PatchStream)
             table.AddError(new(Value.Info, string.Format(SDSLErrorMessages.SDSL0172, Name, Value.Info.Text)));
 
-        // A cbuffer member (any non-static member) or a structured buffer element
-        if (storageClass is Specification.StorageClass.Uniform or Specification.StorageClass.StorageBuffer && FindIntegerMatrix(memberType) is { } integerMatrix)
+        // A cbuffer member (any non-static member), structured buffer element or shader record
+        if (storageClass is Specification.StorageClass.Uniform or Specification.StorageClass.StorageBuffer or Specification.StorageClass.ShaderRecordBufferKHR && FindIntegerMatrix(memberType) is { } integerMatrix)
         {
             table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0195, Name, integerMatrix, new VectorType(integerMatrix.BaseType, integerMatrix.Rows))));
             return;
@@ -775,6 +775,7 @@ public partial class ShaderMethod(
         if (Attributes != null)
         {
             Span<int> attrParamBuffer = stackalloc int[8]; // max attribute parameters
+            var hasShaderAttribute = false;
             foreach (var attribute in Attributes)
             {
                 if (attribute is AnyShaderAttribute anyAttribute)
@@ -809,7 +810,13 @@ public partial class ShaderMethod(
                     }
                     else if (anyAttribute.Name == "shader")
                     {
-                        CompileRayTracingShaderAttribute(table, context, anyAttribute);
+                        if (hasShaderAttribute)
+                            table.AddError(new(anyAttribute.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, "a method can have only one [shader(\"...\")] attribute.")));
+                        else
+                        {
+                            hasShaderAttribute = true;
+                            CompileRayTracingShaderAttribute(table, context, anyAttribute);
+                        }
                     }
                     else if (anyAttribute.Name == "domain")
                     {

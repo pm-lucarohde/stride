@@ -198,8 +198,10 @@ public class RayTracingPipelineTests : IDisposable
     [InlineData("[shader(\"closesthit\")] void F(inout Payload p) {}")]
     [InlineData("[shader(\"closesthit\")] void F(inout Payload p, inout BuiltInTriangleIntersectionAttributes a) {}")]
     [InlineData("[shader(\"callable\")] void F(inout int x) {}")]
+    [InlineData("[shader(\"raygeneration\")] [shader(\"intersection\")] void F() {}")]
     [InlineData("[shaderrecord] float BadRecord;")]
     [InlineData("[shaderrecord] static Payload BadStaticRecord;")]
+    [InlineData("cbuffer BadCb { [shaderrecord] Payload InCb; }")]
     public void InvalidRayTracingStageOrRecordReportsSDSL0328(string member)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, "InvalidRT.sdsl"), $$"""

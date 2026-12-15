@@ -158,10 +158,13 @@ public class BindlessTests : IDisposable
     [Theory]
     [InlineData("RWTexture2D<float4> Tables[];")]
     [InlineData("RWByteAddressBuffer Tables[];")]
+    [InlineData("AppendStructuredBuffer<float4> Tables[];")]
+    [InlineData("ConsumeStructuredBuffer<float4> Tables[];")]
     [InlineData("Buffer<float4> Tables[];")]
     [InlineData("RaytracingAccelerationStructure Tables[];")]
     [InlineData("Texture2D Tables[4];")]
     [InlineData("static Texture2D Tables[];")]
+    [InlineData("stream Texture2D Tables[];")]
     [InlineData("rgroup PerMaterial { Texture2D Tables[]; }")]
     public void OnlyUnboundedArraysOfReadOnlyResourcesAreTables(string declaration)
     {
