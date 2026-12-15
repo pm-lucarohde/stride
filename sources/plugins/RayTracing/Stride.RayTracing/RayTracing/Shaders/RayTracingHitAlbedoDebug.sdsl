@@ -1,0 +1,48 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>Traces one camera ray per pixel and writes the albedo of the closest hit, or the miss color.</summary>
+    shader RayTracingHitAlbedoDebug : ComputeShaderBase, RayTracingSceneBase
+    {
+        stage float4x4 InverseViewProjection;
+        stage int2 OutputSize;
+        stage float4 MissColor;
+        stage RWTexture2D<float4> Output;
+
+        float3 Unproject(float2 ndc, float depth)
+        {
+            float4 position = mul(float4(ndc, depth, 1), InverseViewProjection);
+            return position.xyz / position.w;
+        }
+
+        override void Compute()
+        {
+            uint2 pixel = streams.DispatchThreadId.xy;
+            if (any(int2(pixel) >= OutputSize))
+                return;
+
+            float2 ndc = float2((pixel.x + 0.5) / OutputSize.x * 2 - 1, 1 - (pixel.y + 0.5) / OutputSize.y * 2);
+            float3 nearPoint = Unproject(ndc, 0);
+            float3 farPoint = Unproject(ndc, 1);
+
+            RayDesc ray;
+            ray.Origin = nearPoint;
+            ray.Direction = normalize(farPoint - nearPoint);
+            ray.TMin = 0;
+            ray.TMax = length(farPoint - nearPoint);
+
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+            while (query.Proceed())
+            {
+            }
+
+            float4 color = MissColor;
+            if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                color = float4(HitAlbedo(query.CommittedInstanceID(), query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics()).rgb, 1);
+            Output[pixel] = color;
+        }
+    };
+}

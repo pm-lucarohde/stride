@@ -1,0 +1,6 @@
+!Package
+Id: 3f0b6c52-8d47-4b8e-9a51-6e2c7d1f4a90
+SerializedVersion: {Assets: 3.1.0.0}
+AssetFolders:
+    -   Path: !dir GameAssets
+RootAssets: []

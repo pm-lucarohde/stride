@@ -1,0 +1,66 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>Reads the ray tracing scene: its top-level structure, its instance, geometry and material tables, and the bindless tables.</summary>
+    /// <remarks>The layouts match RayTracingInstanceData, RayTracingGeometryData and RayTracingMaterialData.</remarks>
+    shader RayTracingSceneBase
+    {
+        static const uint NoIndex = 0xFFFFFFFF;
+
+        RaytracingAccelerationStructure Scene;
+        StructuredBuffer<uint2> SceneInstances;
+        StructuredBuffer<uint4> SceneGeometries;
+        StructuredBuffer<float4> SceneMaterials;
+        SamplerState SceneSampler;
+        Texture2D<float4> SceneTextures[];
+        ByteAddressBuffer SceneBuffers[];
+
+        uint3 TriangleVertices(uint4 geometry2, uint primitive)
+        {
+            uint first = primitive * 3;
+            uint indexSize = geometry2.w;
+            if (indexSize == 0)
+                return uint3(first, first + 1, first + 2);
+
+            uint address = geometry2.z + first * indexSize;
+            if (indexSize == 4)
+                return SceneBuffers[NonUniformResourceIndex(geometry2.y)].Load3(address);
+
+            // Three 16-bit indices span two words, starting in the low or the high half of the first
+            uint2 words = SceneBuffers[NonUniformResourceIndex(geometry2.y)].Load2(address & ~3u);
+            if ((address & 2) == 0)
+                return uint3(words.x & 0xFFFF, words.x >> 16, words.y & 0xFFFF);
+            return uint3(words.x >> 16, words.y & 0xFFFF, words.y >> 16);
+        }
+
+        float2 LoadTexcoord(uint buffer, uint offset, uint stride, uint vertex)
+        {
+            return asfloat(SceneBuffers[NonUniformResourceIndex(buffer)].Load2(offset + vertex * stride));
+        }
+
+        /// <summary>Gets the albedo of a triangle hit: the base color of its material times its albedo texture.</summary>
+        float4 HitAlbedo(uint instanceId, uint primitive, float2 barycentrics)
+        {
+            uint2 instance = SceneInstances[instanceId];
+            uint material = instance.y * 3;
+            float4 albedo = SceneMaterials[material];
+            uint albedoTexture = asuint(SceneMaterials[material + 1].w);
+            if (albedoTexture == NoIndex)
+                return albedo;
+
+            uint geometry = instance.x * 3;
+            uint4 geometry1 = SceneGeometries[geometry + 1];
+            uint4 geometry2 = SceneGeometries[geometry + 2];
+            if (geometry1.z == NoIndex)
+                return albedo;
+
+            uint3 vertices = TriangleVertices(geometry2, primitive);
+            float2 uv = LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.x) * (1 - barycentrics.x - barycentrics.y)
+                      + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.y) * barycentrics.x
+                      + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.z) * barycentrics.y;
+            return albedo * SceneTextures[NonUniformResourceIndex(albedoTexture)].SampleLevel(SceneSampler, uv, 0);
+        }
+    };
+}

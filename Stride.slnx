@@ -277,6 +277,10 @@
   <Folder Name="/80-Plugins/VirtualReality/">
     <Project Path="sources/plugins/VirtualReality/Stride.VirtualReality/Stride.VirtualReality.csproj" />
   </Folder>
+  <Folder Name="/80-Plugins/RayTracing/">
+    <Project Path="sources/plugins/RayTracing/Stride.RayTracing/Stride.RayTracing.csproj" />
+    <Project Path="sources/plugins/RayTracing/Stride.RayTracing.Tests/Stride.RayTracing.Tests.csproj" />
+  </Folder>
   <Folder Name="/80-Plugins/Voxels/">
     <Project Path="sources/plugins/Voxels/Stride.Voxels.Editor/Stride.Voxels.Editor.csproj" />
     <Project Path="sources/plugins/Voxels/Stride.Voxels/Stride.Voxels.csproj" />
