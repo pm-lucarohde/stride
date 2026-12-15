@@ -367,7 +367,7 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
     }
 
     // Textures, samplers, buffers and acceleration structures, alone or in an array
-    private static bool IsResource(SymbolType? type) => type switch
+    internal static bool IsResource(SymbolType? type) => type switch
     {
         ArrayType array => IsResource(array.BaseType),
         TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType or AccelerationStructureType => true,
@@ -467,12 +467,16 @@ public sealed partial class RGroup(string name, TextLocation info) : ShaderBuffe
         for (var index = 0; index < Members.Count; index++)
         {
             var member = Members[index];
+            // Bindless tables are shader members: an rgroup binds one resource per name
+            if (member.Type is ArrayType)
+                table.AddError(new(member.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0327, member.TypeName.Info.Text, member.Name)));
             (var storageClass, var kind) = member.Type switch
             {
                 TextureType or AccelerationStructureType => (Specification.StorageClass.UniformConstant, SymbolKind.Variable),
                 SamplerType => (Specification.StorageClass.UniformConstant, SymbolKind.SamplerState),
                 BufferType => (Specification.StorageClass.UniformConstant, SymbolKind.TBuffer),
                 StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType => (Specification.StorageClass.StorageBuffer, SymbolKind.Variable),
+                ArrayType => (Specification.StorageClass.UniformConstant, SymbolKind.Variable),
                 _ => throw new NotImplementedException(),
             };
 

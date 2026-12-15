@@ -225,9 +225,17 @@ public sealed partial class ShaderMember(
             memberType = TypeName.Type!;
         }
 
+        if (memberType is ArrayType resourceArray && CBuffer.IsResource(resourceArray)
+            && (memberType.GetBindlessDescriptorSet() == null || StorageClass is StorageClass.Static or StorageClass.GroupShared))
+        {
+            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0327, TypeName.Info.Text, Name)));
+            return;
+        }
+
         var storageClass = (memberType, StorageClass, StreamKind) switch
         {
-            (TextureType or BufferType or AccelerationStructureType, _, _) => Specification.StorageClass.UniformConstant,
+            (TextureType or BufferType or AccelerationStructureType or ArrayType { BaseType: TextureType }, _, _) => Specification.StorageClass.UniformConstant,
+            (ArrayType { BaseType: StructuredBufferType or ByteAddressBufferType }, _, _) => Specification.StorageClass.StorageBuffer,
             (StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType, _, _) => Specification.StorageClass.StorageBuffer,
             (_, StorageClass.GroupShared, _) => Specification.StorageClass.Workgroup,
             (_, StorageClass.Static, _) => Specification.StorageClass.Private,
@@ -433,7 +441,8 @@ public sealed partial class ShaderMember(
         else if (pointerType.BaseType is ByteAddressBufferType bab)
             context.Add(new OpDecorateString(variable, Specification.Decoration.UserTypeGOOGLE, bab.WriteAllowed ? "rwbyteaddressbuffer" : "byteaddressbuffer"));
 
-        if (pointerType.BaseType is ByteAddressBufferType { WriteAllowed: false } or StructuredBufferType { WriteAllowed: false })
+        if (pointerType.BaseType is ByteAddressBufferType { WriteAllowed: false } or StructuredBufferType { WriteAllowed: false }
+            or ArrayType { BaseType: ByteAddressBufferType or StructuredBufferType })
             context.Add(new OpDecorate(variable, Specification.Decoration.NonWritable, []));
 
         // An explicit matrix layout, for the member the mixer makes of this variable in the Globals cbuffer (SPIR-V and HLSL have

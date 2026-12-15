@@ -325,7 +325,25 @@ public partial class ShaderMixer
                 var variablePointerType = (PointerType)context.ReverseTypes[variable.ResultType];
                 var variableType = variablePointerType.BaseType;
 
-                if (IsResourceType(variableType))
+                // A bindless table is bound by the device, not by the effect: every table of a set aliases its binding 0
+                if (variableType.GetBindlessDescriptorSet() is { } bindlessSet)
+                {
+                    if (options.ResourcesRegisterSeparate)
+                        throw new NotSupportedException($"{context.Names[variable.ResultId]}: bindless tables (unbounded resource arrays) are not supported on Direct3D 11.");
+                    context.Add(new OpDecorate(variable.ResultId, Specification.Decoration.DescriptorSet, [bindlessSet]));
+                    context.Add(new OpDecorate(variable.ResultId, Specification.Decoration.Binding, [0]));
+                    if (variableType is ArrayType { BaseType: StructuredBufferType tableElement })
+                    {
+                        var layout = options.Direct3DStructuredBufferLayout ? SpirvBuilder.StructuredBufferLayout(tableElement.BaseType) : SpirvBuilder.AlignmentRules.StructuredBuffer;
+                        if (layout == SpirvBuilder.AlignmentRules.StructuredBufferTight)
+                        {
+                            UseTightLayout(context, tableElement);
+                            tightStructuredBuffers.Add(context.Names[variable.ResultId]);
+                        }
+                        LayoutType(context, tableElement.BaseType, TypeModifier.None, layout);
+                    }
+                }
+                else if (IsResourceType(variableType))
                 {
                     var name = context.Names[variable.ResultId];
 

@@ -616,7 +616,13 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     }
     public override SpirvValue CompileCheckAccessFullyMapped(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue status, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileAddUint64(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue a, SpirvValue b, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileNonUniformResourceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue index, TextLocation location = default) => throw new NotImplementedException();
+    // A copy of the index decorated NonUniform: the mixer decorates what is reached through it (DecorateNonUniformResources)
+    public override SpirvValue CompileNonUniformResourceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue index, TextLocation location = default)
+    {
+        var copy = builder.Insert(new OpCopyObject(context.GetOrRegister(functionType.ReturnType), context.Bound++, index.Id));
+        context.Add(new OpDecorate(copy.ResultId, Specification.Decoration.NonUniform, []));
+        return new(copy.ResultId, copy.ResultType);
+    }
     public override SpirvValue CompileQuadReadLaneAt(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue value, SpirvValue quadLane, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileQuadReadAcrossX(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue value, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileQuadReadAcrossY(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue value, TextLocation location = default) => throw new NotImplementedException();

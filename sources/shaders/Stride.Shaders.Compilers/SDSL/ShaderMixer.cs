@@ -174,6 +174,7 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
         if (!SimplifyNotSupportedConstantsInShader(context, log))
             return false;
 
+        DecorateNonUniformResources(context, temp);
         AddRequiredCapabilities(context, temp);
 
         // Normalize OpTypeImage: replace full return types (e.g. float4) with scalar base types
@@ -316,6 +317,25 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
                 break;
             }
         }
+        // Bindless tables (descriptor sets 1 and 2, see GetBindlessDescriptorSet) and NonUniformResourceIndex
+        var (textureTable, bufferTable, nonUniform) = (false, false, false);
+        foreach (var i in context)
+        {
+            if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.DescriptorSet, DecorationParameters: { } set })
+                (textureTable, bufferTable) = (textureTable || set.Span[0] == 1, bufferTable || set.Span[0] == 2);
+            else if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.NonUniform })
+                nonUniform = true;
+        }
+        if (textureTable || bufferTable || nonUniform)
+            context.Add(new OpExtension("SPV_EXT_descriptor_indexing"));
+        if (textureTable || bufferTable)
+            context.Add(new OpCapability(Capability.RuntimeDescriptorArray));
+        if (nonUniform)
+            context.Add(new OpCapability(Capability.ShaderNonUniform));
+        if (nonUniform && textureTable)
+            context.Add(new OpCapability(Capability.SampledImageArrayNonUniformIndexing));
+        if (nonUniform && bufferTable)
+            context.Add(new OpCapability(Capability.StorageBufferArrayNonUniformIndexing));
         // Inline ray tracing (SPV_KHR_ray_query): an acceleration structure is only read by ray queries for now
         foreach (var i in context)
         {

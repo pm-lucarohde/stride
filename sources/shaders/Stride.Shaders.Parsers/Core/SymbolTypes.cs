@@ -909,4 +909,13 @@ public static class SymbolTypeExtensions
     /// and are passed to methods as the caller's pointer.</remarks>
     public static bool IsOpaqueResource(this SymbolType type)
         => type is TextureType or SamplerType or BufferType or AccelerationStructureType;
+
+    /// <summary>The descriptor set of a bindless table, an unbounded array of sampled textures (1) or read-only buffers (2), or null.</summary>
+    /// <remarks>Same sets as <c>BindlessResources</c> in Stride.Graphics: every table of a set aliases its binding 0.</remarks>
+    public static int? GetBindlessDescriptorSet(this SymbolType type) => type switch
+    {
+        ArrayType { Size: -1, SizeExpression: null, BaseType: TextureType { Sampled: 1 } } => 1,
+        ArrayType { Size: -1, SizeExpression: null, BaseType: ByteAddressBufferType { WriteAllowed: false } or StructuredBufferType { WriteAllowed: false } } => 2,
+        _ => null,
+    };
 }
