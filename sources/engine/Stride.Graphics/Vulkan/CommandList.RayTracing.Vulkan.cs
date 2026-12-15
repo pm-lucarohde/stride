@@ -4,6 +4,7 @@
 #if STRIDE_GRAPHICS_API_VULKAN
 
 using System;
+using System.Buffers;
 using Vortice.Vulkan;
 
 namespace Stride.Graphics
@@ -20,51 +21,78 @@ namespace Stride.Graphics
                 totalGeometryCount += AccelerationStructure.NativeGeometryCount(in build.Inputs);
 
             const int StackLimit = 16;
-            Span<VkAccelerationStructureGeometryKHR> geometries = totalGeometryCount <= StackLimit ? stackalloc VkAccelerationStructureGeometryKHR[totalGeometryCount] : new VkAccelerationStructureGeometryKHR[totalGeometryCount];
-            Span<uint> primitiveCounts = totalGeometryCount <= StackLimit ? stackalloc uint[totalGeometryCount] : new uint[totalGeometryCount];
-            Span<VkAccelerationStructureBuildRangeInfoKHR> ranges = totalGeometryCount <= StackLimit ? stackalloc VkAccelerationStructureBuildRangeInfoKHR[totalGeometryCount] : new VkAccelerationStructureBuildRangeInfoKHR[totalGeometryCount];
-            Span<VkAccelerationStructureBuildGeometryInfoKHR> buildInfos = builds.Length <= StackLimit ? stackalloc VkAccelerationStructureBuildGeometryInfoKHR[builds.Length] : new VkAccelerationStructureBuildGeometryInfoKHR[builds.Length];
-            Span<IntPtr> rangePointers = builds.Length <= StackLimit ? stackalloc IntPtr[builds.Length] : new IntPtr[builds.Length];
+            VkAccelerationStructureGeometryKHR[] rentedGeometries = null;
+            uint[] rentedPrimitiveCounts = null;
+            VkAccelerationStructureBuildRangeInfoKHR[] rentedRanges = null;
+            VkAccelerationStructureBuildGeometryInfoKHR[] rentedBuildInfos = null;
+            IntPtr[] rentedRangePointers = null;
 
-            var scratchAlignment = GraphicsDevice.MinAccelerationStructureScratchOffsetAlignment;
-            fixed (VkAccelerationStructureGeometryKHR* geometriesPointer = geometries)
-            fixed (VkAccelerationStructureBuildRangeInfoKHR* rangesPointer = ranges)
-            fixed (VkAccelerationStructureBuildGeometryInfoKHR* buildInfosPointer = buildInfos)
-            fixed (IntPtr* rangePointersPointer = rangePointers)
+            try
             {
-                var firstGeometry = 0;
-                for (int i = 0; i < builds.Length; i++)
+                Span<VkAccelerationStructureGeometryKHR> geometries = totalGeometryCount <= StackLimit
+                    ? stackalloc VkAccelerationStructureGeometryKHR[totalGeometryCount]
+                    : (rentedGeometries = ArrayPool<VkAccelerationStructureGeometryKHR>.Shared.Rent(totalGeometryCount)).AsSpan(0, totalGeometryCount);
+                Span<uint> primitiveCounts = totalGeometryCount <= StackLimit
+                    ? stackalloc uint[totalGeometryCount]
+                    : (rentedPrimitiveCounts = ArrayPool<uint>.Shared.Rent(totalGeometryCount)).AsSpan(0, totalGeometryCount);
+                Span<VkAccelerationStructureBuildRangeInfoKHR> ranges = totalGeometryCount <= StackLimit
+                    ? stackalloc VkAccelerationStructureBuildRangeInfoKHR[totalGeometryCount]
+                    : (rentedRanges = ArrayPool<VkAccelerationStructureBuildRangeInfoKHR>.Shared.Rent(totalGeometryCount)).AsSpan(0, totalGeometryCount);
+                Span<VkAccelerationStructureBuildGeometryInfoKHR> buildInfos = builds.Length <= StackLimit
+                    ? stackalloc VkAccelerationStructureBuildGeometryInfoKHR[builds.Length]
+                    : (rentedBuildInfos = ArrayPool<VkAccelerationStructureBuildGeometryInfoKHR>.Shared.Rent(builds.Length)).AsSpan(0, builds.Length);
+                Span<IntPtr> rangePointers = builds.Length <= StackLimit
+                    ? stackalloc IntPtr[builds.Length]
+                    : (rentedRangePointers = ArrayPool<IntPtr>.Shared.Rent(builds.Length)).AsSpan(0, builds.Length);
+
+                var scratchAlignment = GraphicsDevice.MinAccelerationStructureScratchOffsetAlignment;
+                fixed (VkAccelerationStructureGeometryKHR* geometriesPointer = geometries)
+                fixed (VkAccelerationStructureBuildRangeInfoKHR* rangesPointer = ranges)
+                fixed (VkAccelerationStructureBuildGeometryInfoKHR* buildInfosPointer = buildInfos)
+                fixed (IntPtr* rangePointersPointer = rangePointers)
                 {
-                    ref readonly var build = ref builds[i];
-                    var geometryCount = AccelerationStructure.NativeGeometryCount(in build.Inputs);
-                    AccelerationStructure.ToNative(in build.Inputs, withAddresses: true,
-                                                   geometries.Slice(firstGeometry, geometryCount), primitiveCounts.Slice(firstGeometry, geometryCount));
-                    for (int j = firstGeometry; j < firstGeometry + geometryCount; j++)
-                        ranges[j] = new VkAccelerationStructureBuildRangeInfoKHR { primitiveCount = primitiveCounts[j] };
-
-                    var scratchAddress = build.ScratchBuffer.GetDeviceAddress() + (ulong) build.ScratchOffset;
-                    if (scratchAlignment != 0 && scratchAddress % scratchAlignment != 0)
-                        throw new InvalidOperationException($"The scratch memory of an acceleration structure build must be aligned to {scratchAlignment} bytes on this device.");
-
-                    buildInfos[i] = new VkAccelerationStructureBuildGeometryInfoKHR
+                    var firstGeometry = 0;
+                    for (int i = 0; i < builds.Length; i++)
                     {
-                        sType = VkStructureType.AccelerationStructureBuildGeometryInfoKHR,
-                        type = AccelerationStructure.ToNative(build.Inputs.Level),
-                        flags = AccelerationStructure.ToNative(build.Inputs.Flags),
-                        mode = build.UpdateSource is null ? VkBuildAccelerationStructureModeKHR.Build : VkBuildAccelerationStructureModeKHR.Update,
-                        srcAccelerationStructure = build.UpdateSource?.NativeAccelerationStructure ?? VkAccelerationStructureKHR.Null,
-                        dstAccelerationStructure = build.Destination.NativeAccelerationStructure,
-                        geometryCount = (uint) geometryCount,
-                        pGeometries = geometriesPointer + firstGeometry,
-                    };
-                    buildInfos[i].scratchData.deviceAddress = scratchAddress;
-                    rangePointers[i] = (IntPtr) (rangesPointer + firstGeometry);
-                    firstGeometry += geometryCount;
-                }
+                        ref readonly var build = ref builds[i];
+                        var geometryCount = AccelerationStructure.NativeGeometryCount(in build.Inputs);
+                        AccelerationStructure.ToNative(in build.Inputs, withAddresses: true,
+                                                       geometries.Slice(firstGeometry, geometryCount), primitiveCounts.Slice(firstGeometry, geometryCount));
+                        for (int j = firstGeometry; j < firstGeometry + geometryCount; j++)
+                            ranges[j] = new VkAccelerationStructureBuildRangeInfoKHR { primitiveCount = primitiveCounts[j] };
 
-                BeginAccelerationStructureCommand();
-                GraphicsDevice.NativeDeviceApi.vkCmdBuildAccelerationStructuresKHR(NativeCommandBuffer, (uint) builds.Length, buildInfosPointer,
-                                                                                   (VkAccelerationStructureBuildRangeInfoKHR**) rangePointersPointer);
+                        var scratchAddress = build.ScratchBuffer.GetDeviceAddress() + (ulong) build.ScratchOffset;
+                        if (scratchAlignment != 0 && scratchAddress % scratchAlignment != 0)
+                            throw new InvalidOperationException($"The scratch memory of an acceleration structure build must be aligned to {scratchAlignment} bytes on this device.");
+
+                        buildInfos[i] = new VkAccelerationStructureBuildGeometryInfoKHR
+                        {
+                            sType = VkStructureType.AccelerationStructureBuildGeometryInfoKHR,
+                            type = AccelerationStructure.ToNative(build.Inputs.Level),
+                            flags = AccelerationStructure.ToNative(build.Inputs.Flags),
+                            mode = build.UpdateSource is null ? VkBuildAccelerationStructureModeKHR.Build : VkBuildAccelerationStructureModeKHR.Update,
+                            srcAccelerationStructure = build.UpdateSource?.NativeAccelerationStructure ?? VkAccelerationStructureKHR.Null,
+                            dstAccelerationStructure = build.Destination.NativeAccelerationStructure,
+                            geometryCount = (uint) geometryCount,
+                            pGeometries = geometriesPointer + firstGeometry,
+                        };
+                        buildInfos[i].scratchData.deviceAddress = scratchAddress;
+                        rangePointers[i] = (IntPtr) (rangesPointer + firstGeometry);
+                        firstGeometry += geometryCount;
+                    }
+
+                    BeginAccelerationStructureCommand();
+                    GraphicsDevice.NativeDeviceApi.vkCmdBuildAccelerationStructuresKHR(NativeCommandBuffer, (uint) builds.Length, buildInfosPointer,
+                                                                                       (VkAccelerationStructureBuildRangeInfoKHR**) rangePointersPointer);
+                }
+            }
+            finally
+            {
+                if (rentedGeometries != null) ArrayPool<VkAccelerationStructureGeometryKHR>.Shared.Return(rentedGeometries);
+                if (rentedPrimitiveCounts != null) ArrayPool<uint>.Shared.Return(rentedPrimitiveCounts);
+                if (rentedRanges != null) ArrayPool<VkAccelerationStructureBuildRangeInfoKHR>.Shared.Return(rentedRanges);
+                if (rentedBuildInfos != null) ArrayPool<VkAccelerationStructureBuildGeometryInfoKHR>.Shared.Return(rentedBuildInfos);
+                if (rentedRangePointers != null) ArrayPool<IntPtr>.Shared.Return(rentedRangePointers);
             }
         }
 
