@@ -47,7 +47,7 @@ internal sealed class SurfelTransformTable : IDisposable
         => renderMesh is not null && entries.TryGetValue(renderMesh, out var entry) && entry.Count > 1;
 
     /// <summary>Updates transform IDs and per-frame delta matrices for all enabled meshes (including skeleton bones).</summary>
-    public void Update(IReadOnlyDictionary<ModelComponent, RenderModel> renderModels, int frame)
+    public void Update(Dictionary<ModelComponent, RenderModel> renderModels, int frame)
     {
         WriteIdentity(0);
         if (renderModels is not null)
