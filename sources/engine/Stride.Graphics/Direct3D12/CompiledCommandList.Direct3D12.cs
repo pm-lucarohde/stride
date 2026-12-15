@@ -30,6 +30,8 @@ public unsafe partial struct CompiledCommandList
     ///   A list of native Direct3D 12 Descriptor Heaps for Shader Resource Views.
     /// </summary>
     internal List<ComPtr<ID3D12DescriptorHeap>> SrvHeaps;
+    /// <summary>Slices of the shared bindless+dynamic SRV heap acquired by this Command List.</summary>
+    internal List<int> SharedSrvSlices;
     /// <summary>
     ///   A list of native Direct3D 12 Descriptor Heaps for Samplers.
     /// </summary>

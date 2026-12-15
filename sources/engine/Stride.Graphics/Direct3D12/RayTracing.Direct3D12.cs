@@ -245,21 +245,437 @@ namespace Stride.Graphics
                                            BarrierMapping.ToEnhancedAccess(accessBefore), BarrierMapping.ToEnhancedAccess(accessAfter));
         }
 
-        private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState) => throw new NotSupportedException();
+        private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState)
+        {
+            boundRayTracingPipelineState = pipelineState;
+            boundPipelineState = null;
+            boundDescriptorSets = null;
+            NativeCommandList.SetPipelineState1(pipelineState.NativeStateObject);
+            NativeCommandList.SetComputeRootSignature(pipelineState.RootSignature);
+        }
 
-        private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth) => throw new NotSupportedException();
+        private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth)
+        {
+            FlushResourceBarriers();
+            var desc = new DispatchRaysDesc
+            {
+                RayGenerationShaderRecord = shaderBindingTable.RayGenerationRecord,
+                MissShaderTable = shaderBindingTable.MissTable,
+                HitGroupTable = shaderBindingTable.HitGroupTable,
+                CallableShaderTable = shaderBindingTable.CallableTable,
+                Width = (uint)width,
+                Height = (uint)height,
+                Depth = (uint)depth,
+            };
+            NativeCommandList.DispatchRays(in desc);
+        }
 
-        private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes) => throw new NotSupportedException();
+        private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes)
+        {
+            FlushResourceBarriers();
+            var scratch = shaderBindingTable.IndirectDescBuffer;
+            // Copy 12-byte (Width, Height, Depth) from caller's indirect buffer into DispatchRaysDesc tail
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+                                           D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
+                                           D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopyDest);
+            NativeCommandList.CopyBufferRegion(scratch, (ulong)ShaderBindingTable.IndirectDimensionsOffset,
+                                               indirectArgumentsBuffer.NativeResource, (ulong)offsetInBytes, 12);
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+                                           D3D12BarrierSync.Copy, D3D12BarrierSync.ExecuteIndirect,
+                                           D3D12BarrierAccess.CopyDest, D3D12BarrierAccess.IndirectArgument);
+            NativeCommandList.ExecuteIndirect(GraphicsDevice.DispatchRaysCommandSignature, 1, scratch, 0, (ID3D12Resource*)null, 0);
+        }
     }
 
-    public partial class RayTracingPipelineState
+    public unsafe partial class RayTracingPipelineState
     {
-        private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description) => throw new NotSupportedException();
+        internal const int ShaderIdentifierSize = 32;
+
+        private ID3D12StateObject* nativeStateObject;
+        private ID3D12RootSignature* nativeRootSignature;
+        private ID3D12RootSignature* nativeLocalRootSignature;
+        private int[] srvBindCountPerLayout;
+        private int[] samplerBindCountPerLayout;
+
+        internal ComPtr<ID3D12StateObject> NativeStateObject => ToComPtr(nativeStateObject);
+        internal ComPtr<ID3D12RootSignature> RootSignature => ToComPtr(nativeRootSignature);
+        internal ReadOnlySpan<int> SrvBindCountPerLayout => srvBindCountPerLayout;
+        internal ReadOnlySpan<int> SamplerBindCountPerLayout => samplerBindCountPerLayout;
+        internal int BindlessTexturesRootParam { get; private set; } = -1;
+        internal int BindlessBuffersRootParam { get; private set; } = -1;
+        internal byte[] ShaderHandles { get; private set; }
+
+        private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description)
+        {
+            var rootSig = PipelineState.BuildRootSignature(
+                GraphicsDevice, description.EffectBytecode.Reflection, description.RootSignature, allowInputAssembler: false,
+                out srvBindCountPerLayout, out samplerBindCountPerLayout,
+                out var bindlessTexParam, out var bindlessBufParam);
+            nativeRootSignature = rootSig;
+            BindlessTexturesRootParam = bindlessTexParam;
+            BindlessBuffersRootParam = bindlessBufParam;
+
+            var shaderRecordSize = description.EffectBytecode.Reflection.ShaderRecordSize;
+            if (shaderRecordSize > 0)
+                nativeLocalRootSignature = CreateShaderRecordLocalRootSignature(GraphicsDevice, shaderRecordSize);
+
+            var tempStrings = new List<nint>();
+            nint AllocWide(string text)
+            {
+                if (string.IsNullOrEmpty(text))
+                    return 0;
+                var ptr = Marshal.StringToHGlobalUni(text);
+                tempStrings.Add(ptr);
+                return ptr;
+            }
+
+            var libraryBytes = description.EffectBytecode.Stages[0].Data;
+            var hitGroupIndices = new List<int>();
+            var groupExportNames = new string[description.ShaderGroups.Length];
+            for (int i = 0; i < description.ShaderGroups.Length; i++)
+            {
+                ref readonly var g = ref description.ShaderGroups[i];
+                if (g.Type == RayTracingShaderGroupType.General)
+                {
+                    groupExportNames[i] = g.GeneralShader;
+                }
+                else
+                {
+                    groupExportNames[i] = $"__stride_hitgroup_{i}";
+                    hitGroupIndices.Add(i);
+                }
+            }
+
+            try
+            {
+                var hitGroupDescs = new HitGroupDesc[hitGroupIndices.Count];
+                for (int h = 0; h < hitGroupIndices.Count; h++)
+                {
+                    var groupIndex = hitGroupIndices[h];
+                    ref readonly var g = ref description.ShaderGroups[groupIndex];
+                    hitGroupDescs[h] = new HitGroupDesc
+                    {
+                        HitGroupExport = (char*)AllocWide(groupExportNames[groupIndex]),
+                        Type = g.Type == RayTracingShaderGroupType.ProceduralHitGroup ? HitGroupType.ProceduralPrimitive : HitGroupType.Triangles,
+                        ClosestHitShaderImport = (char*)AllocWide(g.ClosestHitShader),
+                        AnyHitShaderImport = (char*)AllocWide(g.AnyHitShader),
+                        IntersectionShaderImport = (char*)AllocWide(g.IntersectionShader),
+                    };
+                }
+
+                fixed (byte* pLibrary = libraryBytes)
+                fixed (HitGroupDesc* pHitGroups = hitGroupDescs)
+                {
+                    var dxilLibrary = new DxilLibraryDesc
+                    {
+                        DXILLibrary = new Silk.NET.Direct3D12.ShaderBytecode
+                        {
+                            PShaderBytecode = pLibrary,
+                            BytecodeLength = (nuint)libraryBytes.Length,
+                        },
+                        NumExports = 0,
+                        PExports = null,
+                    };
+                    var shaderConfig = new RaytracingShaderConfig
+                    {
+                        MaxPayloadSizeInBytes = (uint)Math.Max(MaxPayloadSize, 4),
+                        MaxAttributeSizeInBytes = (uint)Math.Max(MaxAttributeSize, 8),
+                    };
+                    var pipelineConfig = new RaytracingPipelineConfig
+                    {
+                        MaxTraceRecursionDepth = (uint)MaxRayRecursionDepth,
+                    };
+                    var globalRootSig = new GlobalRootSignature
+                    {
+                        PGlobalRootSignature = nativeRootSignature,
+                    };
+                    var localRootSig = new LocalRootSignature
+                    {
+                        PLocalRootSignature = nativeLocalRootSignature,
+                    };
+
+                    var subobjectCount = 4 + hitGroupDescs.Length + (nativeLocalRootSignature != null ? 1 : 0);
+                    var subobjects = stackalloc StateSubobject[subobjectCount];
+                    int s = 0;
+                    subobjects[s++] = new StateSubobject { Type = StateSubobjectType.DxilLibrary, PDesc = &dxilLibrary };
+                    for (int h = 0; h < hitGroupDescs.Length; h++)
+                        subobjects[s++] = new StateSubobject { Type = StateSubobjectType.HitGroup, PDesc = &pHitGroups[h] };
+                    subobjects[s++] = new StateSubobject { Type = StateSubobjectType.RaytracingShaderConfig, PDesc = &shaderConfig };
+                    subobjects[s++] = new StateSubobject { Type = StateSubobjectType.RaytracingPipelineConfig, PDesc = &pipelineConfig };
+                    subobjects[s++] = new StateSubobject { Type = StateSubobjectType.GlobalRootSignature, PDesc = &globalRootSig };
+                    if (nativeLocalRootSignature != null)
+                        subobjects[s++] = new StateSubobject { Type = StateSubobjectType.LocalRootSignature, PDesc = &localRootSig };
+
+                    var stateObjectDesc = new StateObjectDesc
+                    {
+                        Type = StateObjectType.RaytracingPipeline,
+                        NumSubobjects = (uint)subobjectCount,
+                        PSubobjects = subobjects,
+                    };
+                    HResult result = GraphicsDevice.NativeDevice5.CreateStateObject(in stateObjectDesc, out ComPtr<ID3D12StateObject> stateObject);
+                    if (result.IsFailure)
+                        result.Throw();
+                    nativeStateObject = stateObject;
+                }
+
+                HResult propsHr = nativeStateObject->QueryInterface(out ComPtr<ID3D12StateObjectProperties> props);
+                if (propsHr.IsFailure)
+                    propsHr.Throw();
+                try
+                {
+                    ShaderHandles = new byte[ShaderGroupCount * ShaderIdentifierSize];
+                    for (int i = 0; i < ShaderGroupCount; i++)
+                    {
+                        void* idPtr = props.GetShaderIdentifier(groupExportNames[i]);
+                        if (idPtr is null)
+                            throw new InvalidOperationException($"Ray tracing shader export '{groupExportNames[i]}' was not found in the DXR state object.");
+                        new ReadOnlySpan<byte>(idPtr, ShaderIdentifierSize).CopyTo(ShaderHandles.AsSpan(i * ShaderIdentifierSize, ShaderIdentifierSize));
+                    }
+                }
+                finally
+                {
+                    props.Dispose();
+                }
+            }
+            catch
+            {
+                OnDestroyed(immediately: true);
+                throw;
+            }
+            finally
+            {
+                foreach (var ptr in tempStrings)
+                    Marshal.FreeHGlobal(ptr);
+            }
+        }
+
+        protected internal override void OnDestroyed(bool immediately = false)
+        {
+            if (immediately)
+            {
+                SafeRelease(ref nativeStateObject);
+                SafeRelease(ref nativeRootSignature);
+                SafeRelease(ref nativeLocalRootSignature);
+            }
+            else
+            {
+                if (nativeStateObject is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)nativeStateObject));
+                if (nativeRootSignature is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr(nativeRootSignature));
+                if (nativeLocalRootSignature is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr(nativeLocalRootSignature));
+                nativeStateObject = null;
+                nativeRootSignature = null;
+                nativeLocalRootSignature = null;
+            }
+            base.OnDestroyed(immediately);
+        }
+
+        // Binds inline SBT record bytes right after the 32-byte shader identifier to cbuffer register(b0, space30)
+        private static ComPtr<ID3D12RootSignature> CreateShaderRecordLocalRootSignature(GraphicsDevice device, int byteSize)
+        {
+            var rootParam = new RootParameter1
+            {
+                ParameterType = RootParameterType.Type32BitConstants,
+                ShaderVisibility = ShaderVisibility.All,
+                Constants = new RootConstants
+                {
+                    ShaderRegister = 0,
+                    RegisterSpace = 30,
+                    Num32BitValues = (uint)((byteSize + 3) / 4),
+                },
+            };
+            var desc = new RootSignatureDesc1
+            {
+                Flags = RootSignatureFlags.LocalRootSignature,
+                NumParameters = 1,
+                PParameters = &rootParam,
+            };
+            var versioned = new VersionedRootSignatureDesc(D3DRootSignatureVersion.Version11, desc11: desc);
+            using ComPtr<ID3D10Blob> bytes = default;
+            using ComPtr<ID3D10Blob> errors = default;
+            HResult hr = device.NativeDevice.QueryInterface(out ComPtr<ID3D12DeviceConfiguration> config);
+            if (hr.IsSuccess)
+            {
+                hr = config.SerializeVersionedRootSignature(in versioned, ref bytes.GetPinnableReference(), ref errors.GetPinnableReference());
+                config.Dispose();
+            }
+            else
+            {
+                hr = D3D12.GetApi().SerializeVersionedRootSignature(in versioned, ref bytes.GetPinnableReference(), ref errors.GetPinnableReference());
+            }
+            if (hr.IsFailure)
+                hr.Throw();
+            hr = device.NativeDevice.CreateRootSignature(0, bytes.GetBufferPointer(), bytes.GetBufferSize(), out ComPtr<ID3D12RootSignature> localSig);
+            if (hr.IsFailure)
+                hr.Throw();
+            return localSig;
+        }
     }
 
-    public partial class ShaderBindingTable
+    public unsafe partial class ShaderBindingTable
     {
-        private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description) => throw new NotSupportedException();
+        private const int RecordAlignment = 32;
+        private const int TableAlignment = 64;
+        internal static readonly int IndirectDimensionsOffset = (int)Marshal.OffsetOf<DispatchRaysDesc>(nameof(DispatchRaysDesc.Width));
+
+        private ID3D12Resource* indirectDescBuffer;
+
+        internal GpuVirtualAddressRange RayGenerationRecord { get; private set; }
+        internal GpuVirtualAddressRangeAndStride MissTable { get; private set; }
+        internal GpuVirtualAddressRangeAndStride HitGroupTable { get; private set; }
+        internal GpuVirtualAddressRangeAndStride CallableTable { get; private set; }
+        internal ID3D12Resource* IndirectDescBuffer => indirectDescBuffer;
+
+        private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description)
+        {
+            var handleSize = RayTracingPipelineState.ShaderIdentifierSize;
+            var rayGenStride = MathUtil.AlignUp(handleSize + description.RayGeneration.InlineData.Length, RecordAlignment);
+            var missStride = SectionStride(handleSize, description.MissRecords);
+            var hitStride = SectionStride(handleSize, description.HitGroupRecords);
+            var callableStride = SectionStride(handleSize, description.CallableRecords);
+
+            var rayGenOffset = 0;
+            var missOffset = MathUtil.AlignUp(rayGenOffset + rayGenStride, TableAlignment);
+            var missSize = missStride * (description.MissRecords?.Length ?? 0);
+            var hitOffset = MathUtil.AlignUp(missOffset + missSize, TableAlignment);
+            var hitSize = hitStride * (description.HitGroupRecords?.Length ?? 0);
+            var callableOffset = MathUtil.AlignUp(hitOffset + hitSize, TableAlignment);
+            var callableSize = callableStride * (description.CallableRecords?.Length ?? 0);
+            var totalSize = Math.Max(callableOffset + callableSize, TableAlignment);
+
+            var heap = new HeapProperties { Type = HeapType.Upload };
+            var desc = new ResourceDesc
+            {
+                Dimension = ResourceDimension.Buffer,
+                Alignment = D3D12.DefaultResourcePlacementAlignment,
+                Width = (ulong)MathUtil.AlignUp(totalSize, D3D12.DefaultResourcePlacementAlignment),
+                Height = 1,
+                DepthOrArraySize = 1,
+                MipLevels = 1,
+                Format = Format.FormatUnknown,
+                SampleDesc = { Count = 1, Quality = 0 },
+                Layout = TextureLayout.LayoutRowMajor,
+                Flags = ResourceFlags.None,
+            };
+            HResult result = GraphicsDevice.NativeDevice.CreateCommittedResource(
+                in heap, HeapFlags.None, in desc, ResourceStates.GenericRead, pOptimizedClearValue: null,
+                out ComPtr<ID3D12Resource> resource);
+            if (result.IsFailure)
+                result.Throw();
+
+            void* mapped = null;
+            result = resource.Map(0, ref Unsafe.NullRef<D3D12Range>(), ref mapped);
+            if (result.IsFailure)
+            {
+                resource.Dispose();
+                result.Throw();
+            }
+            var dst = new Span<byte>(mapped, totalSize);
+            dst.Clear();
+            WriteRecord(dst, rayGenOffset, in description.RayGeneration, PipelineState.ShaderHandles, handleSize);
+            WriteSection(dst, missOffset, missStride, description.MissRecords, PipelineState.ShaderHandles, handleSize);
+            WriteSection(dst, hitOffset, hitStride, description.HitGroupRecords, PipelineState.ShaderHandles, handleSize);
+            WriteSection(dst, callableOffset, callableStride, description.CallableRecords, PipelineState.ShaderHandles, handleSize);
+            resource.Unmap(0, ref Unsafe.NullRef<D3D12Range>());
+
+            SetNativeDeviceChild(resource.AsDeviceChild());
+            var baseAddr = resource.GetGPUVirtualAddress();
+            RayGenerationRecord = new GpuVirtualAddressRange { StartAddress = baseAddr + (ulong)rayGenOffset, SizeInBytes = (ulong)rayGenStride };
+            MissTable = missSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)missOffset, SizeInBytes = (ulong)missSize, StrideInBytes = (ulong)missStride } : default;
+            HitGroupTable = hitSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)hitOffset, SizeInBytes = (ulong)hitSize, StrideInBytes = (ulong)hitStride } : default;
+            CallableTable = callableSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)callableOffset, SizeInBytes = (ulong)callableSize, StrideInBytes = (ulong)callableStride } : default;
+
+            // Default-heap DispatchRaysDesc pre-filled with SBT addresses so DispatchRaysIndirect only copies 12 bytes
+            CreateIndirectDescBuffer();
+        }
+
+        private void CreateIndirectDescBuffer()
+        {
+            var defaultHeap = new HeapProperties { Type = HeapType.Default };
+            var desc = new ResourceDesc
+            {
+                Dimension = ResourceDimension.Buffer,
+                Alignment = D3D12.DefaultResourcePlacementAlignment,
+                Width = (ulong)MathUtil.AlignUp(sizeof(DispatchRaysDesc), D3D12.DefaultResourcePlacementAlignment),
+                Height = 1,
+                DepthOrArraySize = 1,
+                MipLevels = 1,
+                Format = Format.FormatUnknown,
+                SampleDesc = { Count = 1, Quality = 0 },
+                Layout = TextureLayout.LayoutRowMajor,
+                Flags = ResourceFlags.None,
+            };
+            HResult hr = GraphicsDevice.NativeDevice.CreateCommittedResource(
+                in defaultHeap, HeapFlags.None, in desc, ResourceStates.Common, pOptimizedClearValue: null,
+                out ComPtr<ID3D12Resource> buffer);
+            if (hr.IsFailure)
+                hr.Throw();
+
+            var template = new DispatchRaysDesc
+            {
+                RayGenerationShaderRecord = RayGenerationRecord,
+                MissShaderTable = MissTable,
+                HitGroupTable = HitGroupTable,
+                CallableShaderTable = CallableTable,
+                Width = 1,
+                Height = 1,
+                Depth = 1,
+            };
+            var uploadPtr = GraphicsDevice.AllocateUploadBuffer(sizeof(DispatchRaysDesc), out var uploadRes, out var uploadOff, out var lease);
+            *(DispatchRaysDesc*)uploadPtr = template;
+            lock (GraphicsDevice.NativeCopyCommandListLock)
+            {
+                GraphicsDevice.ResetCopyCommandList();
+                GraphicsDevice.NativeCopyCommandList.CopyBufferRegion(buffer, 0, uploadRes, (ulong)uploadOff, (ulong)sizeof(DispatchRaysDesc));
+                hr = GraphicsDevice.NativeCopyCommandList.Close();
+                if (hr.IsFailure)
+                    hr.Throw();
+                GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+            }
+            GraphicsDevice.ReleaseUploadBuffer(lease);
+            indirectDescBuffer = buffer;
+        }
+
+        protected internal override void OnDestroyed(bool immediately = false)
+        {
+            if (immediately)
+            {
+                SafeRelease(ref indirectDescBuffer);
+            }
+            else if (indirectDescBuffer is not null)
+            {
+                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)indirectDescBuffer));
+                indirectDescBuffer = null;
+            }
+            base.OnDestroyed(immediately);
+        }
+
+        private static int SectionStride(int handleSize, ShaderBindingTableRecord[] records)
+        {
+            if (records is not { Length: > 0 })
+                return 0;
+            var maxData = 0;
+            for (int i = 0; i < records.Length; i++)
+                maxData = Math.Max(maxData, records[i].InlineData.Length);
+            return MathUtil.AlignUp(handleSize + maxData, RecordAlignment);
+        }
+
+        private static void WriteSection(Span<byte> dst, int offset, int stride, ShaderBindingTableRecord[] records, byte[] handles, int handleSize)
+        {
+            if (records is null)
+                return;
+            for (int i = 0; i < records.Length; i++)
+                WriteRecord(dst, offset + i * stride, in records[i], handles, handleSize);
+        }
+
+        private static void WriteRecord(Span<byte> dst, int offset, in ShaderBindingTableRecord record, byte[] handles, int handleSize)
+        {
+            handles.AsSpan(record.GroupIndex * handleSize, handleSize).CopyTo(dst.Slice(offset, handleSize));
+            if (!record.InlineData.IsEmpty)
+                record.InlineData.Span.CopyTo(dst.Slice(offset + handleSize, record.InlineData.Length));
+        }
     }
 }
 

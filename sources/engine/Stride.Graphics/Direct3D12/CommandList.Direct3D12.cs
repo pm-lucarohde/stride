@@ -29,6 +29,7 @@ namespace Stride.Graphics
     {
         // Descriptor heap for Shader Resource Views (SRV), Constant Buffers (CBV), and Unordered Access Views (UAV)
         private DescriptorHeapWrapper srvHeap;
+        private int srvSliceBase = -1;
         private int srvHeapOffset = GraphicsDevice.SrvHeapSize;
 
         // Descriptor heap for Samplers
@@ -36,6 +37,7 @@ namespace Stride.Graphics
         private int samplerHeapOffset = GraphicsDevice.SamplerHeapSize;
 
         private PipelineState boundPipelineState;
+        private RayTracingPipelineState boundRayTracingPipelineState;
         private DescriptorSet[] boundDescriptorSets;
         // Set on the native Command List since its last reset, for a flush to set them again on the next one
         private int? boundStencilReference;
@@ -87,7 +89,7 @@ namespace Stride.Graphics
 
         private ComPtr<ID3D12GraphicsCommandList7> NativeCommandList => OpenCommandList.NativeCommandList;
 
-        private bool IsComputePipelineStateBound => boundPipelineState?.IsCompute is true;
+        private bool IsComputePipelineStateBound => boundPipelineState?.IsCompute is true || boundRayTracingPipelineState is not null;
 
 
         /// <summary>
@@ -115,7 +117,18 @@ namespace Stride.Graphics
             // Release current active heaps
             if (srvHeap.Heap.IsNotNull())
             {
-                srvHeap.Heap.Release();
+                if (GraphicsDevice.HasSharedSrvHeap)
+                {
+                    if (srvSliceBase >= 0)
+                    {
+                        GraphicsDevice.RecycleSharedSrvSlice(0, srvSliceBase);
+                        srvSliceBase = -1;
+                    }
+                }
+                else
+                {
+                    srvHeap.Heap.Release();
+                }
                 srvHeap.Heap = default;
             }
             if (samplerHeap.Heap.IsNotNull())
@@ -130,6 +143,12 @@ namespace Stride.Graphics
                 foreach (var heap in currentCommandList.SrvHeaps)
                     heap.Release();
                 currentCommandList.SrvHeaps.Clear();
+            }
+            if (currentCommandList.SharedSrvSlices is not null)
+            {
+                foreach (var slice in currentCommandList.SharedSrvSlices)
+                    GraphicsDevice.RecycleSharedSrvSlice(0, slice);
+                currentCommandList.SharedSrvSlices.Clear();
             }
             if (currentCommandList.SamplerHeaps is not null)
             {
@@ -185,6 +204,7 @@ namespace Stride.Graphics
 
             currentCommandList.Builder = this;
             currentCommandList.SrvHeaps = GraphicsDevice.DescriptorHeapLists.Acquire();
+            currentCommandList.SharedSrvSlices = GraphicsDevice.SharedSrvSliceLists.Acquire();
             currentCommandList.SamplerHeaps = GraphicsDevice.DescriptorHeapLists.Acquire();
             currentCommandList.StagingResources = GraphicsDevice.StagingResourceLists.Acquire();
             currentCommandList.RecordedTransitions = GraphicsDevice.RecordedTransitionLists.Acquire();
@@ -194,6 +214,7 @@ namespace Stride.Graphics
             ResetCommandList();
 
             boundPipelineState = null;
+            boundRayTracingPipelineState = null;
             boundDescriptorSets = null;
             boundStencilReference = null;
             boundBlendFactor = null;
@@ -507,6 +528,7 @@ namespace Stride.Graphics
                     NativeCommandList.SetGraphicsRootSignature(pipelineState.RootSignature);
 
                 boundPipelineState = pipelineState;
+                boundRayTracingPipelineState = null;
                 boundDescriptorSets = null;
                 NativeCommandList.IASetPrimitiveTopology(pipelineState.PrimitiveTopology);
             }
@@ -916,6 +938,11 @@ namespace Stride.Graphics
                 srvMapping.Clear();
             }
 
+            var srvBindCounts = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.SrvBindCountPerLayout : boundPipelineState.SrvBindCountPerLayout;
+            var samplerBindCounts = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.SamplerBindCountPerLayout : boundPipelineState.SamplerBindCountPerLayout;
+            var bindlessTexturesRootParam = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.BindlessTexturesRootParam : boundPipelineState.BindlessTexturesRootParam;
+            var bindlessBuffersRootParam = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.BindlessBuffersRootParam : boundPipelineState.BindlessBuffersRootParam;
+
         RestartWithNewHeap:
             var descriptorTableIndex = 0;
 
@@ -924,8 +951,8 @@ namespace Stride.Graphics
                 // Find what is already mapped
                 scoped ref var descriptorSet = ref descriptorSets[i];
 
-                var srvBindCount = boundPipelineState.SrvBindCountPerLayout[i];
-                var samplerBindCount = boundPipelineState.SamplerBindCountPerLayout[i];
+                var srvBindCount = srvBindCounts[i];
+                var samplerBindCount = samplerBindCounts[i];
 
                 // Descriptors for SRVs, UAVs, and CBVs
                 if (srvBindCount > 0 && descriptorSet.SrvStart.Ptr != 0)
@@ -940,21 +967,23 @@ namespace Stride.Graphics
                         {
                             ResetSrvHeap(createNewHeap: true);
 
-                            NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
+                            if (!GraphicsDevice.HasSharedSrvHeap)
+                                NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
                             goto RestartWithNewHeap;
                         }
 
                         descriptorSet.RefreshStaleDescriptors();
 
                         // Copy
+                        var slotOffset = (srvSliceBase >= 0 ? srvSliceBase : 0) + srvHeapOffset;
                         var destHandle = new CpuDescriptorHandle(srvHeap.CPUDescriptorHandleForHeapStart.Ptr +
-                                                                 (nuint) (srvHeapOffset * GraphicsDevice.SrvHandleIncrementSize));
+                                                                 (nuint) (slotOffset * GraphicsDevice.SrvHandleIncrementSize));
 
                         NativeDevice.CopyDescriptorsSimple((uint) srvCount, destHandle, descriptorSet.SrvStart, DescriptorHeapType.CbvSrvUav);
 
                         // Store mapping
                         gpuSrvStart = new GpuDescriptorHandle(srvHeap.GPUDescriptorHandleForHeapStart.Ptr +
-                                                              (nuint) (srvHeapOffset * GraphicsDevice.SrvHandleIncrementSize));
+                                                              (nuint) (slotOffset * GraphicsDevice.SrvHandleIncrementSize));
 
                         srvMapping.Add((descriptorSet.SrvStart.Ptr, descriptorSet.PoolResetCount), gpuSrvStart);
 
@@ -1023,6 +1052,21 @@ namespace Stride.Graphics
                     }
                 }
             }
+
+            if (bindlessTexturesRootParam >= 0)
+            {
+                var bindless = GraphicsDevice.BindlessResources;
+                if (IsComputePipelineStateBound)
+                {
+                    NativeCommandList.SetComputeRootDescriptorTable((uint)bindlessTexturesRootParam, bindless.TextureGpuHandle);
+                    NativeCommandList.SetComputeRootDescriptorTable((uint)bindlessBuffersRootParam, bindless.BufferGpuHandle);
+                }
+                else
+                {
+                    NativeCommandList.SetGraphicsRootDescriptorTable((uint)bindlessTexturesRootParam, bindless.TextureGpuHandle);
+                    NativeCommandList.SetGraphicsRootDescriptorTable((uint)bindlessBuffersRootParam, bindless.BufferGpuHandle);
+                }
+            }
         }
 
         /// <summary>
@@ -1059,6 +1103,28 @@ namespace Stride.Graphics
         /// </remarks>
         private void ResetSrvHeap(bool createNewHeap)
         {
+            if (GraphicsDevice.HasSharedSrvHeap)
+            {
+                if (srvSliceBase >= 0)
+                {
+                    OpenCommandList.SharedSrvSlices.Add(srvSliceBase);
+                    srvSliceBase = -1;
+                }
+                if (createNewHeap)
+                {
+                    srvHeap = GraphicsDevice.SharedSrvHeap;
+                    srvSliceBase = GraphicsDevice.AcquireSharedSrvSlice();
+                    srvHeapOffset = 0;
+                    srvMapping.Clear();
+                }
+                else
+                {
+                    srvHeap.Heap = default;
+                }
+                descriptorHeaps[0] = srvHeap.Heap;
+                return;
+            }
+
             // If there is currently a heap, recycle it
             if (srvHeap.Heap.IsNotNull())
             {
@@ -1605,18 +1671,20 @@ namespace Stride.Graphics
                 {
                     ResetSrvHeap(createNewHeap: true);
 
-                    NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
+                    if (!GraphicsDevice.HasSharedSrvHeap)
+                        NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
                 }
 
                 // Copy
+                var slotOffset = (srvSliceBase >= 0 ? srvSliceBase : 0) + srvHeapOffset;
                 var destHandle = new CpuDescriptorHandle(srvHeap.CPUDescriptorHandleForHeapStart.Ptr +
-                                                         (nuint) (srvHeapOffset * GraphicsDevice.SrvHandleIncrementSize));
+                                                         (nuint) (slotOffset * GraphicsDevice.SrvHandleIncrementSize));
 
                 NativeDevice.CopyDescriptorsSimple((uint) srvCount, destHandle, cpuHandle, DescriptorHeapType.CbvSrvUav);
 
                 // Store mapping
                 resultGpuHandle = new GpuDescriptorHandle(srvHeap.GPUDescriptorHandleForHeapStart.Ptr +
-                                                          (nuint) (srvHeapOffset * GraphicsDevice.SrvHandleIncrementSize));
+                                                          (nuint) (slotOffset * GraphicsDevice.SrvHandleIncrementSize));
 
                 srvMapping.Add((cpuHandle.Ptr, 0), resultGpuHandle);
 

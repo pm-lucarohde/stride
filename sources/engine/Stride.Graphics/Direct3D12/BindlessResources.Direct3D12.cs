@@ -4,21 +4,56 @@
 #if STRIDE_GRAPHICS_API_DIRECT3D12
 
 using System;
+using System.Threading;
+using Silk.NET.Direct3D12;
 
 namespace Stride.Graphics;
 
-// No bindless tables on this backend yet: Features.BindlessTier is None, so GraphicsDevice.BindlessResources throws first
-public sealed partial class BindlessResources
+public sealed unsafe partial class BindlessResources
 {
-    private partial void InitializeImpl() => throw new NotSupportedException();
+    /// <summary>Register spaces matching Vulkan descriptor sets 1 (textures) and 2 (buffers).</summary>
+    internal const uint TextureRegisterSpace = 1, BufferRegisterSpace = 2;
 
-    private partial void WriteTextureImpl(int index, Texture texture) => throw new NotSupportedException();
+    private CpuDescriptorHandle textureCpuStart;
+    private CpuDescriptorHandle bufferCpuStart;
 
-    private partial void WriteBufferImpl(int index, Buffer buffer) => throw new NotSupportedException();
+    internal GpuDescriptorHandle TextureGpuHandle { get; private set; }
 
-    private partial ulong GetNextFrameFenceImpl() => throw new NotSupportedException();
+    internal GpuDescriptorHandle BufferGpuHandle { get; private set; }
 
-    private partial void DestroyImpl() { }
+    private partial void InitializeImpl()
+    {
+        if (!GraphicsDevice.HasSharedSrvHeap)
+            throw new NotSupportedException("Bindless resource tables require a shared shader-visible CBV/SRV/UAV descriptor heap.");
+
+        textureCpuStart = GraphicsDevice.BindlessTextureCpuStart;
+        bufferCpuStart = GraphicsDevice.BindlessBufferCpuStart;
+        TextureGpuHandle = GraphicsDevice.BindlessTextureGpuStart;
+        BufferGpuHandle = GraphicsDevice.BindlessBufferGpuStart;
+    }
+
+    private partial void WriteTextureImpl(int index, Texture texture)
+    {
+        var dest = new CpuDescriptorHandle(textureCpuStart.Ptr + (nuint)(index * GraphicsDevice.SrvHandleIncrementSize));
+        GraphicsDevice.NativeDevice.CopyDescriptorsSimple(1, dest, texture.NativeShaderResourceView, DescriptorHeapType.CbvSrvUav);
+    }
+
+    private partial void WriteBufferImpl(int index, Buffer buffer)
+    {
+        var dest = new CpuDescriptorHandle(bufferCpuStart.Ptr + (nuint)(index * GraphicsDevice.SrvHandleIncrementSize));
+        GraphicsDevice.NativeDevice.CopyDescriptorsSimple(1, dest, buffer.NativeShaderResourceView, DescriptorHeapType.CbvSrvUav);
+    }
+
+    private partial ulong GetNextFrameFenceImpl() => Volatile.Read(ref GraphicsDevice.FrameFence.NextFenceValue);
+
+    private partial void DestroyImpl()
+    {
+        // The shared shader-visible heap is owned and released by GraphicsDevice
+        textureCpuStart = default;
+        bufferCpuStart = default;
+        TextureGpuHandle = default;
+        BufferGpuHandle = default;
+    }
 }
 
 #endif

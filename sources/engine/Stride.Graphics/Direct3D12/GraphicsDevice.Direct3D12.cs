@@ -74,6 +74,7 @@ namespace Stride.Graphics
         ///   Concurrent pool for lists of native Direct3D 12 Descriptor Heaps.
         /// </summary>
         internal readonly ConcurrentPool<List<ComPtr<ID3D12DescriptorHeap>>> DescriptorHeapLists = new(() => []);
+        internal readonly ConcurrentPool<List<int>> SharedSrvSliceLists = new(() => []);
 
         private bool simulateReset = false;
         private bool deviceRemovedLogged;
@@ -137,6 +138,10 @@ namespace Stride.Graphics
         private ID3D12CommandSignature* drawCommandSignature;
         private ID3D12CommandSignature* drawIndexedCommandSignature;
         private ID3D12CommandSignature* dispatchCommandSignature;
+        private ID3D12CommandSignature* dispatchRaysCommandSignature;
+
+        /// <summary>Gets the indirect command signature for <see cref="CommandList.DispatchRaysIndirect"/>.</summary>
+        internal ComPtr<ID3D12CommandSignature> DispatchRaysCommandSignature => ToComPtr(dispatchRaysCommandSignature);
 
         /// <summary>
         ///   Gets the Command Signature of <see cref="CommandList.DrawInstanced(Buffer, int)"/>.
@@ -174,6 +179,46 @@ namespace Stride.Graphics
         ///   Represents the size, in bytes, of the resource heap dedicated to Shader Resource Views.
         /// </summary>
         internal const int SrvHeapSize = 2048;
+        internal const int SharedDynamicSliceCount = 64;
+
+        private ID3D12DescriptorHeap* sharedSrvHeap;
+        private readonly object sharedSrvSliceLock = new();
+        private readonly Stack<int> freeSharedSrvSlices = new();
+        private readonly Queue<(ulong FenceValue, int SliceOffset)> pendingSharedSrvSlices = new();
+
+        internal bool HasSharedSrvHeap => sharedSrvHeap != null;
+        internal ComPtr<ID3D12DescriptorHeap> SharedSrvHeap => ToComPtr(sharedSrvHeap);
+        internal CpuDescriptorHandle BindlessTextureCpuStart { get; private set; }
+        internal GpuDescriptorHandle BindlessTextureGpuStart { get; private set; }
+        internal CpuDescriptorHandle BindlessBufferCpuStart { get; private set; }
+        internal GpuDescriptorHandle BindlessBufferGpuStart { get; private set; }
+
+        internal int AcquireSharedSrvSlice()
+        {
+            lock (sharedSrvSliceLock)
+            {
+                var completed = CommandListFence.Fence.GetCompletedValue();
+                while (pendingSharedSrvSlices.Count > 0 && pendingSharedSrvSlices.Peek().FenceValue <= completed)
+                    freeSharedSrvSlices.Push(pendingSharedSrvSlices.Dequeue().SliceOffset);
+
+                if (freeSharedSrvSlices.Count > 0)
+                    return freeSharedSrvSlices.Pop();
+
+                if (pendingSharedSrvSlices.Count > 0)
+                {
+                    var oldest = pendingSharedSrvSlices.Dequeue();
+                    CommandListFence.WaitForFenceCPUInternal(oldest.FenceValue);
+                    return oldest.SliceOffset;
+                }
+                throw new InvalidOperationException("No shared SRV heap slices are available.");
+            }
+        }
+
+        internal void RecycleSharedSrvSlice(ulong fenceValue, int sliceOffset)
+        {
+            lock (sharedSrvSliceLock)
+                pendingSharedSrvSlices.Enqueue((fenceValue, sliceOffset));
+        }
         /// <summary>
         ///   Represents the size, in bytes, of the resource heap dedicated to Samplers.
         /// </summary>
@@ -349,6 +394,7 @@ namespace Stride.Graphics
             {
                 FrameFence.WaitForFenceCPUInternal(FrameFence.NextFenceValue - (ulong)MaxFramesInFlight);
                 FrameTemporaryResources.ReleaseCompleted(FrameFence);
+                ReleaseRemovedBindlessIndices(FrameFence.Fence.GetCompletedValue());
             }
 
             // The temporary resources of the copies the GPU finished, such as those of staging textures with initial data
@@ -434,7 +480,37 @@ namespace Stride.Graphics
         /// <summary>
         ///   Initializes the platform-specific features of the Graphics Device once it has been fully initialized.
         /// </summary>
-        private unsafe partial void InitializePostFeatures() { }
+        private unsafe partial void InitializePostFeatures()
+        {
+            if (Features.BindlessTier == BindlessTier.None)
+                return;
+
+            var textureCount = Features.MaxBindlessSampledTextureCount;
+            var bufferCount = BindlessResources.GetTableCapacity(Features.GpuBindless.MaxBufferCount);
+            var dynamicBase = textureCount + bufferCount;
+            var totalDescriptors = dynamicBase + SharedDynamicSliceCount * SrvHeapSize;
+
+            var heapDesc = new DescriptorHeapDesc
+            {
+                Type = DescriptorHeapType.CbvSrvUav,
+                NumDescriptors = (uint)totalDescriptors,
+                Flags = DescriptorHeapFlags.ShaderVisible,
+            };
+            HResult result = nativeDevice->CreateDescriptorHeap(in heapDesc, out ComPtr<ID3D12DescriptorHeap> heap);
+            if (result.IsFailure)
+                result.Throw();
+
+            sharedSrvHeap = heap;
+            var cpuStart = heap.GetCPUDescriptorHandleForHeapStart();
+            var gpuStart = heap.GetGPUDescriptorHandleForHeapStart();
+            BindlessTextureCpuStart = cpuStart;
+            BindlessTextureGpuStart = gpuStart;
+            BindlessBufferCpuStart = new CpuDescriptorHandle(cpuStart.Ptr + (nuint)(textureCount * SrvHandleIncrementSize));
+            BindlessBufferGpuStart = new GpuDescriptorHandle(gpuStart.Ptr + (ulong)(textureCount * SrvHandleIncrementSize));
+
+            for (int i = SharedDynamicSliceCount - 1; i >= 0; i--)
+                freeSharedSrvSlices.Push(dynamicBase + i * SrvHeapSize);
+        }
 
         private partial string GetRendererName() => rendererName;
 
@@ -665,6 +741,8 @@ namespace Stride.Graphics
             drawCommandSignature = CreateCommandSignature(IndirectArgumentType.Draw, (uint) sizeof(DrawArguments));
             drawIndexedCommandSignature = CreateCommandSignature(IndirectArgumentType.DrawIndexed, (uint) sizeof(DrawIndexedArguments));
             dispatchCommandSignature = CreateCommandSignature(IndirectArgumentType.Dispatch, (uint) sizeof(DispatchArguments));
+            if (nativeDevice5 != null)
+                dispatchRaysCommandSignature = CreateCommandSignature(IndirectArgumentType.DispatchRays, (uint) sizeof(DispatchRaysDesc));
 
             // Fences for next frame and resource cleaning
             FrameFence = new FenceHelper(this);
@@ -948,6 +1026,7 @@ namespace Stride.Graphics
         internal void ReleaseTemporaryResources()
         {
             FrameTemporaryResources.ReleaseCompleted(FrameFence);
+            ReleaseRemovedBindlessIndices(FrameFence.Fence.GetCompletedValue());
             CopyTemporaryResources.ReleaseCompleted(CopyFence);
         }
 
@@ -1016,6 +1095,12 @@ namespace Stride.Graphics
             SafeRelease(ref drawCommandSignature);
             SafeRelease(ref drawIndexedCommandSignature);
             SafeRelease(ref dispatchCommandSignature);
+            SafeRelease(ref dispatchRaysCommandSignature);
+
+            DestroyBindlessResources();
+            SafeRelease(ref sharedSrvHeap);
+            freeSharedSrvSlices.Clear();
+            pendingSharedSrvSlices.Clear();
             SafeRelease(ref nativeDevice5);
 
             SafeRelease(ref nativeUploadBuffer);
@@ -1435,6 +1520,14 @@ namespace Stride.Graphics
             }
             commandList.SrvHeaps.Clear();
             DescriptorHeapLists.Release(commandList.SrvHeaps);
+
+            if (commandList.SharedSrvSlices is not null)
+            {
+                foreach (var slice in commandList.SharedSrvSlices)
+                    RecycleSharedSrvSlice(fenceValue, slice);
+                commandList.SharedSrvSlices.Clear();
+                SharedSrvSliceLists.Release(commandList.SharedSrvSlices);
+            }
 
             foreach (var heap in commandList.SamplerHeaps)
             {
