@@ -615,13 +615,13 @@ namespace Stride.Shaders.Compiler
             return new EffectBytecodeCompilerResult(bytecode, log);
         }
 
-        private static HlslStage[] TranslateToHlsl(uint[] legalizedSpirv, uint hlslShaderModel = 50, bool preserveStructuredBuffers = true)
+        private static HlslStage[] TranslateToHlsl(uint[] legalizedSpirv, uint hlslShaderModel = 50, bool preserveStructuredBuffers = true, bool remapVertexInputSemantics = true)
         {
             var translator = new SpirvTranslator(legalizedSpirv.AsMemory());
             var stages = new List<HlslStage>();
             foreach (var entryPoint in translator.GetEntryPoints())
             {
-                var code = translator.Translate(Backend.Hlsl, entryPoint, hlslShaderModel, preserveStructuredBuffers);
+                var code = translator.Translate(Backend.Hlsl, entryPoint, hlslShaderModel, preserveStructuredBuffers, remapVertexInputSemantics);
                 var shaderStage = entryPoint.ExecutionModel switch
                 {
                     ExecutionModel.Vertex => ShaderStage.Vertex,
@@ -741,8 +741,8 @@ namespace Stride.Shaders.Compiler
                 return true;
             }
 
-            // Inline ray query and bindless graphics/compute stages: HLSL SM 6.5 with raw ByteAddressBuffer layout matching Buffer.Direct3D12
-            var hlslStages = TranslateToHlsl(legalizedSpirv, hlslShaderModel: 65, preserveStructuredBuffers: false);
+            // Inline ray query and bindless stages: SM 6.5, raw buffers, and TEXCOORDn vertex inputs matching PrepareInputLayout
+            var hlslStages = TranslateToHlsl(legalizedSpirv, hlslShaderModel: 65, preserveStructuredBuffers: false, remapVertexInputSemantics: false);
             foreach (var (stage, entryPointName, code) in hlslStages)
             {
                 var compiled = Direct3D.DxcCompiler.CompileStage(code, entryPointName, stage, effectParameters, $"{fullEffectName}_{stage}.hlsl", log);

@@ -62,7 +62,7 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
     }
 
     public readonly string Translate(Backend backend = Backend.Hlsl, (string RealName, string TranslatedName, ExecutionModel ExecutionModel)? entryPoint = null,
-                                     uint hlslShaderModel = 50, bool preserveStructuredBuffers = true)
+                                     uint hlslShaderModel = 50, bool preserveStructuredBuffers = true, bool remapVertexInputSemantics = true)
     {
         string? translatedCode = null;
         Context* context = null;
@@ -134,22 +134,24 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
                 }
             }
 
-            // Inputs: Apply UserSemantic (instead of TEXCOORD)
-            // This is a workaround until SPIRV-Cross supports UserSemantic
-            cross.ResourcesGetResourceListForType(resources, ResourceType.StageInput, &resourcesList, &resourcesCount);
-            var vertexInputRemap = stackalloc HlslVertexAttributeRemap[(int)resourcesCount];
-            var vertexInputRemapCount = 0;
-            for (uint i = 0; i < resourcesCount; ++i)
+            // Inputs: Apply UserSemantic (instead of TEXCOORD) unless the backend binds inputs by location (Direct3D 12)
+            if (remapVertexInputSemantics)
             {
-                if (cross.CompilerHasDecoration(compiler, resourcesList[i].Id, Decoration.Location) != 0
-                    && cross.CompilerHasDecoration(compiler, resourcesList[i].Id, Decoration.UserSemantic) != 0)
+                cross.ResourcesGetResourceListForType(resources, ResourceType.StageInput, &resourcesList, &resourcesCount);
+                var vertexInputRemap = stackalloc HlslVertexAttributeRemap[(int)resourcesCount];
+                var vertexInputRemapCount = 0;
+                for (uint i = 0; i < resourcesCount; ++i)
                 {
-                    vertexInputRemap[vertexInputRemapCount].Location = cross.CompilerGetDecoration(compiler, resourcesList[i].Id, Decoration.Location);
-                    vertexInputRemap[vertexInputRemapCount].Semantic = cross.CompilerGetDecorationString(compiler, resourcesList[i].Id, Decoration.UserSemantic);
-                    vertexInputRemapCount++;
+                    if (cross.CompilerHasDecoration(compiler, resourcesList[i].Id, Decoration.Location) != 0
+                        && cross.CompilerHasDecoration(compiler, resourcesList[i].Id, Decoration.UserSemantic) != 0)
+                    {
+                        vertexInputRemap[vertexInputRemapCount].Location = cross.CompilerGetDecoration(compiler, resourcesList[i].Id, Decoration.Location);
+                        vertexInputRemap[vertexInputRemapCount].Semantic = cross.CompilerGetDecorationString(compiler, resourcesList[i].Id, Decoration.UserSemantic);
+                        vertexInputRemapCount++;
+                    }
                 }
+                cross.CompilerHlslAddVertexAttributeRemap(compiler, vertexInputRemap, (nuint)vertexInputRemapCount);
             }
-            cross.CompilerHlslAddVertexAttributeRemap(compiler, vertexInputRemap, (nuint)vertexInputRemapCount);
 
             cross.CompilerHlslSetResourceBindingFlags(compiler, 0);
 

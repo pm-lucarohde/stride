@@ -2,6 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System.Runtime.InteropServices;
+using Silk.NET.SPIRV;
 using Silk.NET.SPIRV.Cross;
 using Stride.Core.Diagnostics;
 using Stride.Shaders.Compiler;
@@ -137,6 +138,57 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         Assert.Contains("space1", hlsl);
         Assert.Contains("space2", hlsl);
         Assert.Contains("ByteAddressBuffer", hlsl);
+    }
+
+    private const string BindlessGraphicsSource = """
+        shader BindlessGraphics
+        {
+            stage stream float3 Position : POSITION;
+            stage stream float3 Normal : NORMAL;
+            stage stream float4 ShadingPosition : SV_Position;
+            stage stream float4 ColorTarget : SV_Target0;
+
+            Texture2D<float4> SceneTextures[];
+            SamplerState LinearSampler;
+            uint TextureIndex;
+
+            void VSMain()
+            {
+                streams.ShadingPosition = float4(streams.Position + streams.Normal * 0.01, 1.0);
+            }
+
+            void PSMain()
+            {
+                streams.ColorTarget = SceneTextures[NonUniformResourceIndex(TextureIndex)].SampleLevel(LinearSampler, float2(0.5, 0.5), 0);
+            }
+        }
+        """;
+
+    [Fact]
+    public void BindlessGraphicsEffectRoutesToDxcAndKeepsTexCoordInputs()
+    {
+        var (bytecode, entryPoints) = Mix("BindlessGraphics", BindlessGraphicsSource);
+
+        var (hasRtLib, needsDxc) = EffectCompiler.NeedsDxcRoute(bytecode, entryPoints);
+        Assert.False(hasRtLib);
+        Assert.True(needsDxc);
+
+        SpirvCrossSupport.SkipUnlessAvailable();
+        var legalized = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(bytecode));
+        var translator = new SpirvTranslator(legalized.AsMemory());
+        var stages = translator.GetEntryPoints().ToDictionary(
+            e => e.ExecutionModel,
+            e => translator.Translate(Backend.Hlsl, e, hlslShaderModel: 65, preserveStructuredBuffers: false, remapVertexInputSemantics: false));
+
+        var vs = stages[ExecutionModel.Vertex];
+        Assert.Contains(": TEXCOORD0", vs);
+        Assert.Contains(": TEXCOORD1", vs);
+        Assert.DoesNotContain(": POSITION", vs);
+        Assert.DoesNotContain(": NORMAL", vs);
+
+        var ps = stages[ExecutionModel.Fragment];
+        Assert.Contains("space1", ps);
+        Assert.Contains("NonUniformResourceIndex", ps);
     }
 
     private const string RayTracingLibrarySource = """
