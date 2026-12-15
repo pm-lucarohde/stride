@@ -545,17 +545,11 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
 
         private List<(ExecutionModel Model, Symbol EntryPoint)> CollectRayTracingEntryPoints(SymbolTable table, SpirvContext context)
         {
-            var result = new List<(ExecutionModel, Symbol)>();
-            var seen = new HashSet<int>();
+            var stageByFunc = new Dictionary<int, ExecutionModel>();
             foreach (var i in context)
             {
                 if (i.Op != Op.OpDecorateString || (OpDecorateString)i is not { Decoration: Decoration.UserSemantic, Value: string tag } dec
                     || !tag.StartsWith("shader:", StringComparison.Ordinal) || compositionFunctions.Contains(dec.Target))
-                    continue;
-                if (!context.Names.TryGetValue(dec.Target, out var methodName))
-                    continue;
-                var resolved = ResolveEntryPoint(table, methodName);
-                if (resolved == null || resolved.IdRef != dec.Target || !seen.Add(resolved.IdRef))
                     continue;
                 var model = tag["shader:".Length..] switch
                 {
@@ -567,7 +561,53 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
                     "callable" => ExecutionModel.CallableKHR,
                     _ => throw new InvalidOperationException($"Unsupported ray tracing shader stage '{tag}'"),
                 };
-                result.Add((model, resolved));
+                stageByFunc[dec.Target] = model;
+            }
+
+            var result = new List<(ExecutionModel, Symbol)>();
+            var seen = new HashSet<int>();
+            foreach (var (funcId, model) in stageByFunc)
+            {
+                if (!context.Names.TryGetValue(funcId, out var methodName) || !table.TryResolveSymbol(methodName, out var symbol))
+                    continue;
+
+                Symbol? decoratedSymbol = null;
+                if (symbol.Type is FunctionGroupType)
+                {
+                    foreach (var member in symbol.GroupMembers)
+                        if (member.IdRef == funcId) { decoratedSymbol = member; break; }
+                }
+                else if (symbol.IdRef == funcId)
+                {
+                    decoratedSymbol = symbol;
+                }
+                if (decoratedSymbol == null)
+                    continue;
+
+                // Resolve the leaf override matching this signature so overrides inherit [shader("...")]
+                var signature = (FunctionType)decoratedSymbol.Type;
+                Symbol resolved = decoratedSymbol;
+                if (symbol.Type is FunctionGroupType)
+                {
+                    for (var idx = symbol.GroupMembers.Length - 1; idx >= 0; idx--)
+                    {
+                        var member = symbol.GroupMembers[idx];
+                        if (!compositionFunctions.Contains(member.IdRef) && (FunctionType)member.Type == signature)
+                        {
+                            resolved = member;
+                            break;
+                        }
+                    }
+                    foreach (var member in symbol.GroupMembers)
+                    {
+                        if (!compositionFunctions.Contains(member.IdRef) && (FunctionType)member.Type == signature
+                            && stageByFunc.TryGetValue(member.IdRef, out var otherModel) && otherModel != model)
+                            throw new InvalidOperationException($"Override '{methodName}' changes ray tracing stage from {model} to {otherModel}.");
+                    }
+                }
+
+                if (seen.Add(resolved.IdRef))
+                    result.Add((model, resolved));
             }
             return result;
         }
