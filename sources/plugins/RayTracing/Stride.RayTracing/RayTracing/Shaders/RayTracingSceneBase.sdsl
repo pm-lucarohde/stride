@@ -67,7 +67,9 @@ namespace Stride.Rendering.RayTracing
             }
 
             // Normals transform with the transpose of the world-to-object matrix
-            normal = normalize(normal.x * worldToObject[0].xyz + normal.y * worldToObject[1].xyz + normal.z * worldToObject[2].xyz);
+            normal = normal.x * worldToObject[0].xyz + normal.y * worldToObject[1].xyz + normal.z * worldToObject[2].xyz;
+            float nLenSq = dot(normal, normal);
+            normal = nLenSq > 1e-12 ? normal * rsqrt(nLenSq) : -rayDirection;
             backFace = geometry0.w != NoIndex && dot(normal, rayDirection) > 0;
             if (geometry0.w == NoIndex && dot(normal, rayDirection) > 0)
                 normal = -normal;
