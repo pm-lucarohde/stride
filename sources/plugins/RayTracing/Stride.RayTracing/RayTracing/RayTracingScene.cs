@@ -852,12 +852,22 @@ internal sealed class RayTracingScene : IDisposable
         public int Users;
     }
 
-    private sealed class Geometry(MeshDraw draw)
+    private sealed class Geometry
     {
-        private readonly Buffer firstVertexBuffer = draw.VertexBuffers[0].Buffer;
-        private readonly Buffer indexBuffer = draw.IndexBuffer?.Buffer;
-        private readonly int drawCount = draw.DrawCount;
-        private readonly int startLocation = draw.StartLocation;
+        private readonly Buffer[] vertexBuffers;
+        private readonly Buffer indexBuffer;
+        private readonly int drawCount;
+        private readonly int startLocation;
+
+        public Geometry(MeshDraw draw)
+        {
+            vertexBuffers = new Buffer[draw.VertexBuffers.Length];
+            for (int i = 0; i < vertexBuffers.Length; i++)
+                vertexBuffers[i] = draw.VertexBuffers[i].Buffer;
+            indexBuffer = draw.IndexBuffer?.Buffer;
+            drawCount = draw.DrawCount;
+            startLocation = draw.StartLocation;
+        }
 
         public int Slot;
         public int LastUsedFrame;
@@ -869,8 +879,17 @@ internal sealed class RayTracingScene : IDisposable
         public bool IsCompacted;
 
         public bool Matches(MeshDraw current)
-            => current.VertexBuffers[0].Buffer == firstVertexBuffer && current.IndexBuffer?.Buffer == indexBuffer
-               && current.DrawCount == drawCount && current.StartLocation == startLocation;
+        {
+            if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
+                || current.DrawCount != drawCount || current.StartLocation != startLocation)
+                return false;
+            for (int i = 0; i < vertexBuffers.Length; i++)
+            {
+                if (current.VertexBuffers[i].Buffer != vertexBuffers[i])
+                    return false;
+            }
+            return true;
+        }
     }
 
     private sealed class DeformedGeometry(in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested)
