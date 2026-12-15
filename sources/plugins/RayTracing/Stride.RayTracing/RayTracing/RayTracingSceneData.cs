@@ -28,7 +28,9 @@ internal struct RayTracingMaterialData
     public Vector3 Emissive;
     public uint AlbedoTexture;
     public uint EmissiveTexture;
-    private readonly uint padding0, padding1, padding2;
+    // > 0 enables alpha-test hit rejection against Albedo.a
+    public float AlphaCutoff;
+    private readonly uint padding1, padding2;
 }
 
 /// <summary>The geometry and material table entries of a top-level instance, found by its instance ID.</summary>

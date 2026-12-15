@@ -78,10 +78,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             ray.TMin = 0.001;
             ray.TMax = SurfelRayLength;
 
-            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            RayQuery<RAY_FLAG_NONE> query;
             query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
             while (query.Proceed())
             {
+                if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                {
+                    if (TestAlphaHit(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+                        query.CommitNonOpaqueTriangleHit();
+                }
             }
 
             float3 radiance = 0;

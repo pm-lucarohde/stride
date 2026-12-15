@@ -27,6 +27,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ForwardRendererRayTracing));
 
     private readonly RayTracingLighting lighting = new();
+    private readonly HashSet<RenderModel> requestedDeformations = [];
+    private readonly HashSet<RenderModel> currentDeformations = [];
+    private readonly List<RenderModel> staleDeformations = [];
     private IShadowMapRenderer shadowMapRenderer;
     private RayTracingScene scene;
     private ProbeClipmap clipmap;
@@ -77,7 +80,6 @@ public class ForwardRendererRayTracing : ForwardRenderer
         });
         debugScaler = ToLoadAndUnload(new ImageScaler());
 
-        // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
         var meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
         shadowMapRenderer = meshFeature?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault()?.ShadowMapRenderer;
         // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
@@ -104,6 +106,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
         base.CollectCore(context);
         var sceneInstance = SceneInstance.GetCurrent(context);
         var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
+        if (scene is not null)
+            SyncComputeDeformations(modelProcessor);
+
         var settings = GlobalIllumination;
         if (scene is null || settings is not { Enabled: true })
         {
@@ -150,10 +155,16 @@ public class ForwardRendererRayTracing : ForwardRenderer
     {
         if (scene is not null)
         {
-            // A scene without models has no model processor, and an empty structure still lets probes see the sky
+            // Flush compute skinning/morphs before BLAS refit and overlap AS builds with shadow maps and prepass
             var sceneInstance = SceneInstance.GetCurrent(context);
-            var models = sceneInstance?.GetProcessor<ModelRenderProcessor>()?.RenderModels.Values;
-            scene.Update(drawContext.CommandList, models ?? (IEnumerable<RenderModel>)[], ViewPosition(context), context.RenderSystem.FrameCounter);
+            var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
+            if (modelProcessor is not null)
+            {
+                modelProcessor.FlushComputeDeformation();
+                drawContext.CommandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
+                                                      BarrierSync.AccelerationStructureBuild | BarrierSync.ComputeShader, BarrierAccess.ShaderRead);
+            }
+            scene.Update(drawContext.CommandList, modelProcessor, ViewPosition(context), context.RenderSystem.FrameCounter);
             if (surfelGI is not null)
                 transformTable.Upload(drawContext.CommandList);
             if (clipmap is not null && !ShouldRunGBufferPass)
@@ -211,6 +222,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void Destroy()
     {
         lighting.Dispose();
+        requestedDeformations.Clear();
+        currentDeformations.Clear();
+        staleDeformations.Clear();
         surfelGI?.Dispose();
         surfelGI = null;
         transformTable?.Dispose();
@@ -220,6 +234,48 @@ public class ForwardRendererRayTracing : ForwardRenderer
         scene?.Dispose();
         scene = null;
         base.Destroy();
+    }
+
+    private void SyncComputeDeformations(ModelRenderProcessor modelProcessor)
+    {
+        currentDeformations.Clear();
+        if (modelProcessor is not null)
+        {
+            foreach (var (component, renderModel) in modelProcessor.RenderModels)
+            {
+                if (!component.Enabled || component.Model?.Meshes is not { Count: > 0 } meshes)
+                    continue;
+                var modelSettings = component.Entity?.Get<RayTracingModelSettings>();
+                if (modelSettings is { Enabled: false } || modelSettings?.ProxyModel is not null)
+                    continue;
+                if (!HasSkinning(meshes))
+                    continue;
+                currentDeformations.Add(renderModel);
+                if (requestedDeformations.Add(renderModel))
+                    modelProcessor.RequestComputeDeformation(renderModel);
+            }
+        }
+        foreach (var renderModel in requestedDeformations)
+        {
+            if (!currentDeformations.Contains(renderModel))
+                staleDeformations.Add(renderModel);
+        }
+        foreach (var renderModel in staleDeformations)
+        {
+            requestedDeformations.Remove(renderModel);
+            modelProcessor?.ReleaseComputeDeformation(renderModel);
+        }
+        staleDeformations.Clear();
+    }
+
+    private static bool HasSkinning(List<Mesh> meshes)
+    {
+        for (int i = 0; i < meshes.Count; i++)
+        {
+            if (meshes[i].Skinning is not null)
+                return true;
+        }
+        return false;
     }
 
     private static Vector3 ViewPosition(RenderContext context) => Matrix.Invert(context.RenderView.View).TranslationVector;

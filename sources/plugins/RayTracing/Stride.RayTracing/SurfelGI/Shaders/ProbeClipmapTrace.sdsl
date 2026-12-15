@@ -27,10 +27,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             ray.Direction = mul(float4(SphericalFibonacci(rayIndex, RaysPerProbe), 0), ProbeRayRotation).xyz;
             ray.TMin = 0;
             ray.TMax = ProbeRayLength;
-            RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+            RayQuery<RAY_FLAG_NONE> query;
             query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
             while (query.Proceed())
             {
+                if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                {
+                    if (TestAlphaHit(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+                        query.CommitNonOpaqueTriangleHit();
+                }
             }
 
             float4 result = float4(SkyRadiance(ray.Direction), ProbeRayLength);

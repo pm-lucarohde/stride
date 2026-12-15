@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Stride.Core.Diagnostics;
 using Stride.Core.Mathematics;
+using Stride.Engine;
 using Stride.Graphics;
 using Stride.Rendering.Materials;
 using Buffer = Stride.Graphics.Buffer;
@@ -13,18 +14,22 @@ using Buffer = Stride.Graphics.Buffer;
 namespace Stride.Rendering.RayTracing;
 
 /// <summary>Keeps the top-level acceleration structure of the models of a scene and the tables its hits are shaded from.</summary>
-/// <remarks>Bottom-level structures are cached per mesh; the top level and the tables are rebuilt each frame.</remarks>
+/// <remarks>Static BLAS are cached and compacted; deformed meshes refit each frame with periodic rebuilds.</remarks>
 internal sealed class RayTracingScene : IDisposable
 {
     private const int FramesBeforeRelease = 120;
+    private const int DeformedRebuildInterval = 16;
+    private const int InstanceBufferRingSize = 3;
     private const AccelerationStructureBuildFlags BottomLevelFlags = AccelerationStructureBuildFlags.PreferFastTrace | AccelerationStructureBuildFlags.AllowCompaction;
+    private const AccelerationStructureBuildFlags DeformedBottomLevelFlags = AccelerationStructureBuildFlags.PreferFastBuild | AccelerationStructureBuildFlags.AllowUpdate;
     private const int TableStride = 16;
     private static readonly Color4 FallbackAlbedo = new(0.5f, 0.5f, 0.5f, 1);
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(RayTracingScene));
 
     private readonly GraphicsDevice device;
-    private readonly Dictionary<MeshDraw, Geometry> geometries = [];
-    private readonly Dictionary<MaterialPass, SceneMaterial> materials = [];
+    private readonly Dictionary<GeometryKey, Geometry> geometries = [];
+    private readonly Dictionary<RenderMesh, DeformedGeometry> deformedGeometries = [];
+    private readonly Dictionary<MaterialKey, SceneMaterial> materials = [];
     private readonly Dictionary<GraphicsResource, BindlessEntry> bindlessEntries = [];
     private readonly HashSet<MeshDraw> unsupportedDraws = [];
     private readonly Slots geometrySlots = new();
@@ -32,15 +37,19 @@ internal sealed class RayTracingScene : IDisposable
     private readonly List<RayTracingInstance> instances = [];
     private readonly List<RayTracingInstanceData> instanceData = [];
     private readonly List<Geometry> pendingBuilds = [];
+    private readonly List<DeformedGeometry> pendingDeformedBuilds = [];
+    private readonly List<DeformedGeometry> pendingDeformedRefits = [];
     private readonly List<AccelerationStructureBuildDescription> builds = [];
     private readonly List<AccelerationStructure> builtStructures = [];
     private readonly List<CompactedSizes> pendingCompactions = [];
-    private readonly List<MeshDraw> releasedDraws = [];
-    private readonly List<MaterialPass> releasedMaterials = [];
+    private readonly List<GeometryKey> releasedDraws = [];
+    private readonly List<RenderMesh> releasedDeformed = [];
+    private readonly List<MaterialKey> releasedMaterials = [];
+    private readonly Buffer[] instanceBuffers = new Buffer[InstanceBufferRingSize];
     private RayTracingGeometryData[] geometryTable = new RayTracingGeometryData[16];
     private RayTracingMaterialData[] materialTable = new RayTracingMaterialData[16];
 
-    private Buffer instanceBuffer, instanceTableBuffer, geometryTableBuffer, materialTableBuffer;
+    private Buffer instanceTableBuffer, geometryTableBuffer, materialTableBuffer;
     private Buffer bottomLevelScratch, topLevelScratch;
     private AccelerationStructure topLevel;
     private int instanceCapacity;
@@ -56,6 +65,9 @@ internal sealed class RayTracingScene : IDisposable
 
     /// <summary>Gets the number of instances in <see cref="TopLevel"/>.</summary>
     public int InstanceCount => instances.Count;
+
+    /// <summary>Gets the number of active per-instance deformed bottom-level structures.</summary>
+    internal int DeformedCount => deformedGeometries.Count;
 
     /// <summary>Gets the number of cached bottom-level structures, how many are compacted and how many wait for their compacted size.</summary>
     /// <remarks>A structure whose compacted size is not smaller stays as built.</remarks>
@@ -85,9 +97,9 @@ internal sealed class RayTracingScene : IDisposable
         return reason is null;
     }
 
-    /// <summary>Builds the structures and tables of the enabled meshes of <paramref name="renderModels"/>, once per frame.</summary>
+    /// <summary>Builds the structures and tables of the enabled models of <paramref name="modelProcessor"/>, once per frame.</summary>
     /// <remarks>Commands recorded after it can trace <see cref="TopLevel"/> from compute shaders.</remarks>
-    public void Update(CommandList commandList, IEnumerable<RenderModel> renderModels, Vector3 viewPosition, int frame)
+    public void Update(CommandList commandList, ModelRenderProcessor modelProcessor, Vector3 viewPosition, int frame)
     {
         if (frame == lastFrame)
             return;
@@ -97,8 +109,11 @@ internal sealed class RayTracingScene : IDisposable
         var bottomLevelsChanged = CompactBottomLevels(commandList);
         instances.Clear();
         instanceData.Clear();
-        foreach (var renderModel in renderModels)
-            AddModel(renderModel, viewPosition, frame);
+        if (modelProcessor is not null)
+        {
+            foreach (var (component, renderModel) in modelProcessor.RenderModels)
+                AddModel(component, renderModel, modelProcessor, viewPosition, frame);
+        }
         ReleaseUnused(frame);
 
         // The previous frame traced the top level and built into the same scratch memory
@@ -111,7 +126,7 @@ internal sealed class RayTracingScene : IDisposable
                                       BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
         }
         UploadTables(commandList);
-        BuildTopLevel(commandList);
+        BuildTopLevel(commandList, frame);
         commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
                                   BarrierSync.ComputeShader, BarrierAccess.AccelerationStructureRead);
     }
@@ -131,6 +146,9 @@ internal sealed class RayTracingScene : IDisposable
         foreach (var geometry in geometries.Values)
             ReleaseGeometry(geometry);
         geometries.Clear();
+        foreach (var deformed in deformedGeometries.Values)
+            ReleaseDeformedGeometry(deformed);
+        deformedGeometries.Clear();
         foreach (var pending in pendingCompactions)
             pending.Staging.Dispose();
         pendingCompactions.Clear();
@@ -138,7 +156,11 @@ internal sealed class RayTracingScene : IDisposable
             ReleaseTexture(material.AlbedoTexture);
         materials.Clear();
         topLevel?.Dispose();
-        instanceBuffer?.Dispose();
+        for (int i = 0; i < instanceBuffers.Length; i++)
+        {
+            instanceBuffers[i]?.Dispose();
+            instanceBuffers[i] = null;
+        }
         instanceTableBuffer?.Dispose();
         geometryTableBuffer?.Dispose();
         materialTableBuffer?.Dispose();
@@ -146,10 +168,23 @@ internal sealed class RayTracingScene : IDisposable
         topLevelScratch?.Dispose();
     }
 
-    private void AddModel(RenderModel renderModel, Vector3 viewPosition, int frame)
+    private void AddModel(ModelComponent component, RenderModel renderModel, ModelRenderProcessor modelProcessor, Vector3 viewPosition, int frame)
     {
-        if (renderModel.Meshes is null || renderModel.Materials is null)
+        if (component is null || !component.Enabled || renderModel.Meshes is null || renderModel.Materials is null)
             return;
+
+        var settings = component.Entity?.Get<RayTracingModelSettings>();
+        if (settings is { Enabled: false })
+            return;
+
+        var alphaTested = settings is { AlphaTested: true };
+        var alphaCutoff = alphaTested ? Math.Clamp(settings.AlphaCutoff, 0.001f, 1.0f) : 0.0f;
+
+        if (settings?.ProxyModel is { Meshes.Count: > 0 } proxyModel)
+        {
+            AddProxyModel(component, renderModel, proxyModel, alphaTested, alphaCutoff, viewPosition, frame);
+            return;
+        }
 
         // A mesh with several material passes has one render mesh per pass: the first one shades the hits
         foreach (var materialInfo in renderModel.Materials)
@@ -160,28 +195,84 @@ internal sealed class RayTracingScene : IDisposable
             var materialPass = renderMesh.MaterialPass;
             if (!renderMesh.Enabled || renderMesh.Mesh?.Draw is not { } draw || materialPass is null || materialPass.HasTransparency)
                 continue;
-            // Skinned meshes need their deformed vertices
-            if (renderMesh.Mesh.Skinning is not null)
-                continue;
 
             var bounds = renderMesh.BoundingBox;
             var distance = Vector3.Distance(bounds.Center, viewPosition);
             if (distance > 0 && bounds.Extent.Length() < MinimumAngularSize * distance)
                 continue;
 
-            if (GetGeometry(draw, renderMesh.Mesh.Name, frame) is not { } geometry)
-                continue;
-            var material = GetMaterial(materialPass, frame);
+            AccelerationStructure bottomLevel;
+            int geometrySlot;
+            if (modelProcessor.TryGetDeformedVertexBuffer(renderMesh, out var deformedBinding))
+            {
+                if (GetDeformedGeometry(renderMesh, in deformedBinding, draw, alphaTested, frame) is not { } deformed)
+                    continue;
+                bottomLevel = deformed.BottomLevel;
+                geometrySlot = deformed.Slot;
+            }
+            else
+            {
+                if (GetGeometry(draw, renderMesh.Mesh.Name, alphaTested, frame) is not { } geometry)
+                    continue;
+                bottomLevel = geometry.BottomLevel;
+                geometrySlot = geometry.Slot;
+            }
 
+            var material = GetMaterial(materialPass, alphaCutoff, frame);
             var mask = (byte)(1 << Math.Min((int)renderMesh.RenderGroup, 7));
-            instances.Add(new RayTracingInstance(renderMesh.World, geometry.BottomLevel, (uint)instanceData.Count, mask));
+            instances.Add(new RayTracingInstance(renderMesh.World, bottomLevel, (uint)instanceData.Count, mask));
+            instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometrySlot, Material = (uint)material.Slot });
+        }
+    }
+
+    private void AddProxyModel(ModelComponent component, RenderModel renderModel, Model proxyModel, bool alphaTested, float alphaCutoff, Vector3 viewPosition, int frame)
+    {
+        var bounds = new BoundingBoxExt(component.BoundingBox);
+        var distance = Vector3.Distance(bounds.Center, viewPosition);
+        if (distance > 0 && bounds.Extent.Length() < MinimumAngularSize * distance)
+            return;
+
+        MaterialPass fallbackPass = null;
+        foreach (var materialInfo in renderModel.Materials)
+        {
+            if (materialInfo.MeshCount == 0)
+                continue;
+            var candidate = renderModel.Meshes[materialInfo.MeshStartIndex].MaterialPass;
+            if (candidate is not null && !candidate.HasTransparency)
+            {
+                fallbackPass = candidate;
+                break;
+            }
+        }
+
+        var world = component.Entity?.Transform.WorldMatrix ?? Matrix.Identity;
+        var mask = (byte)(1 << Math.Min((int)component.RenderGroup, 7));
+        foreach (var mesh in proxyModel.Meshes)
+        {
+            if (mesh.Draw is not { } draw)
+                continue;
+            MaterialPass materialPass = null;
+            if ((uint)mesh.MaterialIndex < (uint)proxyModel.Materials.Count
+                && proxyModel.Materials[mesh.MaterialIndex]?.Material is { Passes.Count: > 0 } proxyMaterial)
+            {
+                materialPass = proxyMaterial.Passes[0];
+            }
+            materialPass ??= fallbackPass;
+            if (materialPass is null || materialPass.HasTransparency)
+                continue;
+
+            if (GetGeometry(draw, mesh.Name, alphaTested, frame) is not { } geometry)
+                continue;
+            var material = GetMaterial(materialPass, alphaCutoff, frame);
+            instances.Add(new RayTracingInstance(world, geometry.BottomLevel, (uint)instanceData.Count, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometry.Slot, Material = (uint)material.Slot });
         }
     }
 
-    private Geometry GetGeometry(MeshDraw draw, string name, int frame)
+    private Geometry GetGeometry(MeshDraw draw, string name, bool alphaTested, int frame)
     {
-        if (geometries.TryGetValue(draw, out var geometry))
+        var key = new GeometryKey(draw, alphaTested);
+        if (geometries.TryGetValue(key, out var geometry))
         {
             if (geometry.Matches(draw))
             {
@@ -190,26 +281,26 @@ internal sealed class RayTracingScene : IDisposable
             }
             // The mesh draw got new buffers or a new range
             ReleaseGeometry(geometry);
-            geometries.Remove(draw);
+            geometries.Remove(key);
         }
         else if (unsupportedDraws.Contains(draw))
         {
             return null;
         }
 
-        geometry = CreateGeometry(draw, name);
+        geometry = CreateGeometry(draw, name, alphaTested);
         if (geometry is null)
         {
             unsupportedDraws.Add(draw);
             return null;
         }
         geometry.LastUsedFrame = frame;
-        geometries.Add(draw, geometry);
+        geometries.Add(key, geometry);
         pendingBuilds.Add(geometry);
         return geometry;
     }
 
-    private Geometry CreateGeometry(MeshDraw draw, string name)
+    private Geometry CreateGeometry(MeshDraw draw, string name, bool alphaTested)
     {
         var position = FindElement(draw, "POSITION");
         string problem = draw.PrimitiveType != PrimitiveType.TriangleList ? $"its primitive type is {draw.PrimitiveType}, not TriangleList"
@@ -231,6 +322,89 @@ internal sealed class RayTracingScene : IDisposable
             texcoord = default;
 
         var geometry = new Geometry(draw) { Slot = geometrySlots.Allocate() };
+        var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
+        geometry.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+        SetTableEntry(ref geometryTable, geometry.Slot, data);
+
+        var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
+        geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
+                                                                  RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
+        geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
+        geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.Sizes.AccelerationStructureSize);
+        return geometry;
+    }
+
+    private DeformedGeometry GetDeformedGeometry(RenderMesh renderMesh, in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested, int frame)
+    {
+        if (deformedGeometries.TryGetValue(renderMesh, out var deformed))
+        {
+            if (deformed.Matches(in deformedBinding, draw, alphaTested))
+            {
+                deformed.LastUsedFrame = frame;
+                ScheduleDeformedBuild(deformed);
+                return deformed;
+            }
+            // Output buffer changed (batch grew) or draw/alpha-test changed
+            ReleaseDeformedGeometry(deformed);
+            deformedGeometries.Remove(renderMesh);
+        }
+
+        deformed = CreateDeformedGeometry(in deformedBinding, draw, renderMesh.Mesh?.Name, alphaTested);
+        if (deformed is null)
+            return null;
+        deformed.LastUsedFrame = frame;
+        deformedGeometries.Add(renderMesh, deformed);
+        ScheduleDeformedBuild(deformed);
+        return deformed;
+    }
+
+    private DeformedGeometry CreateDeformedGeometry(in VertexBufferBinding deformedBinding, MeshDraw draw, string name, bool alphaTested)
+    {
+        var position = FindElement(in deformedBinding, "POSITION");
+        if (draw.PrimitiveType != PrimitiveType.TriangleList || position.Buffer is null || position.Format != PixelFormat.R32G32B32_Float
+            || !IsStatic(position.Buffer) || (draw.IndexBuffer?.Buffer is { } indices && !IsStatic(indices)))
+        {
+            Log.Warning($"Deformed mesh '{name}' is left out of the ray tracing scene due to unsupported buffer layout.");
+            return null;
+        }
+
+        var normal = FindElement(in deformedBinding, "NORMAL");
+        if (normal.Format != PixelFormat.R32G32B32_Float || !IsStatic(normal.Buffer))
+            normal = default;
+        var texcoord = FindElement(draw, "TEXCOORD");
+        if (texcoord.Format != PixelFormat.R32G32_Float || !IsStatic(texcoord.Buffer))
+            texcoord = default;
+
+        var deformed = new DeformedGeometry(in deformedBinding, draw, alphaTested) { Slot = geometrySlots.Allocate() };
+        var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
+        deformed.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+        SetTableEntry(ref geometryTable, deformed.Slot, data);
+
+        var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
+        deformed.Inputs = AccelerationStructureInputs.BottomLevel(DeformedBottomLevelFlags,
+                                                                  RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
+        deformed.Sizes = device.GetAccelerationStructureBuildSizes(in deformed.Inputs);
+        deformed.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, deformed.Sizes.AccelerationStructureSize);
+        return deformed;
+    }
+
+    private void ScheduleDeformedBuild(DeformedGeometry deformed)
+    {
+        if (!deformed.HasBuilt || deformed.FramesSinceRebuild >= DeformedRebuildInterval)
+        {
+            pendingDeformedBuilds.Add(deformed);
+            deformed.HasBuilt = true;
+            deformed.FramesSinceRebuild = 0;
+        }
+        else
+        {
+            pendingDeformedRefits.Add(deformed);
+            deformed.FramesSinceRebuild++;
+        }
+    }
+
+    private RayTracingGeometryData BuildGeometryData(VertexStream position, VertexStream normal, VertexStream texcoord, MeshDraw draw, out RayTracingTriangles triangles)
+    {
         var indexBinding = draw.IndexBuffer;
         var indexSize = indexBinding is null ? 0 : indexBinding.Is32Bit ? 4 : 2;
         // A non-indexed draw starts at a vertex, an indexed one at an index
@@ -250,10 +424,7 @@ internal sealed class RayTracingScene : IDisposable
             IndexBase = indexBinding is null ? 0 : (uint)(indexBinding.Offset + draw.StartLocation * indexSize),
             IndexSize = (uint)indexSize,
         };
-        geometry.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, indexBinding?.Buffer];
-        SetTableEntry(ref geometryTable, geometry.Slot, data);
-
-        var triangles = new RayTracingTriangles
+        triangles = new RayTracingTriangles
         {
             VertexBuffer = position.Buffer,
             VertexOffset = (int)data.PositionBase,
@@ -268,19 +439,16 @@ internal sealed class RayTracingScene : IDisposable
             triangles.IndexCount = draw.DrawCount;
             triangles.IndexFormat = indexBinding.Is32Bit ? IndexElementSize.Int32 : IndexElementSize.Int16;
         }
-        geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
-                                                                  RayTracingGeometryDescription.FromTriangles(in triangles));
-        geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
-        geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.Sizes.AccelerationStructureSize);
-        return geometry;
+        return data;
     }
 
-    private SceneMaterial GetMaterial(MaterialPass pass, int frame)
+    private SceneMaterial GetMaterial(MaterialPass pass, float alphaCutoff, int frame)
     {
-        if (!materials.TryGetValue(pass, out var material))
+        var key = new MaterialKey(pass, alphaCutoff);
+        if (!materials.TryGetValue(key, out var material))
         {
             material = new SceneMaterial { Slot = materialSlots.Allocate() };
-            materials.Add(pass, material);
+            materials.Add(key, material);
         }
         material.LastUsedFrame = frame;
 
@@ -309,35 +477,48 @@ internal sealed class RayTracingScene : IDisposable
             Emissive = emissive,
             AlbedoTexture = material.AlbedoIndex,
             EmissiveTexture = RayTracingGeometryData.None,
+            AlphaCutoff = alphaCutoff,
         });
         return material;
     }
 
     private void ReleaseUnused(int frame)
     {
-        foreach (var (draw, geometry) in geometries)
+        foreach (var (key, geometry) in geometries)
         {
             if (frame - geometry.LastUsedFrame > FramesBeforeRelease)
-                releasedDraws.Add(draw);
+                releasedDraws.Add(key);
         }
-        foreach (var draw in releasedDraws)
+        foreach (var key in releasedDraws)
         {
-            ReleaseGeometry(geometries[draw]);
-            geometries.Remove(draw);
+            ReleaseGeometry(geometries[key]);
+            geometries.Remove(key);
         }
         releasedDraws.Clear();
 
-        foreach (var (pass, material) in materials)
+        foreach (var (mesh, deformed) in deformedGeometries)
+        {
+            if (frame - deformed.LastUsedFrame > FramesBeforeRelease)
+                releasedDeformed.Add(mesh);
+        }
+        foreach (var mesh in releasedDeformed)
+        {
+            ReleaseDeformedGeometry(deformedGeometries[mesh]);
+            deformedGeometries.Remove(mesh);
+        }
+        releasedDeformed.Clear();
+
+        foreach (var (key, material) in materials)
         {
             if (frame - material.LastUsedFrame > FramesBeforeRelease)
-                releasedMaterials.Add(pass);
+                releasedMaterials.Add(key);
         }
-        foreach (var pass in releasedMaterials)
+        foreach (var key in releasedMaterials)
         {
-            var material = materials[pass];
+            var material = materials[key];
             ReleaseTexture(material.AlbedoTexture);
             materialSlots.Free(material.Slot);
-            materials.Remove(pass);
+            materials.Remove(key);
         }
         releasedMaterials.Clear();
     }
@@ -355,15 +536,33 @@ internal sealed class RayTracingScene : IDisposable
         pendingBuilds.Remove(geometry);
     }
 
+    private void ReleaseDeformedGeometry(DeformedGeometry deformed)
+    {
+        foreach (var buffer in deformed.Buffers)
+        {
+            if (buffer is not null)
+                Release(buffer);
+        }
+        deformed.BottomLevel.Dispose();
+        deformed.BottomLevel = null;
+        geometrySlots.Free(deformed.Slot);
+        pendingDeformedBuilds.Remove(deformed);
+        pendingDeformedRefits.Remove(deformed);
+    }
+
     private bool BuildBottomLevels(CommandList commandList)
     {
-        if (pendingBuilds.Count == 0)
+        if (pendingBuilds.Count == 0 && pendingDeformedBuilds.Count == 0 && pendingDeformedRefits.Count == 0)
             return false;
 
-        // Each build of the batch gets its own range of scratch memory
+        // Each build or refit of the batch gets its own range of scratch memory
         long scratchSize = 0;
         foreach (var geometry in pendingBuilds)
             scratchSize += AlignScratch(geometry.Sizes.BuildScratchSize);
+        foreach (var deformed in pendingDeformedBuilds)
+            scratchSize += AlignScratch(deformed.Sizes.BuildScratchSize);
+        foreach (var deformed in pendingDeformedRefits)
+            scratchSize += AlignScratch(deformed.Sizes.UpdateScratchSize);
         EnsureScratch(ref bottomLevelScratch, scratchSize);
 
         long offset = 0;
@@ -375,19 +574,41 @@ internal sealed class RayTracingScene : IDisposable
             });
             offset += AlignScratch(geometry.Sizes.BuildScratchSize);
         }
+        foreach (var deformed in pendingDeformedBuilds)
+        {
+            builds.Add(new AccelerationStructureBuildDescription
+            {
+                Inputs = deformed.Inputs, Destination = deformed.BottomLevel, ScratchBuffer = bottomLevelScratch, ScratchOffset = offset,
+            });
+            offset += AlignScratch(deformed.Sizes.BuildScratchSize);
+        }
+        foreach (var deformed in pendingDeformedRefits)
+        {
+            builds.Add(new AccelerationStructureBuildDescription
+            {
+                Inputs = deformed.Inputs, Destination = deformed.BottomLevel, UpdateSource = deformed.BottomLevel,
+                ScratchBuffer = bottomLevelScratch, ScratchOffset = offset,
+            });
+            offset += AlignScratch(deformed.Sizes.UpdateScratchSize);
+        }
         commandList.BuildAccelerationStructures(CollectionsMarshal.AsSpan(builds));
         builds.Clear();
+        pendingDeformedBuilds.Clear();
+        pendingDeformedRefits.Clear();
 
-        // The compacted sizes are read back without waiting, a few frames later
-        foreach (var geometry in pendingBuilds)
-            builtStructures.Add(geometry.BottomLevel);
-        var staging = Buffer.New(device, builtStructures.Count * sizeof(ulong), BufferFlags.None, GraphicsResourceUsage.Staging);
-        commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
-                                  BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
-        commandList.WriteAccelerationStructureCompactedSizes(CollectionsMarshal.AsSpan(builtStructures), staging);
-        pendingCompactions.Add(new CompactedSizes(staging, [.. pendingBuilds], [.. builtStructures]));
-        builtStructures.Clear();
-        pendingBuilds.Clear();
+        if (pendingBuilds.Count > 0)
+        {
+            // The compacted sizes are read back without waiting, a few frames later
+            foreach (var geometry in pendingBuilds)
+                builtStructures.Add(geometry.BottomLevel);
+            var staging = Buffer.New(device, builtStructures.Count * sizeof(ulong), BufferFlags.None, GraphicsResourceUsage.Staging);
+            commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
+                                      BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
+            commandList.WriteAccelerationStructureCompactedSizes(CollectionsMarshal.AsSpan(builtStructures), staging);
+            pendingCompactions.Add(new CompactedSizes(staging, [.. pendingBuilds], [.. builtStructures]));
+            builtStructures.Clear();
+            pendingBuilds.Clear();
+        }
         return true;
     }
 
@@ -436,20 +657,24 @@ internal sealed class RayTracingScene : IDisposable
             instanceTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingInstanceData>)CollectionsMarshal.AsSpan(instanceData));
     }
 
-    private void BuildTopLevel(CommandList commandList)
+    private void BuildTopLevel(CommandList commandList, int frame)
     {
         if (instances.Count > instanceCapacity || topLevel is null)
         {
             instanceCapacity = Math.Max(64, Math.Max(instanceCapacity * 2, instances.Count));
-            instanceBuffer?.Dispose();
-            instanceBuffer = Buffer.New(device, instanceCapacity * Marshal.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
-            var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffer, instanceCapacity);
+            for (int i = 0; i < instanceBuffers.Length; i++)
+            {
+                instanceBuffers[i]?.Dispose();
+                instanceBuffers[i] = Buffer.New(device, instanceCapacity * Marshal.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
+            }
+            var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffers[0], instanceCapacity);
             var sizes = device.GetAccelerationStructureBuildSizes(in capacityInputs);
             topLevel?.Dispose();
             topLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Top, sizes.AccelerationStructureSize);
             EnsureScratch(ref topLevelScratch, sizes.BuildScratchSize);
         }
 
+        var instanceBuffer = instanceBuffers[(frame & 0x7FFFFFFF) % InstanceBufferRingSize];
         if (instances.Count > 0)
             instanceBuffer.SetData(commandList, (ReadOnlySpan<RayTracingInstance>)CollectionsMarshal.AsSpan(instances));
         commandList.BuildAccelerationStructure(new AccelerationStructureBuildDescription
@@ -490,11 +715,21 @@ internal sealed class RayTracingScene : IDisposable
     {
         foreach (var binding in draw.VertexBuffers)
         {
-            foreach (var element in binding.Declaration.EnumerateWithOffsets())
-            {
-                if (element.VertexElement.SemanticIndex == 0 && string.Equals(element.VertexElement.SemanticName, semantic, StringComparison.OrdinalIgnoreCase))
-                    return new VertexStream(binding.Buffer, binding.Offset + element.Offset, binding.Stride, binding.Count, element.VertexElement.Format);
-            }
+            var found = FindElement(in binding, semantic);
+            if (found.Buffer is not null)
+                return found;
+        }
+        return default;
+    }
+
+    private static VertexStream FindElement(in VertexBufferBinding binding, string semantic)
+    {
+        if (binding.Buffer is null || binding.Declaration is null)
+            return default;
+        foreach (var element in binding.Declaration.EnumerateWithOffsets())
+        {
+            if (element.VertexElement.SemanticIndex == 0 && string.Equals(element.VertexElement.SemanticName, semantic, StringComparison.OrdinalIgnoreCase))
+                return new VertexStream(binding.Buffer, binding.Offset + element.Offset, binding.Stride, binding.Count, element.VertexElement.Format);
         }
         return default;
     }
@@ -540,6 +775,10 @@ internal sealed class RayTracingScene : IDisposable
             device.BindlessResources.RemoveBuffer(entry.Index);
     }
 
+    private readonly record struct GeometryKey(MeshDraw Draw, bool AlphaTested);
+
+    private readonly record struct MaterialKey(MaterialPass Pass, float AlphaCutoff);
+
     private readonly record struct CompactedSizes(Buffer Staging, Geometry[] Geometries, AccelerationStructure[] Structures);
 
     private readonly record struct VertexStream(Buffer Buffer, int Offset, int Stride, int VertexCount, PixelFormat Format);
@@ -568,6 +807,33 @@ internal sealed class RayTracingScene : IDisposable
         public bool Matches(MeshDraw current)
             => current.VertexBuffers[0].Buffer == firstVertexBuffer && current.IndexBuffer?.Buffer == indexBuffer
                && current.DrawCount == drawCount && current.StartLocation == startLocation;
+    }
+
+    private sealed class DeformedGeometry(in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested)
+    {
+        private readonly Buffer positionBuffer = deformedBinding.Buffer;
+        private readonly int positionOffset = deformedBinding.Offset;
+        private readonly int positionStride = deformedBinding.Stride;
+        private readonly int positionCount = deformedBinding.Count;
+        private readonly Buffer indexBuffer = draw.IndexBuffer?.Buffer;
+        private readonly int drawCount = draw.DrawCount;
+        private readonly int startLocation = draw.StartLocation;
+        private readonly bool alphaTested = alphaTested;
+
+        public int Slot;
+        public int LastUsedFrame;
+        public int FramesSinceRebuild;
+        public bool HasBuilt;
+        public Buffer[] Buffers;
+        public AccelerationStructureInputs Inputs;
+        public AccelerationStructureBuildSizes Sizes;
+        public AccelerationStructure BottomLevel;
+
+        public bool Matches(in VertexBufferBinding currentBinding, MeshDraw currentDraw, bool currentAlphaTested)
+            => currentBinding.Buffer == positionBuffer && currentBinding.Offset == positionOffset
+               && currentBinding.Stride == positionStride && currentBinding.Count == positionCount
+               && currentDraw.IndexBuffer?.Buffer == indexBuffer && currentDraw.DrawCount == drawCount
+               && currentDraw.StartLocation == startLocation && currentAlphaTested == alphaTested;
     }
 
     private sealed class SceneMaterial
