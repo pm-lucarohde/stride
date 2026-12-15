@@ -306,6 +306,8 @@ namespace Stride.Graphics
                 if (GraphicsDevice.HasAccelerationStructures && Usage != GraphicsResourceUsage.Dynamic)
                 {
                     createInfo.usage |= VkBufferUsageFlags.ShaderDeviceAddress;
+                    if (Usage == GraphicsResourceUsage.Default && (ViewFlags & BufferFlags.UnorderedAccess) != 0)
+                        createInfo.usage |= VkBufferUsageFlags.StorageBuffer;
                     if ((ViewFlags & (BufferFlags.VertexBuffer | BufferFlags.IndexBuffer | BufferFlags.AccelerationStructureInput)) != 0)
                     {
                         createInfo.usage |= VkBufferUsageFlags.AccelerationStructureBuildInputReadOnlyKHR;
