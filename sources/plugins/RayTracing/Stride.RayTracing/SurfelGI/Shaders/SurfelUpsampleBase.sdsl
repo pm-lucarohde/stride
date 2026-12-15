@@ -14,6 +14,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         Texture2D<float4> QuarterIndirectInput;
         RWTexture2D<float4> FullIndirectOutput;
 
+        // 8x8 full-res group spans at most 5x5 quarter-res samples
+        groupshared float4 SharedQuarterVal[25];
+        groupshared float3 SharedQuarterNormal[25];
+
         float3 LoadFullPixel(int2 pixel)
         {
             return float3(1.0, 0.0, 0.0);
@@ -21,6 +25,17 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         override void Compute()
         {
+            int2 groupQBase = int2(streams.GroupId.xy) * 4;
+            uint localIdx = streams.GroupThreadId.y * 8u + streams.GroupThreadId.x;
+            if (localIdx < 25u)
+            {
+                int2 qCoord = clamp(groupQBase + int2((int)(localIdx % 5u), (int)(localIdx / 5u)), int2(0, 0), QuarterSize - int2(1, 1));
+                SharedQuarterVal[localIdx] = QuarterIndirectInput.Load(int3(qCoord, 0));
+                int2 qFullPixel = min(qCoord * 2, FullSize - int2(1, 1));
+                SharedQuarterNormal[localIdx] = OctahedralDecode(LoadFullPixel(qFullPixel).yz);
+            }
+            GroupMemoryBarrierWithGroupSync();
+
             int2 pixel = int2(streams.DispatchThreadId.xy);
             if (pixel.x >= FullSize.x || pixel.y >= FullSize.y)
                 return;
@@ -38,26 +53,27 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
             float4 wp = mul(clip, InverseViewProjection);
             float3 worldPos = wp.xyz / max(wp.w, 1e-6);
-            float linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
+            float linearDepth = abs(dot(float4(worldPos, 1.0), float4(ViewMatrix[0].z, ViewMatrix[1].z, ViewMatrix[2].z, ViewMatrix[3].z)));
 
-            int2 qOrigin = pixel / 2;
-            float2 fracPos = float2(pixel - qOrigin * 2) * 0.5;
+            int2 localQ = int2(streams.GroupThreadId.xy) / 2;
+            float2 fracPos = float2(int2(streams.GroupThreadId.xy) - localQ * 2) * 0.5;
             float3 sum = 0;
             float weightSum = 0;
             float3 nearestIrr = 0;
             float nearestDiff = 1e9;
 
+            [unroll]
             for (int oy = 0; oy <= 1; oy++)
             {
+                [unroll]
                 for (int ox = 0; ox <= 1; ox++)
                 {
-                    int2 qCoord = clamp(qOrigin + int2(ox, oy), int2(0, 0), QuarterSize - int2(1, 1));
-                    float4 qVal = QuarterIndirectInput.Load(int3(qCoord, 0));
+                    uint cacheIdx = (uint)((localQ.y + oy) * 5 + (localQ.x + ox));
+                    float4 qVal = SharedQuarterVal[cacheIdx];
                     if (qVal.w <= 0.0)
                         continue;
 
-                    int2 qFullPixel = min(qCoord * 2, FullSize - int2(1, 1));
-                    float3 qNormal = OctahedralDecode(LoadFullPixel(qFullPixel).yz);
+                    float3 qNormal = SharedQuarterNormal[cacheIdx];
                     float depthDiff = abs(linearDepth - qVal.w) / max(linearDepth, 0.1);
                     if (depthDiff < nearestDiff)
                     {
@@ -65,8 +81,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         nearestIrr = qVal.rgb;
                     }
 
-                    float wDepth = exp(-depthDiff * 16.0);
-                    float wNormal = pow(saturate(dot(centerNormal, qNormal)), 8.0);
+                    float d = depthDiff * 16.0;
+                    float wDepth = 1.0 / (1.0 + d * d);
+                    float nd = saturate(dot(centerNormal, qNormal));
+                    float nd2 = nd * nd;
+                    float nd4 = nd2 * nd2;
+                    float wNormal = nd4 * nd4;
                     float wSpatial = (ox == 0 ? (1.0 - fracPos.x) : fracPos.x) * (oy == 0 ? (1.0 - fracPos.y) : fracPos.y);
                     float w = wDepth * wNormal * max(wSpatial, 0.05);
                     sum += qVal.rgb * w;

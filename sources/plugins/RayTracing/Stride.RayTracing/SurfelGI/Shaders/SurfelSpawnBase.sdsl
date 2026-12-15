@@ -20,7 +20,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         RWStructuredBuffer<uint> SurfelAliveList;
         RWStructuredBuffer<uint> SurfelCounters;
 
-        groupshared uint TileBestKey[256];
+        groupshared uint TileBestKey[64];
 
         float3 LoadPrepassPixel(int2 pixel, out uint transformId)
         {
@@ -30,8 +30,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         override void Compute()
         {
-            uint localIdx = streams.GroupThreadId.y * 16u + streams.GroupThreadId.x;
-            int2 pixel = int2(streams.DispatchThreadId.xy);
+            // 8x8 threads cover a 16x16 screen tile by rotating a 2x2 sub-pixel offset each frame
+            uint localIdx = streams.GroupThreadId.y * 8u + streams.GroupThreadId.x;
+            int2 subOffset = int2((int)(SurfelFrameIndex & 1u), (int)((SurfelFrameIndex >> 1u) & 1u));
+            int2 pixel = int2(streams.GroupId.xy) * 16 + int2(streams.GroupThreadId.xy) * 2 + subOffset;
             uint candidateKey = 0xFFFFFFFFu;
             float3 worldPos = 0;
             float3 normal = float3(0, 1, 0);
@@ -58,7 +60,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (cell >= 0)
                     {
                         uint2 header = GridHeaders[cell];
-                        uint count = min(header.y, 64u);
+                        uint count = min(header.y, 48u);
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;
@@ -67,13 +69,20 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             uint sIdx = GridSurfels[slot];
                             uint sOff = sIdx * 4u;
                             float4 sw0 = SurfelStates[sOff];
+                            float3 delta = worldPos - sw0.xyz;
+                            float maxDist = sw0.w * 1.5;
+                            if (dot(delta, delta) >= maxDist * maxDist)
+                                continue;
                             float4 sw1 = SurfelStates[sOff + 1u];
                             float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
                             if (w > 0.0)
                             {
                                 coverage += w;
-                                if (localIdx == 0u || w > 0.25)
+                                // Guard write with read check to avoid cache-line thrashing across threads
+                                if ((localIdx == 0u || w > 0.25) && asuint(SurfelStates[sOff + 3u].x) != SurfelFrameIndex)
                                     SurfelStates[sOff + 3u].x = asfloat(SurfelFrameIndex);
+                                if (coverage >= 0.6)
+                                    break;
                             }
                         }
                     }
@@ -91,7 +100,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             TileBestKey[localIdx] = candidateKey;
             GroupMemoryBarrierWithGroupSync();
 
-            for (uint stride = 128u; stride > 0u; stride >>= 1u)
+            for (uint stride = 32u; stride > 0u; stride >>= 1u)
             {
                 if (localIdx < stride)
                     TileBestKey[localIdx] = min(TileBestKey[localIdx], TileBestKey[localIdx + stride]);
