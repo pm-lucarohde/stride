@@ -44,9 +44,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
     private QueryPool activeTimestampPool;
+    private int activeTimestampSlot = -1;
+    private int activeTimestampNext;
     private int timestampWriteIndex;
     private long lastPrepassBytes;
     private int lastClipmapFrame = -1;
+    private int lastSurfelWorldFrame = -1;
 
     /// <summary>Gets or sets what is drawn over the view to inspect the ray tracing scene.</summary>
     [DefaultValue(RayTracingDebugView.None)]
@@ -183,10 +186,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)
     {
         activeTimestampPool = null;
+        activeTimestampSlot = -1;
+        activeTimestampNext = 0;
         if (scene is not null)
         {
             if (ProfilingEnabled && GraphicsDevice.TimestampFrequency > 0)
-                activeTimestampPool = BeginTimestamps(drawContext.CommandList);
+                BeginTimestamps(drawContext.CommandList);
 
             // Flush compute skinning/morphs before BLAS refit and overlap AS builds with shadow maps and prepass
             var sceneInstance = SceneInstance.GetCurrent(context);
@@ -200,28 +205,19 @@ public class ForwardRendererRayTracing : ForwardRenderer
             scene.Update(drawContext.CommandList, modelProcessor, ViewPosition(context), context.RenderSystem.FrameCounter);
             if (surfelGI is not null)
                 transformTable.Upload(drawContext.CommandList);
-            if (activeTimestampPool is not null)
-                drawContext.CommandList.WriteTimestamp(activeTimestampPool, 1);
+            RecordTimestamp(drawContext.CommandList, 1);
 
             if (clipmap is not null && !ShouldRunGBufferPass)
             {
-                if (activeTimestampPool is not null)
-                {
-                    drawContext.CommandList.WriteTimestamp(activeTimestampPool, 2);
-                    drawContext.CommandList.WriteTimestamp(activeTimestampPool, 3);
-                }
+                RecordTimestamp(drawContext.CommandList, 3);
                 lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights);
                 lighting.Upload(GraphicsDevice, drawContext.CommandList);
                 clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
-                if (activeTimestampPool is not null)
-                {
-                    for (int t = 4; t < TimestampCount; t++)
-                        drawContext.CommandList.WriteTimestamp(activeTimestampPool, t);
-                }
+                RecordTimestamp(drawContext.CommandList, 4);
             }
         }
         base.DrawCore(context, drawContext);
-        activeTimestampPool = null;
+        FinishTimestamps(drawContext.CommandList);
     }
 
     protected override void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
@@ -230,32 +226,27 @@ public class ForwardRendererRayTracing : ForwardRenderer
         if (scene?.TopLevel is null)
             return;
 
-        if (activeTimestampPool is not null)
-            drawContext.CommandList.WriteTimestamp(activeTimestampPool, 2);
+        if (ViewIndex == 0)
+            RecordTimestamp(drawContext.CommandList, 2);
 
         // Shadow maps are already drawn before DrawView, so probes and surfels can tap the directional atlas
-        if (clipmap is not null && lastClipmapFrame != context.RenderSystem.FrameCounter)
+        var frame = context.RenderSystem.FrameCounter;
+        if (clipmap is not null && lastClipmapFrame != frame)
         {
-            lastClipmapFrame = context.RenderSystem.FrameCounter;
-            if (activeTimestampPool is not null)
-                drawContext.CommandList.WriteTimestamp(activeTimestampPool, 3);
+            lastClipmapFrame = frame;
+            if (ViewIndex == 0)
+                RecordTimestamp(drawContext.CommandList, 3);
             var sceneInstance = SceneInstance.GetCurrent(context);
             lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, shadowMapRenderer, context.RenderView);
             lighting.Upload(GraphicsDevice, drawContext.CommandList);
             clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
-            if (activeTimestampPool is not null)
-                drawContext.CommandList.WriteTimestamp(activeTimestampPool, 4);
+            if (ViewIndex == 0)
+                RecordTimestamp(drawContext.CommandList, 4);
         }
 
-        if (surfelGI is null || clipmap is null)
-        {
-            if (activeTimestampPool is not null)
-            {
-                for (int t = 5; t < TimestampCount; t++)
-                    drawContext.CommandList.WriteTimestamp(activeTimestampPool, t);
-            }
+        // Side-by-side stereo without PostEffects shares one render target; fall back to world-space probes there
+        if (surfelGI is null || clipmap is null || (ViewCount > 1 && PostEffects is null))
             return;
-        }
 
         var normalIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
         var idIndex = GBufferRenderStage.OutputValidator.Find<TransformIdTargetSemantic>();
@@ -268,11 +259,16 @@ public class ForwardRendererRayTracing : ForwardRenderer
         lastPrepassBytes = (long)normalTexture.Width * normalTexture.Height * samples
             * (normalTexture.Format.SizeInBytes + transformIdTexture.Format.SizeInBytes);
 
+        var runWorldUpdate = lastSurfelWorldFrame != frame;
+        lastSurfelWorldFrame = frame;
         var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
+        var pool = ViewIndex == 0 ? activeTimestampPool : null;
         surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
                         CurrentDepthStencil, normalTexture, transformIdTexture,
-                        in context.RenderView.View, in invViewProj, ViewPosition(context), context.RenderSystem.FrameCounter,
-                        activeTimestampPool, timestampBase: 5);
+                        in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
+                        runWorldUpdate, pool, timestampBase: 5);
+        if (pool is not null && surfelGI.PendingWidth == 0)
+            activeTimestampNext = TimestampCount;
 
         // Restore depth buffer layout for the opaque pass that follows
         drawContext.CommandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
@@ -412,12 +408,15 @@ public class ForwardRendererRayTracing : ForwardRenderer
         }
     }
 
-    private QueryPool BeginTimestamps(CommandList commandList)
+    private void BeginTimestamps(CommandList commandList)
     {
-        var slot = timestampWriteIndex++ % TimestampRingSize;
+        var slot = timestampWriteIndex % TimestampRingSize;
         var pool = timestampPools[slot] ??= QueryPool.New(GraphicsDevice, QueryType.Timestamp, TimestampCount);
-        if (timestampPoolWritten[slot] && pool.TryGetData(timestampBuffer))
+        if (timestampPoolWritten[slot])
         {
+            // Never overwrite a pool still in flight on the GPU (would violate Vulkan reset rules)
+            if (!pool.TryGetData(timestampBuffer))
+                return;
             var msPerTick = 1000.0 / GraphicsDevice.TimestampFrequency;
             float Delta(int a, int b) => (float)Math.Max(0.0, (timestampBuffer[b] - timestampBuffer[a]) * msPerTick);
             LastTimings = new SurfelGITimings(
@@ -428,9 +427,33 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 SurfelTraceMs: Delta(6, 7),
                 SurfelIntegrateAndShareMs: Delta(7, 8),
                 SurfelApplyMs: Delta(8, 9));
+            timestampPoolWritten[slot] = false;
         }
-        timestampPoolWritten[slot] = true;
+        timestampWriteIndex++;
+        activeTimestampPool = pool;
+        activeTimestampSlot = slot;
         commandList.WriteTimestamp(pool, 0);
-        return pool;
+        activeTimestampNext = 1;
+    }
+
+    private void RecordTimestamp(CommandList commandList, int index)
+    {
+        if (activeTimestampPool is null || index < activeTimestampNext)
+            return;
+        for (int t = activeTimestampNext; t <= index && t < TimestampCount; t++)
+            commandList.WriteTimestamp(activeTimestampPool, t);
+        activeTimestampNext = Math.Min(index + 1, TimestampCount);
+    }
+
+    private void FinishTimestamps(CommandList commandList)
+    {
+        if (activeTimestampPool is null)
+            return;
+        for (int t = activeTimestampNext; t < TimestampCount; t++)
+            commandList.WriteTimestamp(activeTimestampPool, t);
+        timestampPoolWritten[activeTimestampSlot] = true;
+        activeTimestampPool = null;
+        activeTimestampSlot = -1;
+        activeTimestampNext = 0;
     }
 }

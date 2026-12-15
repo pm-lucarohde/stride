@@ -179,12 +179,12 @@ internal sealed class SurfelGIPipeline : IDisposable
         fullIndirect = Texture.New2D(device, width, height, PixelFormat.R16G16B16A16_Float, flags);
     }
 
-    /// <summary>Runs one full surfel GI frame: update, grid bin, spawn, raygen/bin/trace, integrate, share and apply.</summary>
+    /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then view apply and upsample.</summary>
     public void Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
                        SurfelTransformTable transforms, SurfelGISettings settings,
                        Texture depthTexture, Texture normalTexture, Texture transformIdTexture,
                        in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex,
-                       QueryPool timestampPool = null, int timestampBase = 0)
+                       bool runWorldUpdate = true, QueryPool timestampPool = null, int timestampBase = 0)
     {
         var commandList = context.CommandList;
         var width = depthTexture.ViewWidth;
@@ -206,250 +206,264 @@ internal sealed class SurfelGIPipeline : IDisposable
         lastCellSize = cellSize;
         lastFrameIndex = frameIndex;
 
+        var isMsaa = depthTexture.IsMultiSampled;
         if (timestampPool is not null)
             commandList.WriteTimestamp(timestampPool, timestampBase);
 
-        if (!initialized)
+        if (runWorldUpdate)
         {
-            commandList.Clear(fullIndirect, default);
-            commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.UnorderedAccess);
-            commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
+            if (!initialized)
+            {
+                commandList.Clear(fullIndirect, default);
+                commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
+                SetCommon(initEffect.Parameters, gridOrigin, cellSize, frameIndex);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelStates, surfelStates);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelMoments, surfelMoments);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelFreeStack, surfelFreeStack);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelCounters, surfelCounters);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelRadialDepthOutput, radialDepth);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelRayGuidingOutput, rayGuiding);
+                initEffect.ThreadGroupCounts = new Int3((MaxSurfels + 63) / 64, 1, 1);
+                initEffect.Draw(context);
+                commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
+                commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
+                ComputeBarrier(commandList);
+                initialized = true;
+            }
+
+            // 1. Clear spatial grid headers and reset per-frame counters
+            commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
+            SetCommon(gridClearEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            gridClearEffect.Parameters.Set(SurfelGridClearKeys.SurfelCounters, surfelCounters);
+            gridClearEffect.Parameters.Set(SurfelGridClearKeys.GridHeaders, gridHeaders);
+            gridClearEffect.ThreadGroupCounts = new Int3((TotalGridCells + 63) / 64, 1, 1);
+            gridClearEffect.Draw(context);
+            ComputeBarrier(commandList);
+
+            // 2. Transform alive surfels, recycle stale ones, compact alive list and count grid touches
             commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
             commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
             commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.UnorderedAccess);
+            SetCommon(updateEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.TransformCount, (uint)transforms.Count);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.RecycleFrames, (uint)Math.Max(settings.SurfelRecycleFrames, 4));
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelTransforms, transforms.Buffer);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelStates, surfelStates);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelMoments, surfelMoments);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelFreeStack, surfelFreeStack);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelAliveList, surfelAliveList);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelCounters, surfelCounters);
+            updateEffect.Parameters.Set(SurfelUpdateKeys.GridHeaders, gridHeaders);
+            updateEffect.ThreadGroupCounts = new Int3((MaxSurfels + 63) / 64, 1, 1);
+            updateEffect.Draw(context);
+            ComputeBarrier(commandList);
+
+            // 3. Prefix sum grid headers and write alive indirect dispatch args
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
+            SetCommon(gridPrepareEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelCounters, surfelCounters);
+            gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelIndirectArgs, surfelIndirectArgs);
+            gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.GridHeaders, gridHeaders);
+            gridPrepareEffect.ThreadGroupCounts = new Int3((TotalGridCells + 63) / 64, 1, 1);
+            gridPrepareEffect.Draw(context);
+
+            // 4. Scatter alive surfels into GridSurfels (indirect)
+            commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
+            commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.UnorderedAccess);
+            ComputeIndirectBarrier(commandList);
+            SetCommon(gridScatterEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelStates, surfelStates);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelAliveList, surfelAliveList);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelCounters, surfelCounters);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridHeaders, gridHeaders);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridSurfels, gridSurfels);
+            gridScatterEffect.IndirectArguments = surfelIndirectArgs;
+            gridScatterEffect.IndirectArgumentsOffset = AliveIndirectOffset;
+            gridScatterEffect.Draw(context);
+
+            // 5. Evaluate coverage and spawn new surfels from 16x16 prepass tiles
+            commandList.ResourceBarrierTransition(depthTexture, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(normalTexture, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(transformIdTexture, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.UnorderedAccess);
             commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
-            SetCommon(initEffect.Parameters, gridOrigin, cellSize, frameIndex);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelStates, surfelStates);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelMoments, surfelMoments);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelFreeStack, surfelFreeStack);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelCounters, surfelCounters);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelRadialDepthOutput, radialDepth);
-            initEffect.Parameters.Set(SurfelInitKeys.SurfelRayGuidingOutput, rayGuiding);
-            initEffect.ThreadGroupCounts = new Int3((MaxSurfels + 63) / 64, 1, 1);
-            initEffect.Draw(context);
+            ComputeBarrier(commandList);
+
+            var spawn = isMsaa ? spawnMSEffect : spawnEffect;
+            SetCommon(spawn.Parameters, gridOrigin, cellSize, frameIndex);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.InverseViewProjection, inverseViewProjection);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.CameraPosition, cameraPosition);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.ScreenSize, new Int2(width, height));
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.GridHeaders, gridHeaders);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.GridSurfels, gridSurfels);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelFreeStack, surfelFreeStack);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelStates, surfelStates);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelMoments, surfelMoments);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelAliveList, surfelAliveList);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelCounters, surfelCounters);
+            if (isMsaa)
+            {
+                spawn.Parameters.Set(SurfelSpawnMSKeys.DepthInput, depthTexture);
+                spawn.Parameters.Set(SurfelSpawnMSKeys.NormalInput, normalTexture);
+                spawn.Parameters.Set(SurfelSpawnMSKeys.TransformIdInput, transformIdTexture);
+            }
+            else
+            {
+                spawn.Parameters.Set(SurfelSpawnKeys.DepthInput, depthTexture);
+                spawn.Parameters.Set(SurfelSpawnKeys.NormalInput, normalTexture);
+                spawn.Parameters.Set(SurfelSpawnKeys.TransformIdInput, transformIdTexture);
+            }
+            spawn.ThreadGroupCounts = new Int3((width + 15) / 16, (height + 15) / 16, 1);
+            spawn.Draw(context);
+
+            if (timestampPool is not null)
+                commandList.WriteTimestamp(timestampPool, timestampBase + 1);
+
+            // 6. Update alive indirect args for newly spawned surfels and clear ray bins
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(rayBinHeaders, BarrierLayout.UnorderedAccess);
+            ComputeBarrier(commandList);
+            SetCommon(prepareRaysEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.SurfelCounters, surfelCounters);
+            prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.SurfelIndirectArgs, surfelIndirectArgs);
+            prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.RayBinHeaders, rayBinHeaders);
+            prepareRaysEffect.ThreadGroupCounts = new Int3(1, 1, 1);
+            prepareRaysEffect.Draw(context);
+
+            // 7. Budgeted ray allocation and cosine-plus-guiding ray generation (indirect)
+            commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
+            commandList.ResourceBarrierTransition(rayData, BarrierLayout.UnorderedAccess);
+            ComputeIndirectBarrier(commandList);
+            SetCommon(rayGenEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelRayBudget, (uint)RayBudget);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelRayGuiding, rayGuiding);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelAliveList, surfelAliveList);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelStates, surfelStates);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelCounters, surfelCounters);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.RayData, rayData);
+            rayGenEffect.Parameters.Set(SurfelRayGenKeys.RayBinHeaders, rayBinHeaders);
+            rayGenEffect.IndirectArguments = surfelIndirectArgs;
+            rayGenEffect.IndirectArgumentsOffset = AliveIndirectOffset;
+            rayGenEffect.Draw(context);
+
+            // 8. Ray binning prefix sum and scatter for coherent tracing
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
+            ComputeBarrier(commandList);
+            SetCommon(rayBinPrefixEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelRayBudget, (uint)RayBudget);
+            rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelCounters, surfelCounters);
+            rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelIndirectArgs, surfelIndirectArgs);
+            rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.RayBinHeaders, rayBinHeaders);
+            rayBinPrefixEffect.ThreadGroupCounts = new Int3(1, 1, 1);
+            rayBinPrefixEffect.Draw(context);
+
+            commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(rayData, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(binnedRays, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
+            ComputeIndirectBarrier(commandList);
+            SetCommon(rayBinScatterEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.SurfelCounters, surfelCounters);
+            rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.RayData, rayData);
+            rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.RayBinHeaders, rayBinHeaders);
+            rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.BinnedRays, binnedRays);
+            rayBinScatterEffect.IndirectArguments = surfelIndirectArgs;
+            rayBinScatterEffect.IndirectArgumentsOffset = RaysIndirectOffset;
+            rayBinScatterEffect.Draw(context);
+
+            // 9. Inline hardware ray tracing of binned short rays
+            commandList.ResourceBarrierTransition(binnedRays, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(rayHits, BarrierLayout.UnorderedAccess);
+            ComputeIndirectBarrier(commandList);
+            SetCommon(traceEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            scene.SetParameters(traceEffect.Parameters);
+            lighting.SetParameters(device, traceEffect.Parameters);
+            clipmap.SetSamplingParameters(traceEffect.Parameters);
+            traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
+            traceEffect.Parameters.Set(SurfelTraceKeys.SurfelCounters, surfelCounters);
+            traceEffect.Parameters.Set(SurfelTraceKeys.SurfelStates, surfelStates);
+            traceEffect.Parameters.Set(SurfelTraceKeys.GridHeaders, gridHeaders);
+            traceEffect.Parameters.Set(SurfelTraceKeys.GridSurfels, gridSurfels);
+            traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRadialDepth, radialDepth);
+            traceEffect.Parameters.Set(SurfelTraceKeys.BinnedRays, binnedRays);
+            traceEffect.Parameters.Set(SurfelTraceKeys.RayHits, rayHits);
+            traceEffect.IndirectArguments = surfelIndirectArgs;
+            traceEffect.IndirectArgumentsOffset = RaysIndirectOffset;
+            traceEffect.Draw(context);
+
+            if (timestampPool is not null)
+                commandList.WriteTimestamp(timestampPool, timestampBase + 2);
+
+            // 10. Adaptive moving average integration, radial variance depth and ray guiding update
+            commandList.ResourceBarrierTransition(rayHits, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
+            ComputeIndirectBarrier(commandList);
+            SetCommon(integrateEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelAliveList, surfelAliveList);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelCounters, surfelCounters);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.RayData, rayData);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.RayHits, rayHits);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelStates, surfelStates);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelMoments, surfelMoments);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelRadialDepthOutput, radialDepth);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelRayGuidingOutput, rayGuiding);
+            integrateEffect.IndirectArguments = surfelIndirectArgs;
+            integrateEffect.IndirectArgumentsOffset = AliveIndirectOffset;
+            integrateEffect.Draw(context);
+
+            // 11. Neighbor irradiance sharing
             commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
-            ComputeBarrier(commandList);
-            initialized = true;
-        }
+            ComputeIndirectBarrier(commandList);
+            SetCommon(shareEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            shareEffect.Parameters.Set(SurfelShareKeys.SurfelAliveList, surfelAliveList);
+            shareEffect.Parameters.Set(SurfelShareKeys.SurfelCounters, surfelCounters);
+            shareEffect.Parameters.Set(SurfelShareKeys.GridHeaders, gridHeaders);
+            shareEffect.Parameters.Set(SurfelShareKeys.GridSurfels, gridSurfels);
+            shareEffect.Parameters.Set(SurfelShareKeys.SurfelRadialDepth, radialDepth);
+            shareEffect.Parameters.Set(SurfelShareKeys.SurfelStates, surfelStates);
+            shareEffect.IndirectArguments = surfelIndirectArgs;
+            shareEffect.IndirectArgumentsOffset = AliveIndirectOffset;
+            shareEffect.Draw(context);
 
-        // 1. Clear spatial grid headers and reset per-frame counters
-        commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
-        SetCommon(gridClearEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        gridClearEffect.Parameters.Set(SurfelGridClearKeys.SurfelCounters, surfelCounters);
-        gridClearEffect.Parameters.Set(SurfelGridClearKeys.GridHeaders, gridHeaders);
-        gridClearEffect.ThreadGroupCounts = new Int3((TotalGridCells + 63) / 64, 1, 1);
-        gridClearEffect.Draw(context);
-        ComputeBarrier(commandList);
-
-        // 2. Transform alive surfels, recycle stale ones, compact alive list and count grid touches
-        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.UnorderedAccess);
-        SetCommon(updateEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.TransformCount, (uint)transforms.Count);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.RecycleFrames, (uint)Math.Max(settings.SurfelRecycleFrames, 4));
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelTransforms, transforms.Buffer);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelStates, surfelStates);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelMoments, surfelMoments);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelFreeStack, surfelFreeStack);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelAliveList, surfelAliveList);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelCounters, surfelCounters);
-        updateEffect.Parameters.Set(SurfelUpdateKeys.GridHeaders, gridHeaders);
-        updateEffect.ThreadGroupCounts = new Int3((MaxSurfels + 63) / 64, 1, 1);
-        updateEffect.Draw(context);
-        ComputeBarrier(commandList);
-
-        // 3. Prefix sum grid headers and write alive indirect dispatch args
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
-        SetCommon(gridPrepareEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelCounters, surfelCounters);
-        gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelIndirectArgs, surfelIndirectArgs);
-        gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.GridHeaders, gridHeaders);
-        gridPrepareEffect.ThreadGroupCounts = new Int3((TotalGridCells + 63) / 64, 1, 1);
-        gridPrepareEffect.Draw(context);
-
-        // 4. Scatter alive surfels into GridSurfels (indirect)
-        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
-        commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.UnorderedAccess);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(gridScatterEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelStates, surfelStates);
-        gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelAliveList, surfelAliveList);
-        gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelCounters, surfelCounters);
-        gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridHeaders, gridHeaders);
-        gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridSurfels, gridSurfels);
-        gridScatterEffect.IndirectArguments = surfelIndirectArgs;
-        gridScatterEffect.IndirectArgumentsOffset = AliveIndirectOffset;
-        gridScatterEffect.Draw(context);
-
-        // 5. Evaluate coverage and spawn new surfels from 16x16 prepass tiles
-        commandList.ResourceBarrierTransition(depthTexture, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(normalTexture, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(transformIdTexture, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
-        ComputeBarrier(commandList);
-
-        var isMsaa = depthTexture.IsMultiSampled;
-        var spawn = isMsaa ? spawnMSEffect : spawnEffect;
-        SetCommon(spawn.Parameters, gridOrigin, cellSize, frameIndex);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.InverseViewProjection, inverseViewProjection);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.CameraPosition, cameraPosition);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.ScreenSize, new Int2(width, height));
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.GridHeaders, gridHeaders);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.GridSurfels, gridSurfels);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelFreeStack, surfelFreeStack);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelStates, surfelStates);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelMoments, surfelMoments);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelAliveList, surfelAliveList);
-        spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelCounters, surfelCounters);
-        if (isMsaa)
-        {
-            spawn.Parameters.Set(SurfelSpawnMSKeys.DepthInput, depthTexture);
-            spawn.Parameters.Set(SurfelSpawnMSKeys.NormalInput, normalTexture);
-            spawn.Parameters.Set(SurfelSpawnMSKeys.TransformIdInput, transformIdTexture);
+            if (timestampPool is not null)
+                commandList.WriteTimestamp(timestampPool, timestampBase + 3);
         }
         else
         {
-            spawn.Parameters.Set(SurfelSpawnKeys.DepthInput, depthTexture);
-            spawn.Parameters.Set(SurfelSpawnKeys.NormalInput, normalTexture);
-            spawn.Parameters.Set(SurfelSpawnKeys.TransformIdInput, transformIdTexture);
+            commandList.ResourceBarrierTransition(depthTexture, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(normalTexture, BarrierLayout.ShaderResource);
+            if (timestampPool is not null)
+            {
+                commandList.WriteTimestamp(timestampPool, timestampBase + 1);
+                commandList.WriteTimestamp(timestampPool, timestampBase + 2);
+                commandList.WriteTimestamp(timestampPool, timestampBase + 3);
+            }
         }
-        spawn.ThreadGroupCounts = new Int3((width + 15) / 16, (height + 15) / 16, 1);
-        spawn.Draw(context);
-
-        if (timestampPool is not null)
-            commandList.WriteTimestamp(timestampPool, timestampBase + 1);
-
-        // 6. Update alive indirect args for newly spawned surfels and clear ray bins
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(rayBinHeaders, BarrierLayout.UnorderedAccess);
-        ComputeBarrier(commandList);
-        SetCommon(prepareRaysEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.SurfelCounters, surfelCounters);
-        prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.SurfelIndirectArgs, surfelIndirectArgs);
-        prepareRaysEffect.Parameters.Set(SurfelPrepareRaysKeys.RayBinHeaders, rayBinHeaders);
-        prepareRaysEffect.ThreadGroupCounts = new Int3(1, 1, 1);
-        prepareRaysEffect.Draw(context);
-
-        // 7. Budgeted ray allocation and cosine-plus-guiding ray generation (indirect)
-        commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
-        commandList.ResourceBarrierTransition(rayData, BarrierLayout.UnorderedAccess);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(rayGenEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelRayBudget, (uint)RayBudget);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelRayGuiding, rayGuiding);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelAliveList, surfelAliveList);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelStates, surfelStates);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.SurfelCounters, surfelCounters);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.RayData, rayData);
-        rayGenEffect.Parameters.Set(SurfelRayGenKeys.RayBinHeaders, rayBinHeaders);
-        rayGenEffect.IndirectArguments = surfelIndirectArgs;
-        rayGenEffect.IndirectArgumentsOffset = AliveIndirectOffset;
-        rayGenEffect.Draw(context);
-
-        // 8. Ray binning prefix sum and scatter for coherent tracing
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
-        ComputeBarrier(commandList);
-        SetCommon(rayBinPrefixEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelRayBudget, (uint)RayBudget);
-        rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelCounters, surfelCounters);
-        rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.SurfelIndirectArgs, surfelIndirectArgs);
-        rayBinPrefixEffect.Parameters.Set(SurfelRayBinPrefixKeys.RayBinHeaders, rayBinHeaders);
-        rayBinPrefixEffect.ThreadGroupCounts = new Int3(1, 1, 1);
-        rayBinPrefixEffect.Draw(context);
-
-        commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(rayData, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(binnedRays, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(rayBinScatterEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.SurfelCounters, surfelCounters);
-        rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.RayData, rayData);
-        rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.RayBinHeaders, rayBinHeaders);
-        rayBinScatterEffect.Parameters.Set(SurfelRayBinScatterKeys.BinnedRays, binnedRays);
-        rayBinScatterEffect.IndirectArguments = surfelIndirectArgs;
-        rayBinScatterEffect.IndirectArgumentsOffset = RaysIndirectOffset;
-        rayBinScatterEffect.Draw(context);
-
-        // 9. Inline hardware ray tracing of binned short rays
-        commandList.ResourceBarrierTransition(binnedRays, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(rayHits, BarrierLayout.UnorderedAccess);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(traceEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        scene.SetParameters(traceEffect.Parameters);
-        lighting.SetParameters(device, traceEffect.Parameters);
-        clipmap.SetSamplingParameters(traceEffect.Parameters);
-        traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
-        traceEffect.Parameters.Set(SurfelTraceKeys.SurfelCounters, surfelCounters);
-        traceEffect.Parameters.Set(SurfelTraceKeys.SurfelStates, surfelStates);
-        traceEffect.Parameters.Set(SurfelTraceKeys.GridHeaders, gridHeaders);
-        traceEffect.Parameters.Set(SurfelTraceKeys.GridSurfels, gridSurfels);
-        traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRadialDepth, radialDepth);
-        traceEffect.Parameters.Set(SurfelTraceKeys.BinnedRays, binnedRays);
-        traceEffect.Parameters.Set(SurfelTraceKeys.RayHits, rayHits);
-        traceEffect.IndirectArguments = surfelIndirectArgs;
-        traceEffect.IndirectArgumentsOffset = RaysIndirectOffset;
-        traceEffect.Draw(context);
-
-        if (timestampPool is not null)
-            commandList.WriteTimestamp(timestampPool, timestampBase + 2);
-
-        // 10. Adaptive moving average integration, radial variance depth and ray guiding update
-        commandList.ResourceBarrierTransition(rayHits, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(integrateEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelAliveList, surfelAliveList);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelCounters, surfelCounters);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.RayData, rayData);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.RayHits, rayHits);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelStates, surfelStates);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelMoments, surfelMoments);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelRadialDepthOutput, radialDepth);
-        integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelRayGuidingOutput, rayGuiding);
-        integrateEffect.IndirectArguments = surfelIndirectArgs;
-        integrateEffect.IndirectArgumentsOffset = AliveIndirectOffset;
-        integrateEffect.Draw(context);
-
-        // 11. Neighbor irradiance sharing
-        commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
-        ComputeIndirectBarrier(commandList);
-        SetCommon(shareEffect.Parameters, gridOrigin, cellSize, frameIndex);
-        shareEffect.Parameters.Set(SurfelShareKeys.SurfelAliveList, surfelAliveList);
-        shareEffect.Parameters.Set(SurfelShareKeys.SurfelCounters, surfelCounters);
-        shareEffect.Parameters.Set(SurfelShareKeys.GridHeaders, gridHeaders);
-        shareEffect.Parameters.Set(SurfelShareKeys.GridSurfels, gridSurfels);
-        shareEffect.Parameters.Set(SurfelShareKeys.SurfelRadialDepth, radialDepth);
-        shareEffect.Parameters.Set(SurfelShareKeys.SurfelStates, surfelStates);
-        shareEffect.IndirectArguments = surfelIndirectArgs;
-        shareEffect.IndirectArgumentsOffset = AliveIndirectOffset;
-        shareEffect.Draw(context);
-
-        if (timestampPool is not null)
-            commandList.WriteTimestamp(timestampPool, timestampBase + 3);
 
         // 12. Quarter-rate surfel gather + probe clipmap fallback
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
@@ -522,6 +536,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             : (debugViewEffect ??= NewCompute(renderContext, "SurfelGIDebugView", 8, 8));
 
         var commandList = context.CommandList;
+        commandList.ResourceBarrierTransition(normalTexture, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
