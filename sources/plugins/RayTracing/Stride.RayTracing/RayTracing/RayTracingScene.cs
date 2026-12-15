@@ -707,10 +707,10 @@ internal sealed class RayTracingScene : IDisposable
 
     private void UploadTables(CommandList commandList)
     {
-        EnsureTable(ref geometryTableBuffer, geometryTable.Length * Marshal.SizeOf<RayTracingGeometryData>());
-        EnsureTable(ref materialTableBuffer, materialTable.Length * Marshal.SizeOf<RayTracingMaterialData>());
-        // An empty scene still gets one 16-byte row to bind
-        EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Marshal.SizeOf<RayTracingInstanceData>());
+        EnsureTable(ref geometryTableBuffer, geometryTable.Length * Marshal.SizeOf<RayTracingGeometryData>(), TableStride);
+        EnsureTable(ref materialTableBuffer, materialTable.Length * Marshal.SizeOf<RayTracingMaterialData>(), TableStride);
+        // An empty scene still gets two 8-byte rows to bind with matching uint2 structured stride
+        EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Marshal.SizeOf<RayTracingInstanceData>(), Marshal.SizeOf<RayTracingInstanceData>());
         if (geometrySlots.Count > 0)
             geometryTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingGeometryData>)geometryTable.AsSpan(0, geometrySlots.Count));
         if (materialSlots.Count > 0)
@@ -757,12 +757,12 @@ internal sealed class RayTracingScene : IDisposable
         scratch = Buffer.Structured.New(device, words, sizeof(uint), unorderedAccess: true);
     }
 
-    private void EnsureTable(ref Buffer table, int size)
+    private void EnsureTable(ref Buffer table, int size, int stride)
     {
         if (table is not null && table.SizeInBytes >= size)
             return;
         table?.Dispose();
-        table = Buffer.New(device, size, TableStride, BufferFlags.StructuredBuffer | BufferFlags.ShaderResource, PixelFormat.None);
+        table = Buffer.New(device, size, stride, BufferFlags.StructuredBuffer | BufferFlags.ShaderResource, PixelFormat.None);
     }
 
     private static long AlignScratch(long size) => (size + AccelerationStructure.ScratchAlignment - 1) / AccelerationStructure.ScratchAlignment * AccelerationStructure.ScratchAlignment;
