@@ -38,6 +38,12 @@ public sealed unsafe partial class BindlessResources
         GraphicsDevice.NativeDevice.CopyDescriptorsSimple(1, dest, texture.NativeShaderResourceView, DescriptorHeapType.CbvSrvUav);
     }
 
+    partial void CheckBufferSize(Buffer buffer)
+    {
+        if (buffer.NativeShaderResourceView.Ptr == 0)
+            throw new ArgumentException($"Buffer '{buffer.Name}' has no shader resource view: create it with {nameof(BufferFlags.ShaderResource)}.", nameof(buffer));
+    }
+
     private partial void WriteBufferImpl(int index, Buffer buffer)
     {
         var dest = new CpuDescriptorHandle(bufferCpuStart.Ptr + (nuint)(index * GraphicsDevice.SrvHandleIncrementSize));
