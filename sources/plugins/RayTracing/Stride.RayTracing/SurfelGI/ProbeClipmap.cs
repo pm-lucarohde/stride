@@ -35,9 +35,9 @@ internal sealed class ProbeClipmap : IDisposable
     public ProbeClipmap(RenderContext context, SurfelGISettings settings)
     {
         device = context.GraphicsDevice;
-        GridSize = settings.ProbeGridSize;
+        GridSize = new Int3(Math.Max(settings.ProbeGridSize.X, 1), Math.Max(settings.ProbeGridSize.Y, 1), Math.Max(settings.ProbeGridSize.Z, 1));
         Levels = Math.Clamp(settings.ProbeLevels, 1, MaxLevels);
-        Spacing = settings.ProbeSpacing;
+        Spacing = MathF.Max(settings.ProbeSpacing, 0.05f);
         ProbeCount = GridSize.X * GridSize.Y * GridSize.Z * Levels;
 
         var rows = (ProbeCount + ProbesPerRow - 1) / ProbesPerRow;
@@ -80,7 +80,9 @@ internal sealed class ProbeClipmap : IDisposable
 
     /// <summary>Checks whether the clipmap was made with the grid of <paramref name="settings"/>.</summary>
     public bool Matches(SurfelGISettings settings)
-        => settings.ProbeGridSize == GridSize && Math.Clamp(settings.ProbeLevels, 1, MaxLevels) == Levels && settings.ProbeSpacing == Spacing;
+        => new Int3(Math.Max(settings.ProbeGridSize.X, 1), Math.Max(settings.ProbeGridSize.Y, 1), Math.Max(settings.ProbeGridSize.Z, 1)) == GridSize
+           && Math.Clamp(settings.ProbeLevels, 1, MaxLevels) == Levels
+           && MathF.Max(settings.ProbeSpacing, 0.05f) == Spacing;
 
     /// <summary>Centers each level on the cell of the view.</summary>
     public void Place(Vector3 viewPosition)
