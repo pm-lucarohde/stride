@@ -274,7 +274,6 @@ namespace Stride.Graphics
             bool rawGeometrySrv = !ViewFlags.HasFlag(BufferFlags.ShaderResource)
                 && Usage is GraphicsResourceUsage.Default or GraphicsResourceUsage.Immutable
                 && (ViewFlags & (BufferFlags.VertexBuffer | BufferFlags.IndexBuffer)) != 0
-                && SizeInBytes >= 4
                 && (GraphicsDevice.HasAccelerationStructures || GraphicsDevice.Features.BindlessTier != BindlessTier.None);
 
             if (ViewFlags.HasFlag(BufferFlags.ShaderResource) || rawGeometrySrv)
@@ -299,7 +298,7 @@ namespace Stride.Graphics
                     {
                         FirstElement = 0,
                         NumElements = useRawView
-                            ? (uint) (SizeInBytes / 4)
+                            ? (uint) ((SizeInBytes + 3) / 4)
                             : (uint) ElementCount,
                         Flags = useRawView ? BufferSrvFlags.Raw : BufferSrvFlags.None,
                         StructureByteStride = useRawView ? 0u : (uint) StructureByteStride,
@@ -341,7 +340,7 @@ namespace Stride.Graphics
                     {
                         FirstElement = 0,
                         NumElements = useRawView
-                            ? (uint) (SizeInBytes / 4)
+                            ? (uint) ((SizeInBytes + 3) / 4)
                             : (uint) ElementCount,
                         Flags = useRawView ? BufferUavFlags.Raw : BufferUavFlags.None,
                         StructureByteStride = useRawView ? 0u : (uint) StructureByteStride,
