@@ -28,6 +28,7 @@ namespace Stride.Graphics
         internal readonly ConcurrentPool<List<VkDescriptorPool>> DescriptorPoolLists = new ConcurrentPool<List<VkDescriptorPool>>(() => new List<VkDescriptorPool>());
         internal readonly ConcurrentPool<List<GraphicsResource>> StagingResourceLists = new ConcurrentPool<List<GraphicsResource>>(() => new List<GraphicsResource>());
         internal readonly ConcurrentPool<List<QueryPool>> QueryPoolLists = new ConcurrentPool<List<QueryPool>>(() => new List<QueryPool>());
+        internal readonly ConcurrentPool<List<VkQueryPool>> TransientQueryPoolLists = new ConcurrentPool<List<VkQueryPool>>(() => new List<VkQueryPool>());
         internal readonly ConcurrentPool<List<RecordedTransition>> RecordedTransitionLists = new ConcurrentPool<List<RecordedTransition>>(() => new List<RecordedTransition>());
 
         private const GraphicsPlatform GraphicPlatform = GraphicsPlatform.Vulkan;
@@ -1444,6 +1445,14 @@ namespace Stride.Graphics
             }
             commandList.QueryPools.Clear();
             QueryPoolLists.Release(commandList.QueryPools);
+
+            // Destroy transient query pools after the frame in which this command list ran completes
+            foreach (var transientQueryPool in commandList.TransientQueryPools)
+            {
+                Collect(transientQueryPool);
+            }
+            commandList.TransientQueryPools.Clear();
+            TransientQueryPoolLists.Release(commandList.TransientQueryPools);
 
             // Recycle all resources
             foreach (var descriptorPool in commandList.DescriptorPools)

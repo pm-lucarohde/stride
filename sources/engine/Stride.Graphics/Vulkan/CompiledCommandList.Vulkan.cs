@@ -13,6 +13,7 @@ namespace Stride.Graphics
         internal List<VkDescriptorPool> DescriptorPools;
         internal List<GraphicsResource> StagingResources;
         internal List<QueryPool> QueryPools;
+        internal List<VkQueryPool> TransientQueryPools;
         internal List<RecordedTransition> RecordedTransitions;
     }
 }

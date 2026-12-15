@@ -121,7 +121,7 @@ namespace Stride.Graphics
             var device = GraphicsDevice;
             var count = (uint) structures.Length;
 
-            // A pool per call, destroyed once the frame is done: compaction is rare, a ring would not pay off
+            // A pool per call, destroyed once the frame that runs this command list completes
             var poolCreateInfo = new VkQueryPoolCreateInfo
             {
                 sType = VkStructureType.QueryPoolCreateInfo,
@@ -129,7 +129,7 @@ namespace Stride.Graphics
                 queryCount = count,
             };
             device.CheckResult(device.NativeDeviceApi.vkCreateQueryPool(device.NativeDevice, &poolCreateInfo, null, out var queryPool));
-            device.Collect(queryPool);
+            OpenCommandList.TransientQueryPools.Add(queryPool);
 
             Span<VkAccelerationStructureKHR> handles = count <= 64 ? stackalloc VkAccelerationStructureKHR[(int) count] : new VkAccelerationStructureKHR[count];
             for (int i = 0; i < structures.Length; i++)

@@ -137,6 +137,7 @@ namespace Stride.Graphics
             currentCommandList.DescriptorPools = GraphicsDevice.DescriptorPoolLists.Acquire();
             currentCommandList.StagingResources = GraphicsDevice.StagingResourceLists.Acquire();
             currentCommandList.QueryPools = GraphicsDevice.QueryPoolLists.Acquire();
+            currentCommandList.TransientQueryPools = GraphicsDevice.TransientQueryPoolLists.Acquire();
             currentCommandList.RecordedTransitions = GraphicsDevice.RecordedTransitionLists.Acquire();
 
             var beginInfo = new VkCommandBufferBeginInfo
