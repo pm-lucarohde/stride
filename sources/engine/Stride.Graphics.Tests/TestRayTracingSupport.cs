@@ -8,7 +8,7 @@ using Stride.Graphics.Regression;
 namespace Stride.Graphics.Tests
 {
     /// <summary>
-    ///   Vulkan shaders can use ray queries where the GPU has them; the device log shows the GPU level next to the fields.
+    ///   Vulkan exposes hardware ray tracing models the GPU supports; the device log shows the GPU level next to the fields.
     /// </summary>
     public class TestRayTracingSupport : GameTestBase
     {
