@@ -227,16 +227,35 @@ namespace Stride.Graphics
 
         private unsafe partial void WriteAccelerationStructureCompactedSizesImpl(ReadOnlySpan<AccelerationStructure> structures, Buffer destination, int destinationOffset)
         {
+            // Post-build info goes to a UAV in the default heap: a copy then writes it to any Buffer a copy can write to
+            var byteLength = structures.Length * sizeof(ulong);
+            if (postbuildInfoBuffer is null || postbuildInfoBuffer.SizeInBytes < byteLength)
+            {
+                postbuildInfoBuffer?.Dispose();
+                postbuildInfoBuffer = Buffer.New(GraphicsDevice, Math.Max(byteLength, 256), BufferFlags.RawBuffer | BufferFlags.UnorderedAccess, GraphicsResourceUsage.Default);
+                postbuildInfoBuffer.Name = "Acceleration structure post-build info";
+            }
+            var scratch = postbuildInfoBuffer.NativeResource.Handle;
+
+            ResourceBarrierTransition(destination, BarrierLayout.CopyDest);
             FlushResourceBarriers();
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+                                           D3D12BarrierSync.Copy, D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
+                                           D3D12BarrierAccess.CopySource, D3D12BarrierAccess.UnorderedAccess);
             var addresses = stackalloc ulong[structures.Length];
             for (int i = 0; i < structures.Length; i++)
                 addresses[i] = structures[i].DeviceAddress;
             var postbuild = new RaytracingAccelerationStructurePostbuildInfoDesc
             {
-                DestBuffer = destination.GPUVirtualAddress + (ulong)destinationOffset,
+                DestBuffer = postbuildInfoBuffer.GPUVirtualAddress,
                 InfoType = RaytracingAccelerationStructurePostbuildInfoType.CompactedSize,
             };
             NativeCommandList.EmitRaytracingAccelerationStructurePostbuildInfo(in postbuild, (uint)structures.Length, addresses);
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+                                           D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo, D3D12BarrierSync.Copy,
+                                           D3D12BarrierAccess.UnorderedAccess, D3D12BarrierAccess.CopySource);
+            NativeCommandList.CopyBufferRegion(destination.NativeResource, (ulong)destinationOffset,
+                                               postbuildInfoBuffer.NativeResource, 0, (ulong)byteLength);
         }
 
         private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
