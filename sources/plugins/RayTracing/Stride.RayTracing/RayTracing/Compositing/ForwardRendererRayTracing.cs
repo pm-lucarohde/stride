@@ -27,6 +27,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private const int DebugThreads = 8;
     private const int TimestampRingSize = 4;
     private const int TimestampCount = 10;
+    private const string PrepassEffectName = "SurfelPrepassEffect";
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ForwardRendererRayTracing));
 
     private readonly RayTracingLighting lighting = new();
@@ -44,6 +45,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
     private ModelRenderProcessor lastModelProcessor;
+    private MeshRenderFeature meshFeature;
+    private RenderStage prepassSelectorStage;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
     private int activeTimestampNext;
@@ -111,7 +114,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         });
         debugScaler = ToLoadAndUnload(new ImageScaler());
 
-        var meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
+        meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
         shadowMapRenderer = meshFeature?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault()?.ShadowMapRenderer;
         // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
         if (meshFeature is not null && !meshFeature.RenderFeatures.OfType<SurfelTransformIdRenderFeature>().Any())
@@ -167,11 +170,13 @@ public class ForwardRendererRayTracing : ForwardRenderer
                     surfelGI = null;
                 }
                 surfelGI ??= new SurfelGIPipeline(context, settings);
+                EnsurePrepassSelector();
+                // The depth buffer can differ from the viewport (stereo eyes, a reused larger buffer): keep the size the last frame drew
                 var viewport = context.ViewportState.Viewport0;
-                var targetW = surfelGI.PendingWidth > 0 ? surfelGI.PendingWidth : (int)viewport.Width;
-                var targetH = surfelGI.PendingHeight > 0 ? surfelGI.PendingHeight : (int)viewport.Height;
+                var targetW = surfelGI.ViewWidth > 0 ? surfelGI.ViewWidth : (int)viewport.Width;
+                var targetH = surfelGI.ViewHeight > 0 ? surfelGI.ViewHeight : (int)viewport.Height;
                 surfelGI.EnsureScreenTargets(targetW, targetH);
-                transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter);
+                transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter, Math.Max(settings.SurfelRecycleFrames, 4) + 2);
             }
             else
             {
@@ -179,9 +184,27 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 surfelGI = null;
             }
         }
-        ProbeClipmap.SetCurrent(context, clipmap);
-        SurfelGIPipeline.SetCurrent(context, surfelGI);
-        SurfelTransformIdRenderFeature.SetCurrent(context, surfelGI is not null ? transformTable : null);
+        // Lights and per-draw transform IDs find this renderer's state through the view, so several cameras stay apart
+        var frame = context.RenderSystem.FrameCounter;
+        var views = SurfelGIViews.Get(context);
+        views.Remove(this, frame);
+        if (clipmap is not null)
+            views.Set(context.RenderView, new SurfelGIViews.State(this, frame, clipmap, surfelGI, surfelGI is not null ? transformTable : null));
+    }
+
+    // Surfels spawn from the normal and transform ID that only the surfel prepass effect writes
+    private void EnsurePrepassSelector()
+    {
+        if (meshFeature is null || prepassSelectorStage == GBufferRenderStage)
+            return;
+        prepassSelectorStage = GBufferRenderStage;
+        foreach (var selector in meshFeature.RenderStageSelectors)
+        {
+            if (selector is TransparentRenderStageSelector { EffectName: PrepassEffectName } existing && existing.OpaqueRenderStage == GBufferRenderStage)
+                return;
+        }
+        meshFeature.RenderStageSelectors.Add(new MeshTransparentRenderStageSelector { OpaqueRenderStage = GBufferRenderStage, EffectName = PrepassEffectName });
+        Log.Info($"Surfel GI draws the {GBufferRenderStage.Name} stage with {PrepassEffectName}.");
     }
 
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)
@@ -224,8 +247,15 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
     {
         base.OnGBufferRendered(context, drawContext);
+        // Lights read the indirect texture of this view whenever it exists: an empty one sends them to the probes
+        if (!TraceAndApply(context, drawContext))
+            surfelGI?.ClearIndirect(drawContext.CommandList);
+    }
+
+    private bool TraceAndApply(RenderContext context, RenderDrawContext drawContext)
+    {
         if (scene?.TopLevel is null)
-            return;
+            return false;
 
         if (ViewIndex == 0)
             RecordTimestamp(drawContext.CommandList, 2);
@@ -247,12 +277,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
         // Side-by-side stereo without PostEffects shares one render target; fall back to world-space probes there
         if (surfelGI is null || clipmap is null || (ViewCount > 1 && PostEffects is null))
-            return;
+            return false;
 
         var normalIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
         var idIndex = GBufferRenderStage.OutputValidator.Find<TransformIdTargetSemantic>();
         if (normalIndex < 0 || idIndex < 0 || CurrentDepthStencil is null)
-            return;
+            return false;
 
         var normalTexture = CurrentGBufferRenderTargets[normalIndex];
         var transformIdTexture = CurrentGBufferRenderTargets[idIndex];
@@ -261,18 +291,20 @@ public class ForwardRendererRayTracing : ForwardRenderer
             * (normalTexture.Format.SizeInBytes + transformIdTexture.Format.SizeInBytes);
 
         var runWorldUpdate = lastSurfelWorldFrame != frame;
-        lastSurfelWorldFrame = frame;
         var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
         var pool = ViewIndex == 0 ? activeTimestampPool : null;
-        surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
-                        CurrentDepthStencil, normalTexture, transformIdTexture,
-                        in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
-                        runWorldUpdate, pool, timestampBase: 5);
-        if (pool is not null && surfelGI.PendingWidth == 0)
+        var updated = surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
+                                      CurrentDepthStencil, normalTexture, transformIdTexture,
+                                      in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
+                                      runWorldUpdate, pool, timestampBase: 5);
+        if (updated)
+            lastSurfelWorldFrame = frame;
+        if (pool is not null && updated)
             activeTimestampNext = TimestampCount;
 
         // Restore depth buffer layout for the opaque pass that follows
         drawContext.CommandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
+        return updated;
     }
 
     protected override void DrawView(RenderContext context, RenderDrawContext drawContext, int eyeIndex, int eyeCount)
@@ -289,11 +321,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void Destroy()
     {
         if (Context is not null)
-        {
-            ProbeClipmap.SetCurrent(Context, null);
-            SurfelGIPipeline.SetCurrent(Context, null);
-            SurfelTransformIdRenderFeature.SetCurrent(Context, null);
-        }
+            SurfelGIViews.Find(Context)?.Remove(this, int.MinValue);
         if (lastModelProcessor is not null)
         {
             foreach (var renderModel in requestedDeformations)

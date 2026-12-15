@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Stride.Core.Diagnostics;
 using Stride.Core.Mathematics;
@@ -31,6 +32,7 @@ internal sealed class RayTracingScene : IDisposable
     private readonly Dictionary<RenderMesh, DeformedGeometry> deformedGeometries = [];
     private readonly Dictionary<MaterialKey, SceneMaterial> materials = [];
     private readonly Dictionary<GraphicsResource, BindlessEntry> bindlessEntries = [];
+    private readonly ConditionalWeakTable<Model, Matrix[]> proxyNodeMatrices = [];
     private readonly HashSet<MeshDraw> unsupportedDraws = [];
     private readonly Slots geometrySlots = new();
     private readonly Slots materialSlots = new();
@@ -269,6 +271,7 @@ internal sealed class RayTracingScene : IDisposable
 
         var world = component.Entity?.Transform.WorldMatrix ?? Matrix.Identity;
         var mask = (byte)(1 << Math.Min((int)component.RenderGroup, 7));
+        var nodeMatrices = proxyNodeMatrices.GetValue(proxyModel, NodeMatricesFromRoot);
         foreach (var mesh in proxyModel.Meshes)
         {
             if (mesh.Draw is not { } draw)
@@ -286,9 +289,28 @@ internal sealed class RayTracingScene : IDisposable
             if (GetGeometry(draw, mesh.Name, alphaTested, frame) is not { } geometry)
                 continue;
             var material = GetMaterial(materialPass, alphaCutoff, frame);
-            instances.Add(new RayTracingInstance(world, geometry.BottomLevel, (uint)instanceData.Count, mask));
+            var meshWorld = (uint)mesh.NodeIndex < (uint)nodeMatrices.Length ? nodeMatrices[mesh.NodeIndex] * world : world;
+            instances.Add(new RayTracingInstance(meshWorld, geometry.BottomLevel, (uint)instanceData.Count, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometry.Slot, Material = (uint)material.Slot });
         }
+    }
+
+    // The root node takes the entity's world matrix in place of its own transform, as rendered models do
+    internal static Matrix[] NodeMatricesFromRoot(Model model)
+    {
+        var nodes = model.Skeleton?.Nodes;
+        if (nodes is not { Length: > 0 })
+            return [Matrix.Identity];
+        var matrices = new Matrix[nodes.Length];
+        matrices[0] = Matrix.Identity;
+        for (int i = 1; i < nodes.Length; i++)
+        {
+            ref readonly var transform = ref nodes[i].Transform;
+            Matrix.Transformation(in transform.Scale, in transform.Rotation, in transform.Position, out var local);
+            var parent = nodes[i].ParentIndex;
+            matrices[i] = (uint)parent < (uint)i ? local * matrices[parent] : local;
+        }
+        return matrices;
     }
 
     private Geometry GetGeometry(MeshDraw draw, string name, bool alphaTested, int frame)

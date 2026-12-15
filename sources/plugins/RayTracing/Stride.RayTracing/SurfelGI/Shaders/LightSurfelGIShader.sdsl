@@ -24,7 +24,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 irradiance;
             if (UseSurfelIndirect != 0)
             {
-                float4 gi = SurfelIndirectTexture.Load(int3(int2(streams.ShadingPosition.xy), 0));
+                // Pixels outside the texture (a frame drawn at another size) take the probes
+                uint2 pixel = uint2(streams.ShadingPosition.xy);
+                uint2 size;
+                SurfelIndirectTexture.GetDimensions(size.x, size.y);
+                float4 gi = 0;
+                if (all(pixel < size))
+                    gi = SurfelIndirectTexture.Load(int3(pixel, 0));
                 float pixelDepth = abs(mul(streams.PositionWS, View).z);
                 if (gi.w > 0.0 && abs(gi.w - pixelDepth) <= max(0.05 * pixelDepth, 0.05))
                     irradiance = gi.rgb;

@@ -2,7 +2,6 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
-using Stride.Core;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 using Stride.Rendering.ComputeEffect;
@@ -20,8 +19,6 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int RayBinCount = 256;
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;
-
-    private static readonly PropertyKey<SurfelGIPipeline> CurrentKey = new("SurfelGI.SurfelGIPipeline", typeof(SurfelGIPipeline));
 
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader initEffect;
@@ -66,8 +63,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     private bool initialized;
     private int screenWidth;
     private int screenHeight;
-    private int pendingWidth;
-    private int pendingHeight;
+    private int viewWidth;
+    private int viewHeight;
     private Vector3 lastGridOrigin;
     private float lastCellSize = 0.5f;
     private int lastFrameIndex;
@@ -128,9 +125,11 @@ internal sealed class SurfelGIPipeline : IDisposable
     /// <summary>Gets the full-resolution indirect diffuse texture (.rgb = irradiance, .a = linear depth).</summary>
     public Texture IndirectDiffuse => fullIndirect;
 
-    internal int PendingWidth => pendingWidth;
+    /// <summary>Gets the view width the last <see cref="Update"/> saw, or 0 before the first one.</summary>
+    internal int ViewWidth => viewWidth;
 
-    internal int PendingHeight => pendingHeight;
+    /// <summary>Gets the view height the last <see cref="Update"/> saw, or 0 before the first one.</summary>
+    internal int ViewHeight => viewHeight;
 
     internal Buffer Counters => surfelCounters;
 
@@ -151,21 +150,24 @@ internal sealed class SurfelGIPipeline : IDisposable
     private static long TextureBytes(Texture texture)
         => texture is null ? 0L : (long)texture.Width * texture.Height * texture.Format.SizeInBytes;
 
-    public static SurfelGIPipeline GetCurrent(RenderContext context) => context.Tags.Get(CurrentKey);
-
-    public static void SetCurrent(RenderContext context, SurfelGIPipeline pipeline) => context.Tags.Set(CurrentKey, pipeline);
-
     public bool Matches(SurfelGISettings settings)
         => Math.Clamp(settings.MaxSurfels, 256, 262144) == MaxSurfels
            && Math.Clamp(settings.SurfelRayBudget, 256, 524288) == RayBudget;
+
+    /// <summary>Clears the indirect diffuse texture, so lights take the probes in a frame where surfels do not apply.</summary>
+    public void ClearIndirect(CommandList commandList)
+    {
+        if (fullIndirect is null)
+            return;
+        commandList.Clear(fullIndirect, default);
+        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+    }
 
     /// <summary>Ensures quarter-rate and full-resolution indirect diffuse textures match the active view dimensions.</summary>
     public void EnsureScreenTargets(int width, int height)
     {
         width = Math.Max(width, 1);
         height = Math.Max(height, 1);
-        pendingWidth = 0;
-        pendingHeight = 0;
         if (fullIndirect is not null && screenWidth == width && screenHeight == height)
             return;
 
@@ -180,7 +182,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     }
 
     /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then view apply and upsample.</summary>
-    public void Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
+    /// <returns><c>false</c> when the screen textures do not match the view yet; the next collect resizes them.</returns>
+    public bool Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
                        SurfelTransformTable transforms, SurfelGISettings settings,
                        Texture depthTexture, Texture normalTexture, Texture transformIdTexture,
                        in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex,
@@ -189,12 +192,13 @@ internal sealed class SurfelGIPipeline : IDisposable
         var commandList = context.CommandList;
         var width = depthTexture.ViewWidth;
         var height = depthTexture.ViewHeight;
+        viewWidth = width;
+        viewHeight = height;
         // Never dispose fullIndirect during draw after Prepare already bound it; defer resize to next CollectCore
         if (fullIndirect is null || screenWidth != width || screenHeight != height)
         {
-            pendingWidth = width;
-            pendingHeight = height;
-            return;
+            ClearIndirect(commandList);
+            return false;
         }
 
         var cellSize = Math.Max(settings.SurfelGridCellSize, 0.1f);
@@ -524,6 +528,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
         if (timestampPool is not null)
             commandList.WriteTimestamp(timestampPool, timestampBase + 4);
+        return true;
     }
 
     /// <summary>Renders a surfel or probe debug visualization into <paramref name="output"/>.</summary>

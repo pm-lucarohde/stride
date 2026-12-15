@@ -59,11 +59,6 @@ public abstract class RayTracingGameTestBase : GameTestBase
         var gBufferStage = new RenderStage("GBuffer", "GBuffer");
         compositor.RenderStages.Add(gBufferStage);
         var meshFeature = compositor.RenderFeatures.OfType<MeshRenderFeature>().Single();
-        meshFeature.RenderStageSelectors.Add(new MeshTransparentRenderStageSelector
-        {
-            OpaqueRenderStage = gBufferStage,
-            EffectName = "SurfelPrepassEffect",
-        });
 
         Renderer = new ForwardRendererRayTracing
         {

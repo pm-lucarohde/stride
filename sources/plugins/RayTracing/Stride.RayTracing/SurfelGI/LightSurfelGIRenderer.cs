@@ -13,6 +13,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
 {
     private readonly Dictionary<RenderLight, LightSurfelGIShaderGroup> groups = [];
     private readonly List<RenderLight> unusedLights = [];
+    private List<RenderView> views = [];
 
     public LightSurfelGIRenderer()
     {
@@ -36,15 +37,23 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
         unusedLights.Clear();
     }
 
+    public override void SetViews(List<RenderView> views)
+    {
+        base.SetViews(views);
+        this.views = views;
+    }
+
     public override void ProcessLights(ProcessLightsParameters parameters)
     {
-        if (ProbeClipmap.GetCurrent(parameters.Context.RenderContext) is not null)
+        var renderContext = parameters.Context.RenderContext;
+        if (SurfelGIViews.Find(renderContext) is { } surfelViews
+            && surfelViews.TryGet(parameters.View, renderContext.RenderSystem.FrameCounter, out var state) && state.Clipmap is not null)
         {
             foreach (var index in parameters.LightIndices)
             {
                 var light = parameters.LightCollection[index];
                 if (!groups.TryGetValue(light, out var group))
-                    groups.Add(light, group = new LightSurfelGIShaderGroup(light));
+                    groups.Add(light, group = new LightSurfelGIShaderGroup(this, light));
                 group.ViewIndices.Add(parameters.ViewIndex);
             }
         }
@@ -60,7 +69,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
         }
     }
 
-    private sealed class LightSurfelGIShaderGroup(RenderLight light) : LightShaderGroup(new ShaderClassSource("LightSurfelGIShader"))
+    private sealed class LightSurfelGIShaderGroup(LightSurfelGIRenderer renderer, RenderLight light) : LightShaderGroup(new ShaderClassSource("LightSurfelGIShader"))
     {
         private ProbeClipmap.SamplingKeys probeKeys;
         private ValueParameterKey<float> intensityKey;
@@ -87,11 +96,14 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
         public override void ApplyViewParameters(RenderDrawContext context, int viewIndex, ParameterCollection parameters)
         {
             base.ApplyViewParameters(context, viewIndex, parameters);
-            var clipmap = ProbeClipmap.GetCurrent(context.RenderContext);
-            var surfelGI = SurfelGIPipeline.GetCurrent(context.RenderContext);
+            var renderContext = context.RenderContext;
+            var view = (uint)viewIndex < (uint)renderer.views.Count ? renderer.views[viewIndex] : null;
+            SurfelGIViews.State state = default;
+            SurfelGIViews.Find(renderContext)?.TryGet(view, renderContext.RenderSystem.FrameCounter, out state);
+            var clipmap = state.Clipmap;
             parameters.Set(intensityKey, clipmap is not null && ViewIndices.Contains(viewIndex) ? light.Intensity : 0);
             clipmap?.SetSamplingParameters(parameters, in probeKeys);
-            var indirect = surfelGI?.IndirectDiffuse;
+            var indirect = state.Surfels?.IndirectDiffuse;
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
             parameters.Set(surfelIndirectKey, indirect);
         }

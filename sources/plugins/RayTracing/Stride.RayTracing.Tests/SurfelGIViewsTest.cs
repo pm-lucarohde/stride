@@ -1,0 +1,41 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using Stride.Rendering.RayTracing.SurfelGI;
+using Xunit;
+
+namespace Stride.Rendering.RayTracing.Tests;
+
+/// <summary>Checks that each view finds only the surfel GI state its own renderer registered in the current frame.</summary>
+public class SurfelGIViewsTest
+{
+    [Fact]
+    public void ViewsFindOnlyTheirOwnStateOfThisFrame()
+    {
+        var views = new SurfelGIViews();
+        var ownerA = new object();
+        var ownerB = new object();
+        var viewA = new RenderView();
+        var viewB = new RenderView();
+        var plainView = new RenderView();
+        var eye = new RenderView { LightingView = viewA };
+        views.Set(viewA, new SurfelGIViews.State(ownerA, 5, null, null, null));
+        views.Set(viewB, new SurfelGIViews.State(ownerB, 5, null, null, null));
+
+        Assert.True(views.TryGet(viewA, 5, out var state));
+        Assert.Same(ownerA, state.Owner);
+        Assert.True(views.TryGet(eye, 5, out state));
+        Assert.Same(ownerA, state.Owner);
+        Assert.False(views.TryGet(plainView, 5, out _));
+        Assert.False(views.TryGet(viewA, 6, out state));
+        Assert.Null(state.Owner);
+
+        // Collecting frame 6 drops the owner's views and those no renderer refreshed since frame 5
+        views.Set(viewA, new SurfelGIViews.State(ownerA, 6, null, null, null));
+        views.Remove(ownerB, 6);
+        Assert.True(views.TryGet(viewA, 6, out _));
+        Assert.False(views.TryGet(viewB, 5, out _));
+        views.Remove(ownerA, int.MinValue);
+        Assert.False(views.TryGet(viewA, 6, out _));
+    }
+}

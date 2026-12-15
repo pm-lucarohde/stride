@@ -2,19 +2,14 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
-using Stride.Core;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
 /// <summary>Stamps each mesh's persistent surfel transform index and validates bone prepass permutations.</summary>
 public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
 {
-    private static readonly PropertyKey<SurfelTransformTable> CurrentKey = new("SurfelGI.TransformTable", typeof(SurfelTransformTable));
-
     private StaticObjectPropertyKey<RenderEffect> renderEffectKey;
     private ConstantBufferOffsetReference transformIdOffset;
-
-    internal static void SetCurrent(RenderContext context, SurfelTransformTable table) => context.Tags.Set(CurrentKey, table);
 
     /// <inheritdoc/>
     protected override void InitializeCore()
@@ -28,7 +23,8 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
     /// <inheritdoc/>
     public override void PrepareEffectPermutations(RenderDrawContext context)
     {
-        var table = context.RenderContext.Tags.Get(CurrentKey);
+        // Every renderer tracks all models of the scene, so any table knows which meshes have bones
+        var table = SurfelGIViews.Find(context.RenderContext)?.AnyTransforms(RenderSystem.FrameCounter);
         if (table is null)
             return;
 
@@ -55,10 +51,11 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
     /// <inheritdoc/>
     public override unsafe void Prepare(RenderDrawContext context)
     {
-        var table = context.RenderContext.Tags.Get(CurrentKey);
-        if (table is null)
+        var views = SurfelGIViews.Find(context.RenderContext);
+        if (views is null)
             return;
 
+        var frame = RenderSystem.FrameCounter;
         var renderNodes = ((RootEffectRenderFeature)RootRenderFeature).RenderNodes;
         foreach (ref var renderNode in renderNodes.Items.AsSpan(0, renderNodes.Count))
         {
@@ -68,8 +65,9 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
             var offset = perDrawLayout.GetConstantBufferOffset(transformIdOffset);
             if (offset == -1)
                 continue;
-            var renderMesh = renderNode.RenderObject as RenderMesh;
-            *(uint*)((byte*)renderNode.Resources.ConstantBuffer.Data + offset) = table.GetTransformId(renderMesh);
+            var table = views.TryGet(renderNode.RenderView, frame, out var state) ? state.Transforms : null;
+            var transformId = table?.GetTransformId(renderNode.RenderObject as RenderMesh) ?? 0u;
+            *(uint*)((byte*)renderNode.Resources.ConstantBuffer.Data + offset) = transformId;
         }
     }
 }

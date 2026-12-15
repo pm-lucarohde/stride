@@ -2,7 +2,6 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
-using Stride.Core;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 using Stride.Rendering.ComputeEffect;
@@ -21,7 +20,6 @@ internal sealed class ProbeClipmap : IDisposable
     private const int DepthTile = 14;
     private const int ProbesPerRow = 128;
 
-    private static readonly PropertyKey<ProbeClipmap> CurrentKey = new("SurfelGI.ProbeClipmap", typeof(ProbeClipmap));
 
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader traceEffect;
@@ -71,12 +69,6 @@ internal sealed class ProbeClipmap : IDisposable
 
     private static long TextureBytes(Texture texture)
         => texture is null ? 0L : (long)texture.Width * texture.Height * texture.Format.SizeInBytes;
-
-    /// <summary>Gets the clipmap that a renderer updates in the current frame, or null.</summary>
-    public static ProbeClipmap GetCurrent(RenderContext context) => context.Tags.Get(CurrentKey);
-
-    /// <summary>Sets the clipmap that lights sample in the current frame, or none.</summary>
-    public static void SetCurrent(RenderContext context, ProbeClipmap clipmap) => context.Tags.Set(CurrentKey, clipmap);
 
     /// <summary>Checks whether the clipmap was made with the grid of <paramref name="settings"/>.</summary>
     public bool Matches(SurfelGISettings settings)

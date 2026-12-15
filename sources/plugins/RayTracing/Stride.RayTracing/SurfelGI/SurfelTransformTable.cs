@@ -21,6 +21,7 @@ internal sealed class SurfelTransformTable : IDisposable
     private readonly Stack<int> freeIds = new();
     private readonly List<(int Start, int Count)> freeBlocks = [];
     private readonly List<RenderMesh> expired = [];
+    private readonly Queue<(int Id, int Count, int Frame)> retiring = new();
     // Index 0 is reserved for background; each transform occupies 3 float4 rows (transposed 3x4 delta)
     private Vector4[] deltaRows = new Vector4[64 * RowsPerTransform];
     private int nextId = 1;
@@ -47,8 +48,19 @@ internal sealed class SurfelTransformTable : IDisposable
         => renderMesh is not null && entries.TryGetValue(renderMesh, out var entry) && entry.Count > 1;
 
     /// <summary>Updates transform IDs and per-frame delta matrices for all enabled meshes (including skeleton bones).</summary>
-    public void Update(Dictionary<ModelComponent, RenderModel> renderModels, int frame)
+    /// <param name="surfelLifetime">Frames after which a surfel no spawn pass has seen is recycled; a freed ID waits that long.</param>
+    public void Update(Dictionary<ModelComponent, RenderModel> renderModels, int frame, int surfelLifetime)
     {
+        // An ID is reused only once every surfel that carries it has been recycled
+        while (retiring.Count > 0 && frame - retiring.Peek().Frame > surfelLifetime)
+        {
+            var (id, count, _) = retiring.Dequeue();
+            if (count == 1)
+                freeIds.Push(id);
+            else
+                freeBlocks.Add((id, count));
+        }
+
         WriteIdentity(0);
         if (renderModels is not null)
         {
@@ -75,14 +87,19 @@ internal sealed class SurfelTransformTable : IDisposable
             }
         }
 
+        // Surfels of a mesh that was not updated this frame stay where they are
         foreach (var (mesh, entry) in entries)
         {
+            if (entry.LastUsedFrame == frame)
+                continue;
+            for (int i = 0; i < entry.Count; i++)
+                WriteIdentity(entry.Id + i);
             if (frame - entry.LastUsedFrame > FramesBeforeRelease)
                 expired.Add(mesh);
         }
         foreach (var mesh in expired)
         {
-            ReleaseEntry(entries[mesh]);
+            ReleaseEntry(entries[mesh], frame);
             entries.Remove(mesh);
         }
         expired.Clear();
@@ -107,6 +124,13 @@ internal sealed class SurfelTransformTable : IDisposable
         gpuBuffer = null;
     }
 
+    /// <summary>Gets the translation of the delta matrix stored for <paramref name="id"/>.</summary>
+    internal Vector3 GetDeltaTranslation(int id)
+    {
+        var offset = id * RowsPerTransform;
+        return new Vector3(deltaRows[offset].W, deltaRows[offset + 1].W, deltaRows[offset + 2].W);
+    }
+
     private void UpdateMesh(RenderMesh renderMesh, MeshBoneDefinition[] bones, ModelNodeTransformation[] nodes, int frame)
     {
         var world = renderMesh.World;
@@ -115,7 +139,7 @@ internal sealed class SurfelTransformTable : IDisposable
 
         if (entries.TryGetValue(renderMesh, out var entry) && entry.Count != requiredSlots)
         {
-            ReleaseEntry(entry);
+            ReleaseEntry(entry, frame);
             entries.Remove(renderMesh);
             entry = null;
         }
@@ -175,14 +199,11 @@ internal sealed class SurfelTransformTable : IDisposable
         return allocated;
     }
 
-    private void ReleaseEntry(Entry entry)
+    private void ReleaseEntry(Entry entry, int frame)
     {
         for (int i = 0; i < entry.Count; i++)
             WriteIdentity(entry.Id + i);
-        if (entry.Count == 1)
-            freeIds.Push(entry.Id);
-        else
-            freeBlocks.Add((entry.Id, entry.Count));
+        retiring.Enqueue((entry.Id, entry.Count, frame));
     }
 
     private static Matrix BoneWorld(in MeshBoneDefinition bone, ModelNodeTransformation[] nodes, in Matrix fallbackWorld)
