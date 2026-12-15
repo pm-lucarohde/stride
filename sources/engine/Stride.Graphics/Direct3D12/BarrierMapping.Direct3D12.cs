@@ -115,9 +115,9 @@ internal static class BarrierMapping
     };
 
     /// <summary>
-    ///   Converts <see cref="BarrierSync"/> flags to D3D12 Enhanced Barriers sync flags.
+    ///   Converts <see cref="BarrierSync"/> flags to D3D12 Enhanced Barriers sync flags; <paramref name="access"/> adds ExecuteIndirect when needed.
     /// </summary>
-    internal static D3D12BarrierSync ToEnhancedSync(BarrierSync sync)
+    internal static D3D12BarrierSync ToEnhancedSync(BarrierSync sync, BarrierAccess access)
     {
         if ((sync & BarrierSync.All) != 0)
             return D3D12BarrierSync.All;
@@ -146,6 +146,8 @@ internal static class BarrierMapping
                     | D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo;
         if ((sync & BarrierSync.RayTracing) != 0)
             native |= D3D12BarrierSync.Raytracing;
+        if ((access & BarrierAccess.IndirectArgument) != 0)
+            native |= D3D12BarrierSync.ExecuteIndirect;
         return native;
     }
 

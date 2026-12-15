@@ -31,7 +31,7 @@ namespace Stride.Graphics
         private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
         {
             FlushResourceBarriers();
-            EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, BarrierMapping.ToEnhancedSync(syncBefore), BarrierMapping.ToEnhancedSync(syncAfter),
+            EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, BarrierMapping.ToEnhancedSync(syncBefore, accessBefore), BarrierMapping.ToEnhancedSync(syncAfter, accessAfter),
                                            BarrierMapping.ToEnhancedAccess(accessBefore), BarrierMapping.ToEnhancedAccess(accessAfter));
         }
 
