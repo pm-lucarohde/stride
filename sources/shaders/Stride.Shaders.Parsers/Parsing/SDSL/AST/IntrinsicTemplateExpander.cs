@@ -174,6 +174,7 @@ public class IntrinsicTemplateExpander(SymbolType? thisType, string @namespace, 
                             BaseType.Other => throw new NotImplementedException(),
                             BaseType.AccelerationStruct => [new AccelerationStructureType()],
                             BaseType.RayDesc => [RayTracingBuiltins.RayDesc],
+                            BaseType.UserDefinedType => [AnyStructType.Instance],
                             BaseType.Texture2DArray => throw new NotImplementedException(),
                             _ => throw new ArgumentOutOfRangeException()
                         };

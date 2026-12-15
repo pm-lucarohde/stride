@@ -45,7 +45,25 @@ public enum ShaderStage
     /// <summary>
     ///   The Compute Shader stage.
     /// </summary>
-    Compute = 6
+    Compute = 6,
+
+    /// <summary>The Ray Generation Shader stage.</summary>
+    RayGeneration = 7,
+
+    /// <summary>The Intersection Shader stage.</summary>
+    Intersection = 8,
+
+    /// <summary>The Any-Hit Shader stage.</summary>
+    AnyHit = 9,
+
+    /// <summary>The Closest-Hit Shader stage.</summary>
+    ClosestHit = 10,
+
+    /// <summary>The Miss Shader stage.</summary>
+    Miss = 11,
+
+    /// <summary>The Callable Shader stage.</summary>
+    Callable = 12,
 }
 
 /// <summary>
@@ -62,6 +80,12 @@ public enum ShaderStageFlags
     Geometry = 1 << 3,
     Pixel    = 1 << 4,
     Compute  = 1 << 5,
+    RayGeneration = 1 << 6,
+    Intersection  = 1 << 7,
+    AnyHit        = 1 << 8,
+    ClosestHit    = 1 << 9,
+    Miss          = 1 << 10,
+    Callable      = 1 << 11,
 }
 
 public static class ShaderStageExtensions
@@ -74,6 +98,12 @@ public static class ShaderStageExtensions
         ShaderStage.Geometry => ShaderStageFlags.Geometry,
         ShaderStage.Pixel    => ShaderStageFlags.Pixel,
         ShaderStage.Compute  => ShaderStageFlags.Compute,
+        ShaderStage.RayGeneration => ShaderStageFlags.RayGeneration,
+        ShaderStage.Intersection  => ShaderStageFlags.Intersection,
+        ShaderStage.AnyHit        => ShaderStageFlags.AnyHit,
+        ShaderStage.ClosestHit    => ShaderStageFlags.ClosestHit,
+        ShaderStage.Miss          => ShaderStageFlags.Miss,
+        ShaderStage.Callable      => ShaderStageFlags.Callable,
         _ => ShaderStageFlags.None,
     };
 
@@ -85,5 +115,11 @@ public static class ShaderStageExtensions
         if ((flags & ShaderStageFlags.Geometry) != 0) action(ShaderStage.Geometry);
         if ((flags & ShaderStageFlags.Pixel) != 0)    action(ShaderStage.Pixel);
         if ((flags & ShaderStageFlags.Compute) != 0)  action(ShaderStage.Compute);
+        if ((flags & ShaderStageFlags.RayGeneration) != 0) action(ShaderStage.RayGeneration);
+        if ((flags & ShaderStageFlags.Intersection) != 0)  action(ShaderStage.Intersection);
+        if ((flags & ShaderStageFlags.AnyHit) != 0)        action(ShaderStage.AnyHit);
+        if ((flags & ShaderStageFlags.ClosestHit) != 0)    action(ShaderStage.ClosestHit);
+        if ((flags & ShaderStageFlags.Miss) != 0)          action(ShaderStage.Miss);
+        if ((flags & ShaderStageFlags.Callable) != 0)      action(ShaderStage.Callable);
     }
 }

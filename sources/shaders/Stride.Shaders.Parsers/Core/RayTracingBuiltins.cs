@@ -22,6 +22,12 @@ public static class RayTracingBuiltins
         new("TMax", ScalarType.Float, TypeModifier.None),
     ]);
 
+    /// <summary>The barycentric coordinates passed to triangle hit shaders.</summary>
+    public static StructType BuiltInTriangleIntersectionAttributes { get; } = new("BuiltInTriangleIntersectionAttributes",
+    [
+        new("barycentrics", new VectorType(ScalarType.Float, 2), TypeModifier.None),
+    ]);
+
     // The values of DXC, which are also those of SPIR-V's RayFlags, committed and candidate intersection types
     private static readonly FrozenDictionary<string, uint> Constants = new Dictionary<string, uint>
     {

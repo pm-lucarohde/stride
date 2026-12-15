@@ -1,0 +1,243 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using Stride.Core.Diagnostics;
+using Stride.Shaders.Compilers.SDSL;
+using Stride.Shaders.Spirv.Core.Buffers;
+using Stride.Shaders.Spirv.Processing.Interfaces;
+using Stride.Shaders.Spirv.Tools;
+using Spv = Stride.Shaders.Spirv.Tools.Spv;
+
+namespace Stride.Shaders.Parsers.Tests;
+
+/// <summary>Ray tracing pipeline stages, intrinsics, system values, shader records and SDSL0328.</summary>
+public class RayTracingPipelineTests : IDisposable
+{
+    private readonly DirectoryInfo sourceDir = Directory.CreateTempSubdirectory("stride-rt-pipeline");
+
+    public void Dispose()
+    {
+        sourceDir.Delete(recursive: true);
+        GC.SuppressFinalize(this);
+    }
+
+    private const string FullLibrary = """
+        shader FullRayTracingLibrary
+        {
+            struct Payload
+            {
+                float4 Color;
+            };
+
+            struct CallParams
+            {
+                float4 Value;
+            };
+
+            struct SphereAttribs
+            {
+                float3 Normal;
+            };
+
+            struct RecordData
+            {
+                float4 Tint;
+            };
+
+            RaytracingAccelerationStructure Scene;
+            RWTexture2D<float4> Output;
+            [shaderrecord] RecordData Record;
+
+            [shader("raygeneration")]
+            void RayGen()
+            {
+                uint3 idx = DispatchRaysIndex();
+                uint3 dims = DispatchRaysDimensions();
+                RayDesc ray;
+                ray.Origin = float3(float(idx.x) / float(dims.x), float(idx.y) / float(dims.y), 0);
+                ray.TMin = 0.001;
+                ray.Direction = float3(0, 0, 1);
+                ray.TMax = 100;
+
+                Payload payload;
+                payload.Color = float4(0, 0, 0, 1);
+                TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, payload);
+
+                CallParams cp;
+                cp.Value = payload.Color;
+                CallShader(0, cp);
+                Output[idx.xy] = cp.Value;
+            }
+
+            [shader("miss")]
+            void MissPrimary(inout Payload payload)
+            {
+                payload.Color = float4(WorldRayOrigin() + WorldRayDirection(), RayTMin());
+            }
+
+            [shader("miss")]
+            void MissShadow(inout Payload payload)
+            {
+                payload.Color = float4(1, 1, 1, 1);
+            }
+
+            [shader("closesthit")]
+            void ClosestHitTriangle(inout Payload payload, in BuiltInTriangleIntersectionAttributes attribs)
+            {
+                float3x4 o2w = ObjectToWorld3x4();
+                float3x4 w2o = WorldToObject3x4();
+                float4x3 o2w43 = ObjectToWorld4x3();
+                float4x3 w2o43 = WorldToObject4x3();
+                float id = float(InstanceID() + InstanceIndex() + GeometryIndex() + PrimitiveIndex() + HitKind() + RayFlags());
+                float3 obj = ObjectRayOrigin() + ObjectRayDirection();
+                payload.Color = Record.Tint + float4(attribs.barycentrics, RayTCurrent(), id + obj.x + o2w[0].x + w2o[0].x + o2w43[0].x + w2o43[0].x);
+            }
+
+            [shader("anyhit")]
+            void AnyHitFilter(inout Payload payload, in BuiltInTriangleIntersectionAttributes attribs)
+            {
+                if (attribs.barycentrics.x < 0.1)
+                    IgnoreHit();
+                if (attribs.barycentrics.y > 0.9)
+                    AcceptHitAndEndSearch();
+            }
+
+            [shader("intersection")]
+            void IntersectSphere()
+            {
+                SphereAttribs attr;
+                attr.Normal = float3(0, 1, 0);
+                ReportHit(1.5, 0, attr);
+            }
+
+            [shader("callable")]
+            void TintCallable(inout CallParams data)
+            {
+                data.Value *= 0.5;
+            }
+        }
+        """;
+
+    [Fact]
+    public void AllSixStagesAndMultipleEntryPointsValidateAsVulkanSpirv()
+    {
+        var (reflection, entryPoints, disassembly) = Mix("FullRayTracingLibrary", FullLibrary);
+
+        Assert.Equal(7, entryPoints.Count);
+        Assert.Contains(entryPoints, e => e.Name == "RayGen" && e.Stage == ShaderStage.RayGeneration);
+        Assert.Contains(entryPoints, e => e.Name == "MissPrimary" && e.Stage == ShaderStage.Miss);
+        Assert.Contains(entryPoints, e => e.Name == "MissShadow" && e.Stage == ShaderStage.Miss);
+        Assert.Contains(entryPoints, e => e.Name == "ClosestHitTriangle" && e.Stage == ShaderStage.ClosestHit);
+        Assert.Contains(entryPoints, e => e.Name == "AnyHitFilter" && e.Stage == ShaderStage.AnyHit);
+        Assert.Contains(entryPoints, e => e.Name == "IntersectSphere" && e.Stage == ShaderStage.Intersection);
+        Assert.Contains(entryPoints, e => e.Name == "TintCallable" && e.Stage == ShaderStage.Callable);
+
+        Assert.Contains("OpCapability RayTracingKHR", disassembly);
+        Assert.Contains("OpExtension \"SPV_KHR_ray_tracing\"", disassembly);
+        Assert.DoesNotContain("OpCapability RayQueryKHR", disassembly);
+        Assert.Contains("ShaderRecordBufferKHR", disassembly);
+        // Shader record buffer is not an effect descriptor binding
+        Assert.Equal(["Output", "Scene"], reflection.ResourceBindings.Select(b => b.RawName.Split('_', '.').Last()).Order());
+    }
+
+    [Fact]
+    public void RecursiveTraceRayAndInheritedBuiltInDeduplicationValidate()
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "RtBase.sdsl"), """
+            shader RtBase
+            {
+                struct Payload { float4 Color; };
+                RaytracingAccelerationStructure Scene;
+                RWTexture2D<float4> Output;
+
+                uint3 BaseIndex() { return DispatchRaysIndex(); }
+
+                [shader("miss")]
+                void Miss(inout Payload p) { p.Color = float4(0, 0, 0, 1); }
+            }
+            """);
+
+        var derived = """
+            shader RtDerived : RtBase
+            {
+                [shader("raygeneration")]
+                void RayGen()
+                {
+                    uint3 idx = DispatchRaysIndex() + BaseIndex();
+                    RayDesc ray = { float3(0, 0, 0), 0.001, float3(0, 0, 1), 100 };
+                    Payload p = { float4(0, 0, 0, 0) };
+                    TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, p);
+                    Output[idx.xy] = p.Color;
+                }
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    RayDesc bounce = { WorldRayOrigin(), 0.001, WorldRayDirection(), 50 };
+                    Payload child = { float4(0, 0, 0, 0) };
+                    TraceRay(Scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, bounce, child);
+                    p.Color = child.Color + float4(a.barycentrics, 0, 1);
+                }
+
+                [shader("miss")]
+                override void Miss(inout Payload p) { p.Color = float4(1, 0, 0, 1); }
+            }
+            """;
+
+        var (_, entryPoints, disassembly) = Mix("RtDerived", derived);
+        Assert.Equal(3, entryPoints.Count);
+        // BuiltIn LaunchIdKHR must be declared only once even though both RtBase and RtDerived call DispatchRaysIndex
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(disassembly, @"OpDecorate %\S+ BuiltIn LaunchIdKHR\b").Count);
+    }
+
+    [Theory]
+    [InlineData("[shader(\"unknown\")] void F() {}")]
+    [InlineData("[shader(\"raygeneration\")] int F() { return 0; }")]
+    [InlineData("[shader(\"raygeneration\")] void F(int x) {}")]
+    [InlineData("[shader(\"miss\")] void F(Payload p) {}")]
+    [InlineData("[shader(\"closesthit\")] void F(inout Payload p) {}")]
+    [InlineData("[shader(\"closesthit\")] void F(inout Payload p, inout BuiltInTriangleIntersectionAttributes a) {}")]
+    [InlineData("[shader(\"callable\")] void F(inout int x) {}")]
+    [InlineData("[shaderrecord] float BadRecord;")]
+    [InlineData("[shaderrecord] static Payload BadStaticRecord;")]
+    public void InvalidRayTracingStageOrRecordReportsSDSL0328(string member)
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "InvalidRT.sdsl"), $$"""
+            shader InvalidRT
+            {
+                struct Payload { float4 Color; };
+                {{member}}
+            }
+            """);
+
+        var (ok, log, _, _, _) = MixCore("InvalidRT");
+        Assert.False(ok);
+        Assert.Contains("SDSL0328", log);
+    }
+
+    private (EffectReflection Reflection, List<InterfaceProcessor.EntryPointInfo> EntryPoints, string Disassembly) Mix(string name, string code)
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, $"{name}.sdsl"), code);
+        var (ok, log, bytecode, reflection, entryPoints) = MixCore(name);
+        Assert.True(ok, log);
+        var validation = Spv.ValidateBinary(bytecode, targetVulkan: true);
+        Assert.True(validation.IsValid, validation.Output);
+        return (reflection!, entryPoints!, Spv.Dis(SpirvBytecode.CreateFromSpan(bytecode), DisassemblerFlags.Name));
+    }
+
+    private (bool Ok, string Log, byte[] Bytecode, EffectReflection? Reflection, List<InterfaceProcessor.EntryPointInfo>? EntryPoints) MixCore(string name)
+    {
+        var mixer = new ShaderMixer(new ShaderLoader(sourceDir.FullName));
+        var log = new LoggerResult();
+        var options = new ShaderMixer.Options(ResourcesRegisterSeparate: false, StripGoogleUserType: true, Direct3DStructuredBufferLayout: true);
+        try
+        {
+            var ok = mixer.MergeSDSL(new ShaderClassSource(name), options, log, out var bytecode, out var reflection, out _, out var entryPoints);
+            return (ok && !log.HasErrors, string.Join(Environment.NewLine, log.Messages.Select(m => m.Text)), bytecode.ToArray(), reflection, entryPoints);
+        }
+        catch (InvalidOperationException e)
+        {
+            return (false, e.Message, [], null, null);
+        }
+    }
+}

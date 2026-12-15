@@ -87,7 +87,7 @@ internal static class StreamAnalyzer
 
             if (i.Op == Op.OpVariableSDSL && ((OpVariableSDSL)i) is
                 {
-                    StorageClass: StorageClass.Private or StorageClass.Workgroup or StorageClass.Uniform,
+                    StorageClass: StorageClass.Private or StorageClass.Workgroup or StorageClass.Uniform or StorageClass.ShaderRecordBufferKHR,
                     ResultId: int
                 } variable
                 && context.ReverseTypes[variable.ResultType] is PointerType { BaseType: not ConstantBufferSymbol })

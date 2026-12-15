@@ -117,6 +117,22 @@ public class IntrinsicCallHelper
             return false;
         }
 
+        // Specialize AnyStructType (udt) parameters with the caller's concrete struct type
+        if (bestOverload.Type.ParameterTypes.Any(p => p.Type.GetValueType() is AnyStructType))
+        {
+            var specialized = new List<FunctionParameter>(bestOverload.Type.ParameterTypes.Count);
+            for (var i = 0; i < bestOverload.Type.ParameterTypes.Count; i++)
+            {
+                var p = bestOverload.Type.ParameterTypes[i];
+                if (p.Type is PointerType ptr && ptr.BaseType is AnyStructType)
+                    p = p with { Type = new PointerType(argumentTypes[i].GetValueType(), ptr.StorageClass) };
+                else if (p.Type is AnyStructType)
+                    p = p with { Type = argumentTypes[i].GetValueType() };
+                specialized.Add(p);
+            }
+            bestOverload = bestOverload with { Type = bestOverload.Type with { ParameterTypes = specialized } };
+        }
+
         failure = IntrinsicLookupFailure.None;
 
         resolvedIntrinsic = (intrinsicCompiler, templateExpander.Namespace, bestOverload);

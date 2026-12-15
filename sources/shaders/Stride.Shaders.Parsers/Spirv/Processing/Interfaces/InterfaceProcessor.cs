@@ -42,6 +42,12 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
                     ExecutionModel.Geometry => ShaderStage.Geometry,
                     ExecutionModel.Fragment => ShaderStage.Pixel,
                     ExecutionModel.GLCompute => ShaderStage.Compute,
+                    ExecutionModel.RayGenerationKHR => ShaderStage.RayGeneration,
+                    ExecutionModel.IntersectionKHR => ShaderStage.Intersection,
+                    ExecutionModel.AnyHitKHR => ShaderStage.AnyHit,
+                    ExecutionModel.ClosestHitKHR => ShaderStage.ClosestHit,
+                    ExecutionModel.MissKHR => ShaderStage.Miss,
+                    ExecutionModel.CallableKHR => ShaderStage.Callable,
                     _ => throw new NotImplementedException()
                 };
             }
@@ -155,6 +161,28 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
             var entryPointGS = ResolveEntryPoint(table, "GSMain");
             var entryPointPS = ResolveEntryPoint(table, "PSMain");
             var entryPointCS = ResolveEntryPoint(table, "CSMain");
+            var rtEntryPoints = CollectRayTracingEntryPoints(table, context);
+
+            if (rtEntryPoints.Count > 0)
+            {
+                if (entryPointVS != null || entryPointHS != null || entryPointDS != null || entryPointGS != null || entryPointPS != null || entryPointCS != null)
+                    throw new InvalidOperationException($"{nameof(InterfaceProcessor)}: Ray tracing pipeline stages cannot be mixed with graphics or compute stages in the same effect");
+
+                var rtAnalysis = StreamAnalyzer.Analyze(buffer, context);
+                var rtLive = new LiveAnalysis();
+                DeduplicateBuiltInInputsAndAssignRayTracingLocations(buffer, context);
+                foreach (var (model, rtEntryPoint) in rtEntryPoints)
+                {
+                    ReadWriteAnalyzer.AnalyzeStreamReadWrites(buffer, context, rtEntryPoint.IdRef, rtAnalysis, rtLive);
+                    entryPoints.Add(EntryPointWrapperGenerator.GenerateRayTracingWrapper(context, buffer, rtEntryPoint, model, rtAnalysis, rtLive));
+                    DeadCodeRemover.ResetUsedThisStage(rtAnalysis, rtLive);
+                }
+                foreach (var ep in entryPoints)
+                    context.Add(new OpEntryPoint(ep.Model, ep.Id, ep.Name, [.. ep.InterfaceVariables]));
+                DeadCodeRemover.RemoveUnreferencedCode(buffer, context, rtAnalysis, rtLive);
+                RemoveUnusedContextVariables(context, entryPoints);
+                return new(entryPoints, []);
+            }
 
             var entryPointPSOrCS = entryPointCS ?? entryPointPS ?? throw new InvalidOperationException($"{nameof(InterfaceProcessor)}: At least a pixel or compute shader is expected");
             if (entryPointPS == null && entryPointCS == null)
@@ -513,6 +541,106 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
             }
 
             throw new InvalidOperationException($"outputcontrolpoints not found on hull shader {entryPoint.Id.Name}");
+        }
+
+        private List<(ExecutionModel Model, Symbol EntryPoint)> CollectRayTracingEntryPoints(SymbolTable table, SpirvContext context)
+        {
+            var result = new List<(ExecutionModel, Symbol)>();
+            var seen = new HashSet<int>();
+            foreach (var i in context)
+            {
+                if (i.Op != Op.OpDecorateString || (OpDecorateString)i is not { Decoration: Decoration.UserSemantic, Value: string tag } dec
+                    || !tag.StartsWith("shader:", StringComparison.Ordinal) || compositionFunctions.Contains(dec.Target))
+                    continue;
+                if (!context.Names.TryGetValue(dec.Target, out var methodName))
+                    continue;
+                var resolved = ResolveEntryPoint(table, methodName);
+                if (resolved == null || resolved.IdRef != dec.Target || !seen.Add(resolved.IdRef))
+                    continue;
+                var model = tag["shader:".Length..] switch
+                {
+                    "raygeneration" => ExecutionModel.RayGenerationKHR,
+                    "intersection" => ExecutionModel.IntersectionKHR,
+                    "anyhit" => ExecutionModel.AnyHitKHR,
+                    "closesthit" => ExecutionModel.ClosestHitKHR,
+                    "miss" => ExecutionModel.MissKHR,
+                    "callable" => ExecutionModel.CallableKHR,
+                    _ => throw new InvalidOperationException($"Unsupported ray tracing shader stage '{tag}'"),
+                };
+                result.Add((model, resolved));
+            }
+            return result;
+        }
+
+        private static void DeduplicateBuiltInInputsAndAssignRayTracingLocations(SpirvBuffer buffer, SpirvContext context)
+        {
+            var builtInByKind = new Dictionary<int, int>();
+            var remap = new Dictionary<int, int>();
+            var payloadLocation = 0;
+            var callableLocation = 0;
+            var inputVars = new HashSet<int>();
+            foreach (var i in context)
+            {
+                if (i.Op == Op.OpVariable && (OpVariable)i is { } v)
+                {
+                    if (v.StorageClass == Specification.StorageClass.Input)
+                        inputVars.Add(v.ResultId);
+                    else if (v.StorageClass == Specification.StorageClass.RayPayloadKHR)
+                        context.Add(new OpDecorate(v.ResultId, Decoration.Location, [payloadLocation++]));
+                    else if (v.StorageClass == Specification.StorageClass.CallableDataKHR)
+                        context.Add(new OpDecorate(v.ResultId, Decoration.Location, [callableLocation++]));
+                }
+            }
+            foreach (var i in context)
+            {
+                if (i.Op == Op.OpDecorate && (OpDecorate)i is { Decoration: Decoration.BuiltIn, DecorationParameters: { } p } dec && inputVars.Contains(dec.Target))
+                {
+                    if (builtInByKind.TryGetValue(p.Span[0], out var existing))
+                    {
+                        remap[dec.Target] = existing;
+                        i.SetOpNop();
+                    }
+                    else
+                    {
+                        builtInByKind[p.Span[0]] = dec.Target;
+                    }
+                }
+            }
+            if (remap.Count > 0)
+            {
+                foreach (var i in context)
+                {
+                    if (i.Op == Op.OpVariable && (OpVariable)i is { } v && remap.ContainsKey(v.ResultId))
+                        i.SetOpNop();
+                }
+                SpirvBuilder.RemapIds(buffer, 0, buffer.Count, remap);
+            }
+        }
+
+        private static void RemoveUnusedContextVariables(SpirvContext context, List<EntryPointInfo> entryPoints)
+        {
+            var used = new HashSet<int>();
+            foreach (var ep in entryPoints)
+                foreach (var v in ep.InterfaceVariables)
+                    used.Add(v);
+            var removed = new HashSet<int>();
+            foreach (var i in context)
+            {
+                if (i.Op == Op.OpVariable && (OpVariable)i is { } v
+                    && v.StorageClass is Specification.StorageClass.Input or Specification.StorageClass.RayPayloadKHR or Specification.StorageClass.IncomingRayPayloadKHR or Specification.StorageClass.HitAttributeKHR or Specification.StorageClass.CallableDataKHR or Specification.StorageClass.IncomingCallableDataKHR
+                    && !used.Contains(v.ResultId))
+                {
+                    removed.Add(v.ResultId);
+                    i.SetOpNop();
+                }
+            }
+            if (removed.Count == 0)
+                return;
+            foreach (var i in context)
+            {
+                if (i.Op is Op.OpDecorate or Op.OpDecorateString or Op.OpName && removed.Contains(i.Words[1]))
+                    i.SetOpNop();
+            }
         }
 
         private EntryPointInfo GenerateStreamWrapper(SymbolTable table, SpirvBuffer buffer, SpirvContext context, ExecutionModel executionModel, Symbol entryPoint, AnalysisResult analysisResult, LiveAnalysis liveAnalysis, bool isFirstActiveShader)

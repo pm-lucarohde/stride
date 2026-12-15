@@ -67,7 +67,9 @@ public partial class SpirvBuilder()
             (int)Op.OpReturnValue,
             (int)Op.OpKill,
             (int)Op.OpUnreachable,
-            (int)Op.OpTerminateInvocation
+            (int)Op.OpTerminateInvocation,
+            (int)Op.OpIgnoreIntersectionKHR,
+            (int)Op.OpTerminateRayKHR
         ];
         var pos = -1;
         foreach (var e in Buffer)

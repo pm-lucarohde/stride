@@ -325,8 +325,14 @@ public partial class ShaderMixer
                 var variablePointerType = (PointerType)context.ReverseTypes[variable.ResultType];
                 var variableType = variablePointerType.BaseType;
 
+                // Shader record buffers hold inline SBT data: laid out as a Block without descriptor bindings
+                if (variable.StorageClass == Specification.StorageClass.ShaderRecordBufferKHR && variableType is StructType recordStruct)
+                {
+                    context.Add(new OpDecorate(context.GetOrRegister(recordStruct), Specification.Decoration.Block, []));
+                    LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.StructuredBuffer);
+                }
                 // A bindless table is bound by the device, not by the effect: every table of a set aliases its binding 0
-                if (variableType.GetBindlessDescriptorSet() is { } bindlessSet)
+                else if (variableType.GetBindlessDescriptorSet() is { } bindlessSet)
                 {
                     if (options.ResourcesRegisterSeparate)
                         throw new NotSupportedException($"{context.Names[variable.ResultId]}: bindless tables (unbounded resource arrays) are not supported on Direct3D 11.");

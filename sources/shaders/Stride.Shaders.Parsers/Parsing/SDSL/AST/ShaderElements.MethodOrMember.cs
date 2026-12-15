@@ -232,14 +232,22 @@ public sealed partial class ShaderMember(
             return;
         }
 
-        var storageClass = (memberType, StorageClass, StreamKind) switch
+        var isShaderRecord = Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true;
+        if (isShaderRecord && (memberType is not StructType || StorageClass != StorageClass.None || StreamKind != StreamKind.None || Value != null))
         {
-            (TextureType or BufferType or AccelerationStructureType or ArrayType { BaseType: TextureType }, _, _) => Specification.StorageClass.UniformConstant,
-            (ArrayType { BaseType: StructuredBufferType or ByteAddressBufferType }, _, _) => Specification.StorageClass.StorageBuffer,
-            (StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType, _, _) => Specification.StorageClass.StorageBuffer,
-            (_, StorageClass.GroupShared, _) => Specification.StorageClass.Workgroup,
-            (_, StorageClass.Static, _) => Specification.StorageClass.Private,
-            (_, _, StreamKind.Stream or StreamKind.PatchStream) => Specification.StorageClass.Private,
+            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, "[shaderrecord] applies only to a struct shader member without static, groupshared, stream or initializer.")));
+            return;
+        }
+
+        var storageClass = (memberType, StorageClass, StreamKind, isShaderRecord) switch
+        {
+            (_, _, _, true) => Specification.StorageClass.ShaderRecordBufferKHR,
+            (TextureType or BufferType or AccelerationStructureType or ArrayType { BaseType: TextureType }, _, _, _) => Specification.StorageClass.UniformConstant,
+            (ArrayType { BaseType: StructuredBufferType or ByteAddressBufferType }, _, _, _) => Specification.StorageClass.StorageBuffer,
+            (StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType, _, _, _) => Specification.StorageClass.StorageBuffer,
+            (_, StorageClass.GroupShared, _, _) => Specification.StorageClass.Workgroup,
+            (_, StorageClass.Static, _, _) => Specification.StorageClass.Private,
+            (_, _, StreamKind.Stream or StreamKind.PatchStream, _) => Specification.StorageClass.Private,
             _ => Specification.StorageClass.Uniform,
         };
 
@@ -793,6 +801,10 @@ public partial class ShaderMethod(
                     {
                         context.Add(new OpDecorateString(function.Id, Specification.Decoration.PatchConstantFuncSDSL, ((StringLiteral)anyAttribute.Parameters[0]).Value));
                     }
+                    else if (anyAttribute.Name == "shader")
+                    {
+                        CompileRayTracingShaderAttribute(table, context, anyAttribute);
+                    }
                     else if (anyAttribute.Name == "domain")
                     {
                         // Triangles/Quads/Isolines are valid on either TCS or TES per spec.
@@ -931,6 +943,39 @@ public partial class ShaderMethod(
                 break;
             }
         }
+    }
+
+    private void CompileRayTracingShaderAttribute(SymbolTable table, SpirvContext context, AnyShaderAttribute attribute)
+    {
+        string? stageName = attribute.Parameters.Count == 1 && attribute.Parameters[0] is StringLiteral s ? s.Value : null;
+        if (stageName is not ("raygeneration" or "intersection" or "anyhit" or "closesthit" or "miss" or "callable"))
+        {
+            table.AddError(new(attribute.Info, string.Format(SDSLErrorMessages.SDSL0328, Name,
+                "[shader(\"...\")] expects one of \"raygeneration\", \"intersection\", \"anyhit\", \"closesthit\", \"miss\" or \"callable\".")));
+            return;
+        }
+        if (ReturnTypeName.Type != ScalarType.Void)
+        {
+            table.AddError(new(ReturnTypeName.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"[shader(\"{stageName}\")] entry point must return void.")));
+            return;
+        }
+        var expectedParams = stageName switch { "raygeneration" or "intersection" => 0, "miss" or "callable" => 1, _ => 2 };
+        if (Parameters.Count != expectedParams)
+        {
+            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"[shader(\"{stageName}\")] expects {expectedParams} parameter(s), got {Parameters.Count}.")));
+            return;
+        }
+        if (expectedParams >= 1 && (Parameters[0].Type is not StructType || (Parameters[0].Modifiers & ParameterModifiers.InOut) != ParameterModifiers.InOut))
+        {
+            table.AddError(new(Parameters[0].Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"first parameter of [shader(\"{stageName}\")] must be an inout struct.")));
+            return;
+        }
+        if (expectedParams == 2 && (Parameters[1].Type is not StructType || (Parameters[1].Modifiers & ParameterModifiers.Out) != 0))
+        {
+            table.AddError(new(Parameters[1].Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"second parameter of [shader(\"{stageName}\")] must be an in struct.")));
+            return;
+        }
+        context.Add(new OpDecorateString(function.Id, Specification.Decoration.UserSemantic, "shader:" + stageName));
     }
 
     public override string ToString()

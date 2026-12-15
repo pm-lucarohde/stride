@@ -115,6 +115,7 @@ public static class SDSLErrorMessages
     public const string SDSL0325 = "SDSL0325: typedef {0}: {0} is already the name of a type. Give the typedef another name.";
     public const string SDSL0326 = "SDSL0326: {0}: the flags of a RayQuery are one integer known when compiling, such as RAY_FLAG_CULL_NON_OPAQUE or RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES. Write the RAY_FLAG_ constants, numbers or static const values, joined with |.";
     public const string SDSL0327 = "SDSL0327: {0} {1}: an array of resources is a bindless table, a shader member without a size that holds textures shaders sample or load (Texture2D Textures[]), ByteAddressBuffer or StructuredBuffer<T>.";
+    public const string SDSL0328 = "SDSL0328: {0}: {1}";
     public const string SDSL0150 = "SDSL0150: {0} has no member '{1}'. To get the size of a buffer, call {2}.GetDimensions({3}).";
     public const string SDSL0190 = "SDSL0190: Unknown type {0}. Check its name; a struct or a shader must be declared in this shader, one it inherits, or another shader file.";
     public const string SDSL0191 = "SDSL0191: {1} inherits from {0}, but shader {0} can't be found. Check its name, and that its .sdsl file is with the other shaders.";

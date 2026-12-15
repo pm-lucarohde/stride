@@ -305,6 +305,14 @@ public partial record StructuredType(string Name, List<StructuredTypeMember> Mem
     }
 }
 
+/// <summary>Matches any user-defined struct for intrinsic parameters (TraceRay payload, ReportHit attributes, CallShader data).</summary>
+public sealed partial record AnyStructType : SymbolType
+{
+    public static readonly AnyStructType Instance = new();
+    public override string ToId() => "udt";
+    public override string ToString() => "udt";
+}
+
 public sealed partial record StructType(string Name, List<StructuredTypeMember> Members) : StructuredType(Name, Members)
 {
     // Value equality by Name + Members (matching the FunctionType pattern).

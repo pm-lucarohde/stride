@@ -336,15 +336,37 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
             context.Add(new OpCapability(Capability.SampledImageArrayNonUniformIndexing));
         if (nonUniform && bufferTable)
             context.Add(new OpCapability(Capability.StorageBufferArrayNonUniformIndexing));
-        // Inline ray tracing (SPV_KHR_ray_query): an acceleration structure is only read by ray queries for now
+        // Ray tracing pipelines (SPV_KHR_ray_tracing) and inline ray queries (SPV_KHR_ray_query)
+        var (hasRayQuery, hasAccelStruct, hasRayTracingPipeline) = (false, false, false);
         foreach (var i in context)
         {
-            if (i.Op is Op.OpTypeRayQueryKHR or Op.OpTypeAccelerationStructureKHR)
+            if (i.Op == Op.OpTypeRayQueryKHR)
+                hasRayQuery = true;
+            else if (i.Op == Op.OpTypeAccelerationStructureKHR)
+                hasAccelStruct = true;
+            else if (i.Op == Op.OpEntryPoint && (OpEntryPoint)i is { ExecutionModel: ExecutionModel.RayGenerationKHR or ExecutionModel.IntersectionKHR or ExecutionModel.AnyHitKHR or ExecutionModel.ClosestHitKHR or ExecutionModel.MissKHR or ExecutionModel.CallableKHR })
+                hasRayTracingPipeline = true;
+        }
+        if (!hasRayTracingPipeline)
+        {
+            foreach (var i in temp)
             {
-                context.Add(new OpCapability(Capability.RayQueryKHR));
-                context.Add(new OpExtension("SPV_KHR_ray_query"));
-                break;
+                if (i.Op is Op.OpTraceRayKHR or Op.OpReportIntersectionKHR or Op.OpIgnoreIntersectionKHR or Op.OpTerminateRayKHR or Op.OpExecuteCallableKHR)
+                {
+                    hasRayTracingPipeline = true;
+                    break;
+                }
             }
+        }
+        if (hasRayTracingPipeline)
+        {
+            context.Add(new OpCapability(Capability.RayTracingKHR));
+            context.Add(new OpExtension("SPV_KHR_ray_tracing"));
+        }
+        if (hasRayQuery || (hasAccelStruct && !hasRayTracingPipeline))
+        {
+            context.Add(new OpCapability(Capability.RayQueryKHR));
+            context.Add(new OpExtension("SPV_KHR_ray_query"));
         }
         foreach (var i in temp)
         {
@@ -1395,6 +1417,8 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
             if (i.Op == Op.OpNop)
                 return true;
             if (i.Op == Op.OpMemberDecorateString && (Decoration)i.Words[3] == Decoration.UserSemantic && functionIds.Contains(i.Words[1]))
+                return true;
+            if (i.Op == Op.OpDecorateString && (Decoration)i.Words[2] == Decoration.UserSemantic && functionIds.Contains(i.Words[1]))
                 return true;
             // Also remove some other SDSL specific operators (that we keep late mostly for debug purposes)
             if (i.Op == Op.OpShaderSDSL

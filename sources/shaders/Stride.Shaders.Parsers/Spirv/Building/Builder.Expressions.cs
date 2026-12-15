@@ -389,6 +389,9 @@ public partial class SpirvBuilder
         if (castType == valueType)
             return 0;
 
+        if (castType is AnyStructType)
+            return valueType is StructType ? 0 : int.MaxValue;
+
         if (castType is StructType || valueType is StructType)
             throw new NotImplementedException($"Can't cast between structures (cast from {valueType} to {castType})");
 

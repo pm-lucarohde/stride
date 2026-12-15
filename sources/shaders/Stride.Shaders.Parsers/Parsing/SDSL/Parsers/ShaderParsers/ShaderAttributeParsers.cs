@@ -44,7 +44,16 @@ public record struct AttributeParser : IParser<ShaderAttribute>
         if (Tokens.Char('[', ref scanner, advance: true))
         {
             Parsers.Spaces0(ref scanner, result, out _);
-            if (LiteralsParser.Identifier(ref scanner, result, out var identifier))
+            var nameStart = scanner.Position;
+            Identifier? identifier = null;
+            if (Tokens.Literal("shader", ref scanner, advance: true) && !Tokens.LetterOrDigit(ref scanner) && !Tokens.Char('_', ref scanner))
+                identifier = new Identifier("shader", scanner[nameStart..scanner.Position]);
+            else
+            {
+                scanner.Position = nameStart;
+                LiteralsParser.Identifier(ref scanner, result, out identifier);
+            }
+            if (identifier != null)
             {
                 Parsers.Spaces0(ref scanner, result, out _);
                 if (Tokens.Char('(', ref scanner, advance: true))

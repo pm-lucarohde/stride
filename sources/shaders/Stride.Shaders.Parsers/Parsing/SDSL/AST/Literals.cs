@@ -1075,6 +1075,10 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
             {
                 symbolType = RayTracingBuiltins.RayDesc;
             }
+            else if (Name == "BuiltInTriangleIntersectionAttributes" && Generics.Count == 0)
+            {
+                symbolType = RayTracingBuiltins.BuiltInTriangleIntersectionAttributes;
+            }
         }
 
         if (symbolType == null)

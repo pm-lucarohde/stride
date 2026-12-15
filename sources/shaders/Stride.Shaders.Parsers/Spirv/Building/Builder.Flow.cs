@@ -60,6 +60,8 @@ public partial class SpirvBuilder
             case Op.OpKill:
             case Op.OpUnreachable:
             case Op.OpTerminateInvocation:
+            case Op.OpIgnoreIntersectionKHR:
+            case Op.OpTerminateRayKHR:
                 return true;
             default:
                 return false;
@@ -75,6 +77,8 @@ public partial class SpirvBuilder
             case Op.OpKill:
             case Op.OpUnreachable:
             case Op.OpTerminateInvocation:
+            case Op.OpIgnoreIntersectionKHR:
+            case Op.OpTerminateRayKHR:
             case Op.OpBranch:
             case Op.OpBranchConditional:
             case Op.OpSwitch:

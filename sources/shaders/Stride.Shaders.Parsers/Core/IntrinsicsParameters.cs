@@ -58,8 +58,8 @@ public record struct ParameterType(BaseType BaseType, VectorSize? VectorSize = n
                 "Texture2DArray" => BaseType.Texture2DArray,
                 "acceleration_struct" => BaseType.AccelerationStruct,
                 "ray_desc" => BaseType.RayDesc,
-                "udt"
-                or "triangle_positions"
+                "udt" => BaseType.UserDefinedType,
+                "triangle_positions"
                 or "p32i8"
                 or "p32u8"
                 or "resource"
@@ -152,5 +152,6 @@ public enum BaseType
     Other,
     AccelerationStruct,
     RayDesc,
+    UserDefinedType,
     Texture2DArray
 }

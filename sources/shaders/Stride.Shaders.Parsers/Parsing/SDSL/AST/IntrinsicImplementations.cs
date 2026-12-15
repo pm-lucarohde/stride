@@ -631,31 +631,152 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     public override SpirvValue CompileQuadAll(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue cond, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileGetGroupWaveIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileGetGroupWaveCount(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileTraceRay(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue AccelerationStructure, SpirvValue RayFlags, SpirvValue InstanceInclusionMask, SpirvValue RayContributionToHitGroupIndex, SpirvValue MultiplierForGeometryContributionToHitGroupIndex, SpirvValue MissShaderIndex, SpirvValue Ray, SpirvValue Payload, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileReportHit(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue THit, SpirvValue HitKind, SpirvValue Attributes, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileCallShader(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue ShaderIndex, SpirvValue Parameter, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileIgnoreHit(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileAcceptHitAndEndSearch(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileDispatchRaysIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileDispatchRaysDimensions(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileWorldRayOrigin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileWorldRayDirection(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileObjectRayOrigin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileObjectRayDirection(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileRayTMin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileRayTCurrent(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompilePrimitiveIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileInstanceID(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileInstanceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileGeometryIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileHitKind(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileRayFlags(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileObjectToWorld(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileWorldToObject(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileObjectToWorld3x4(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileWorldToObject3x4(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileObjectToWorld4x3(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileWorldToObject4x3(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
+    public override SpirvValue CompileTraceRay(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue AccelerationStructure, SpirvValue RayFlags, SpirvValue InstanceInclusionMask, SpirvValue RayContributionToHitGroupIndex, SpirvValue MultiplierForGeometryContributionToHitGroupIndex, SpirvValue MissShaderIndex, SpirvValue Ray, SpirvValue Payload, TextLocation location = default)
+    {
+        var payloadType = ((PointerType)functionType.ParameterTypes[7].Type).BaseType;
+        var payloadTypeId = context.GetOrRegister(payloadType);
+        var globalPayload = GetOrCreateRayTracingVariable(context, payloadType, Specification.StorageClass.RayPayloadKHR);
+
+        var initialPayload = builder.Insert(new OpLoad(payloadTypeId, context.Bound++, Payload.Id, null, [])).ResultId;
+        builder.Insert(new OpStore(globalPayload, initialPayload, null, []));
+
+        var floatType = context.GetOrRegister(ScalarType.Float);
+        var float3Type = context.GetOrRegister(new VectorType(ScalarType.Float, 3));
+        int Member(int type, int index) => builder.Insert(new OpCompositeExtract(type, context.Bound++, Ray.Id, [index])).ResultId;
+        builder.Insert(new OpTraceRayKHR(AccelerationStructure.Id, RayFlags.Id, InstanceInclusionMask.Id,
+            RayContributionToHitGroupIndex.Id, MultiplierForGeometryContributionToHitGroupIndex.Id, MissShaderIndex.Id,
+            Member(float3Type, 0), Member(floatType, 1), Member(float3Type, 2), Member(floatType, 3), globalPayload));
+
+        var resultPayload = builder.Insert(new OpLoad(payloadTypeId, context.Bound++, globalPayload, null, [])).ResultId;
+        builder.Insert(new OpStore(Payload.Id, resultPayload, null, []));
+        return default;
+    }
+
+    public override SpirvValue CompileReportHit(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue THit, SpirvValue HitKind, SpirvValue Attributes, TextLocation location = default)
+    {
+        var globalAttributes = GetOrCreateRayTracingVariable(context, functionType.ParameterTypes[2].Type, Specification.StorageClass.HitAttributeKHR);
+        builder.Insert(new OpStore(globalAttributes, Attributes.Id, null, []));
+        var boolType = context.GetOrRegister(ScalarType.Boolean);
+        var hit = builder.Insert(new OpReportIntersectionKHR(boolType, context.Bound++, THit.Id, HitKind.Id));
+        return new(hit.ResultId, hit.ResultType);
+    }
+
+    public override SpirvValue CompileCallShader(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue ShaderIndex, SpirvValue Parameter, TextLocation location = default)
+    {
+        var paramType = ((PointerType)functionType.ParameterTypes[1].Type).BaseType;
+        var paramTypeId = context.GetOrRegister(paramType);
+        var globalData = GetOrCreateRayTracingVariable(context, paramType, Specification.StorageClass.CallableDataKHR);
+
+        var initialData = builder.Insert(new OpLoad(paramTypeId, context.Bound++, Parameter.Id, null, [])).ResultId;
+        builder.Insert(new OpStore(globalData, initialData, null, []));
+        builder.Insert(new OpExecuteCallableKHR(ShaderIndex.Id, globalData));
+        var resultData = builder.Insert(new OpLoad(paramTypeId, context.Bound++, globalData, null, [])).ResultId;
+        builder.Insert(new OpStore(Parameter.Id, resultData, null, []));
+        return default;
+    }
+
+    public override SpirvValue CompileIgnoreHit(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+    {
+        builder.Insert(new OpIgnoreIntersectionKHR());
+        return default;
+    }
+
+    public override SpirvValue CompileAcceptHitAndEndSearch(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+    {
+        builder.Insert(new OpTerminateRayKHR());
+        return default;
+    }
+
+    public override SpirvValue CompileDispatchRaysIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.LaunchIdKHR, functionType.ReturnType);
+    public override SpirvValue CompileDispatchRaysDimensions(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.LaunchSizeKHR, functionType.ReturnType);
+    public override SpirvValue CompileWorldRayOrigin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.WorldRayOriginKHR, functionType.ReturnType);
+    public override SpirvValue CompileWorldRayDirection(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.WorldRayDirectionKHR, functionType.ReturnType);
+    public override SpirvValue CompileObjectRayOrigin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.ObjectRayOriginKHR, functionType.ReturnType);
+    public override SpirvValue CompileObjectRayDirection(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.ObjectRayDirectionKHR, functionType.ReturnType);
+    public override SpirvValue CompileRayTMin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.RayTminKHR, functionType.ReturnType);
+    public override SpirvValue CompileRayTCurrent(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.RayTmaxKHR, functionType.ReturnType);
+    public override SpirvValue CompilePrimitiveIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.PrimitiveId, functionType.ReturnType);
+    // HLSL InstanceID is SPIR-V InstanceCustomIndexKHR; HLSL InstanceIndex is SPIR-V InstanceId
+    public override SpirvValue CompileInstanceID(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.InstanceCustomIndexKHR, functionType.ReturnType);
+    public override SpirvValue CompileInstanceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.InstanceId, functionType.ReturnType);
+    public override SpirvValue CompileGeometryIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.RayGeometryIndexKHR, functionType.ReturnType);
+    public override SpirvValue CompileHitKind(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.HitKindKHR, functionType.ReturnType);
+    public override SpirvValue CompileRayFlags(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingBuiltIn(context, builder, Specification.BuiltIn.IncomingRayFlagsKHR, functionType.ReturnType);
+    public override SpirvValue CompileObjectToWorld(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.ObjectToWorldKHR, functionType.ReturnType);
+    public override SpirvValue CompileWorldToObject(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.WorldToObjectKHR, functionType.ReturnType);
+    public override SpirvValue CompileObjectToWorld3x4(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.ObjectToWorldKHR, functionType.ReturnType);
+    public override SpirvValue CompileWorldToObject3x4(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.WorldToObjectKHR, functionType.ReturnType);
+    public override SpirvValue CompileObjectToWorld4x3(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.ObjectToWorldKHR, functionType.ReturnType);
+    public override SpirvValue CompileWorldToObject4x3(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default)
+        => LoadRayTracingTransform(context, builder, Specification.BuiltIn.WorldToObjectKHR, functionType.ReturnType);
+
+    private static int GetOrCreateRayTracingVariable(SpirvContext context, SymbolType structType, Specification.StorageClass storageClass)
+    {
+        var pointerTypeId = context.GetOrRegister(new PointerType(structType, storageClass));
+        foreach (var inst in context)
+        {
+            if (inst.Op == Specification.Op.OpVariable && (OpVariable)inst is { } variable
+                && variable.StorageClass == storageClass && variable.ResultType == pointerTypeId)
+                return variable.ResultId;
+        }
+        var id = context.Bound++;
+        context.Add(new OpVariable(pointerTypeId, id, storageClass, null));
+        return id;
+    }
+
+    private static SpirvValue LoadRayTracingBuiltIn(SpirvContext context, SpirvBuilder builder, Specification.BuiltIn builtIn, SymbolType valueType)
+    {
+        var pointerTypeId = context.GetOrRegister(new PointerType(valueType, Specification.StorageClass.Input));
+        int varId = 0;
+        foreach (var inst in context)
+        {
+            if (inst.Op == Specification.Op.OpDecorate && (OpDecorate)inst is { Decoration: Specification.Decoration.BuiltIn, DecorationParameters: { } p } dec
+                && p.Span[0] == (int)builtIn)
+            {
+                varId = dec.Target;
+                break;
+            }
+        }
+        if (varId == 0)
+        {
+            varId = context.Bound++;
+            context.Add(new OpVariable(pointerTypeId, varId, Specification.StorageClass.Input, null));
+            context.Add(new OpDecorate(varId, Specification.Decoration.BuiltIn, [(int)builtIn]));
+        }
+        var valueTypeId = context.GetOrRegister(valueType);
+        var loaded = builder.Insert(new OpLoad(valueTypeId, context.Bound++, varId, null, []));
+        return new(loaded.ResultId, loaded.ResultType);
+    }
+
+    private static SpirvValue LoadRayTracingTransform(SpirvContext context, SpirvBuilder builder, Specification.BuiltIn builtIn, SymbolType returnType)
+    {
+        var matrix4x3 = new MatrixType(ScalarType.Float, 3, 4);
+        var loaded = LoadRayTracingBuiltIn(context, builder, builtIn, matrix4x3);
+        if (returnType.Equals(matrix4x3))
+            return loaded;
+        var returnTypeId = context.GetOrRegister(returnType);
+        var transposed = builder.Insert(new OpTranspose(returnTypeId, context.Bound++, loaded.Id));
+        return new(transposed.ResultId, transposed.ResultType);
+    }
 
     // Wave
     public override SpirvValue CompileWaveIsFirstLane(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();

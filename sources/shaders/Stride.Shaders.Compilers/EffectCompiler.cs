@@ -508,7 +508,7 @@ namespace Stride.Shaders.Compiler
                                 var rgKey = binding.ResourceGroup ?? "";
                                 if (!byResourceGroup.TryGetValue(rgKey, out var list))
                                     byResourceGroup[rgKey] = list = new();
-                                var stageStr = stages.Count > 0 ? string.Join("|", stages.Select(s => s switch { ShaderStage.Vertex => "VS", ShaderStage.Hull => "HS", ShaderStage.Domain => "DS", ShaderStage.Geometry => "GS", ShaderStage.Pixel => "PS", ShaderStage.Compute => "CS", _ => s.ToString() })) : "None";
+                                var stageStr = stages.Count > 0 ? string.Join("|", stages.Select(s => s switch { ShaderStage.Vertex => "VS", ShaderStage.Hull => "HS", ShaderStage.Domain => "DS", ShaderStage.Geometry => "GS", ShaderStage.Pixel => "PS", ShaderStage.Compute => "CS", ShaderStage.RayGeneration => "RG", ShaderStage.Intersection => "IS", ShaderStage.AnyHit => "AH", ShaderStage.ClosestHit => "CH", ShaderStage.Miss => "MS", ShaderStage.Callable => "CA", _ => s.ToString() })) : "None";
                                 list.Add((binding, stageStr));
                             }
 

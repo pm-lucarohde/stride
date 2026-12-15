@@ -50,6 +50,7 @@ The shader compiler reports `SDSLxxxx` codes when it compiles a shader class (`.
 - [SDSL0325](SDSL0325.md): a `typedef` whose name is already the name of a type
 - [SDSL0326](SDSL0326.md): `RayQuery` flags that are not one constant integer, or a second template argument
 - [SDSL0327](SDSL0327.md): a resource array that is not a valid bindless table declaration
+- [SDSL0328](SDSL0328.md): an invalid ray tracing `[shader("...")]` stage or `[shaderrecord]` declaration
 
 ## References
 

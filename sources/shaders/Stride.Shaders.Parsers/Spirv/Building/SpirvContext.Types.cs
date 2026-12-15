@@ -162,7 +162,7 @@ public partial class SpirvContext
             ArrayType a when a.Size == -1 && a.SizeExpression == null => Buffer
                 .AddData(new OpTypeRuntimeArray(id, GetOrRegister(a.BaseType))).IdResult,
             // A built-in struct has no shader to import it from: each context declares it, and the mixer merges the copies
-            StructType st when st.Equals(RayTracingBuiltins.RayDesc) => DeclareStructuredType(st, id),
+            StructType st when st.Equals(RayTracingBuiltins.RayDesc) || st.Equals(RayTracingBuiltins.BuiltInTriangleIntersectionAttributes) => DeclareStructuredType(st, id),
             StructType st => RegisterStructuredType(st.ToId(), st),
             FunctionType f => RegisterFunctionType(f, id),
             PointerType p => RegisterPointerType(p, id),

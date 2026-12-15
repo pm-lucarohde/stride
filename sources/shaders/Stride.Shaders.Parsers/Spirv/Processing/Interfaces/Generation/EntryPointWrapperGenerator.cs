@@ -461,4 +461,115 @@ internal static class EntryPointWrapperGenerator
 
         return new InterfaceProcessor.EntryPointInfo(entryPointName, newEntryPointFunction.ResultId, executionModel, [.. entryPointInterfaceVariables.Slice(0, pvariableIndex)]) { ArrayInputSize = streamLayout.ArrayInputSize };
     }
+
+    /// <summary>Generates a SPIR-V entry point wrapper for a ray tracing pipeline stage.</summary>
+    public static InterfaceProcessor.EntryPointInfo GenerateRayTracingWrapper(SpirvContext context,
+        SpirvBuffer buffer,
+        Symbol entryPoint,
+        ExecutionModel executionModel,
+        AnalysisResult analysisResult,
+        LiveAnalysis liveAnalysis)
+    {
+        var functionType = (FunctionType)entryPoint.Type;
+        var voidType = context.GetOrRegister(ScalarType.Void);
+        var wrapperType = context.GetOrRegister(new FunctionType(ScalarType.Void, []));
+        var wrapper = buffer.Add(new OpFunction(voidType, context.Bound++, FunctionControlMask.None, wrapperType));
+        buffer.Add(new OpLabel(context.Bound++));
+        var variableInsertIndex = buffer.Count;
+        context.AddName(wrapper, $"{entryPoint.Id.Name}_Wrapper");
+
+        foreach (var variable in analysisResult.Variables)
+        {
+            if (variable.Value.UsedThisStage && variable.Value.VariableMethodInitializerId is int initId
+                && variable.Value.Type.StorageClass != Specification.StorageClass.Uniform)
+            {
+                liveAnalysis.ExtraReferencedMethods.Add(initId);
+                var valueType = variable.Value.Type.BaseType;
+                var initCall = buffer.Add(new OpFunctionCall(context.GetOrRegister(valueType), context.Bound++, initId, []));
+                buffer.Add(new OpStore(variable.Value.VariableId, initCall.ResultId, null, []));
+            }
+        }
+
+        var extraInterface = new List<int>();
+        Span<int> arguments = stackalloc int[functionType.ParameterTypes.Count];
+        int copyBackGlobal = 0, copyBackLocal = 0, copyBackTypeId = 0;
+
+        if (functionType.ParameterTypes.Count >= 1)
+        {
+            var incomingClass = executionModel == ExecutionModel.CallableKHR
+                ? Specification.StorageClass.IncomingCallableDataKHR
+                : Specification.StorageClass.IncomingRayPayloadKHR;
+            var payloadType = ((PointerType)functionType.ParameterTypes[0].Type).BaseType;
+            var payloadTypeId = context.GetOrRegister(payloadType);
+            var incomingVar = context.Add(new OpVariable(context.GetOrRegister(new PointerType(payloadType, incomingClass)), context.Bound++, incomingClass, null)).ResultId;
+            extraInterface.Add(incomingVar);
+
+            var localPayload = buffer.Insert(variableInsertIndex++, new OpVariable(context.GetOrRegister(new PointerType(payloadType, Specification.StorageClass.Function)), context.Bound++, Specification.StorageClass.Function, null)).ResultId;
+            var loaded = buffer.Add(new OpLoad(payloadTypeId, context.Bound++, incomingVar, null, [])).ResultId;
+            buffer.Add(new OpStore(localPayload, loaded, null, []));
+            arguments[0] = localPayload;
+            (copyBackGlobal, copyBackLocal, copyBackTypeId) = (incomingVar, localPayload, payloadTypeId);
+        }
+
+        if (functionType.ParameterTypes.Count == 2)
+        {
+            var attrType = ((PointerType)functionType.ParameterTypes[1].Type).BaseType;
+            var attrTypeId = context.GetOrRegister(attrType);
+            var attrVar = context.Add(new OpVariable(context.GetOrRegister(new PointerType(attrType, Specification.StorageClass.HitAttributeKHR)), context.Bound++, Specification.StorageClass.HitAttributeKHR, null)).ResultId;
+            extraInterface.Add(attrVar);
+
+            var localAttr = buffer.Insert(variableInsertIndex++, new OpVariable(context.GetOrRegister(new PointerType(attrType, Specification.StorageClass.Function)), context.Bound++, Specification.StorageClass.Function, null)).ResultId;
+            var loaded = buffer.Add(new OpLoad(attrTypeId, context.Bound++, attrVar, null, [])).ResultId;
+            buffer.Add(new OpStore(localAttr, loaded, null, []));
+            arguments[1] = localAttr;
+        }
+
+        buffer.Add(new OpFunctionCall(voidType, context.Bound++, entryPoint.IdRef, new(arguments)));
+
+        if (copyBackGlobal != 0)
+        {
+            var updated = buffer.Add(new OpLoad(copyBackTypeId, context.Bound++, copyBackLocal, null, [])).ResultId;
+            buffer.Add(new OpStore(copyBackGlobal, updated, null, []));
+        }
+
+        buffer.Add(new OpReturn());
+        buffer.Add(new OpFunctionEnd());
+
+        // Collect all global interface variables referenced by this stage
+        var interfaceVars = new HashSet<int>(extraInterface);
+        foreach (var v in analysisResult.Variables)
+            if (v.Value.UsedThisStage) interfaceVars.Add(v.Key);
+        foreach (var cb in analysisResult.CBuffers)
+            if (cb.Value.UsedThisStage) interfaceVars.Add(cb.Key);
+        foreach (var res in analysisResult.Resources)
+            if (res.Value.UsedThisStage) interfaceVars.Add(res.Key);
+
+        var contextGlobals = new HashSet<int>();
+        foreach (var i in context)
+        {
+            if (i.Op == Op.OpVariable && (OpVariable)i is { } v
+                && v.StorageClass is Specification.StorageClass.Input or Specification.StorageClass.RayPayloadKHR or Specification.StorageClass.HitAttributeKHR or Specification.StorageClass.CallableDataKHR)
+                contextGlobals.Add(v.ResultId);
+        }
+        if (contextGlobals.Count > 0)
+        {
+            foreach (var method in liveAnalysis.ReferencedMethods)
+            {
+                if (!method.Value.UsedThisStage)
+                    continue;
+                var (start, end) = SpirvBuilder.FindMethodBounds(buffer, method.Key);
+                for (var idx = start; idx < end; idx++)
+                {
+                    foreach (var op in buffer[idx].Data)
+                    {
+                        if (op.Kind == OperandKind.IdRef && contextGlobals.Contains(op.Words[0]))
+                            interfaceVars.Add(op.Words[0]);
+                    }
+                }
+            }
+        }
+
+        liveAnalysis.ExtraReferencedMethods.Add(wrapper);
+        return new InterfaceProcessor.EntryPointInfo(entryPoint.Id.Name, wrapper.ResultId, executionModel, [.. interfaceVars]);
+    }
 }
