@@ -4,6 +4,7 @@
 #if STRIDE_GRAPHICS_API_VULKAN
 
 using System;
+using System.Threading;
 using Vortice.Vulkan;
 using static Vortice.Vulkan.Vulkan;
 
@@ -125,7 +126,7 @@ public sealed unsafe partial class BindlessResources
         GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 1, &write, 0, null);
     }
 
-    private partial ulong GetNextFrameFenceImpl() => GraphicsDevice.FrameFence.NextFenceValue;
+    private partial ulong GetNextFrameFenceImpl() => Volatile.Read(ref GraphicsDevice.FrameFence.NextFenceValue);
 
     private partial void DestroyImpl()
     {
