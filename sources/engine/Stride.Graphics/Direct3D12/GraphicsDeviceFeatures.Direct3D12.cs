@@ -72,7 +72,7 @@ public unsafe partial struct GraphicsDeviceFeatures
 
         // Runtimes without OPTIONS5 fail the query: no ray tracing then
         SkipInit(out FeatureDataD3D12Options5 d3D12Options5);
-        var options5Result = nativeDevice.CheckFeatureSupport(Feature.D3D12Options5, ref d3D12Options5, (uint) SizeOf<FeatureDataD3D12Options5>());
+        HResult options5Result = nativeDevice.CheckFeatureSupport(Feature.D3D12Options5, ref d3D12Options5, (uint) SizeOf<FeatureDataD3D12Options5>());
         GpuRayTracing = GetD3D12RayTracingSupport(options5Result.IsFailure ? 0 : (int)d3D12Options5.RaytracingTier);
 
         // TODO: D3D12: Confirm these are correct
