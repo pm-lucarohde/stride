@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Threading.Tasks;
 
 using Xunit;
@@ -74,6 +75,7 @@ public class TestRayTracingPipelineShader : GraphicTestGameBase
             MaxRayRecursionDepth = 1,
             MaxPayloadSize = 16,
             MaxAttributeSize = 8,
+            MaxShaderRecordSize = 16,
             ShaderGroups =
             [
                 RayTracingShaderGroupDescription.General("RayGen"),
@@ -99,6 +101,10 @@ public class TestRayTracingPipelineShader : GraphicTestGameBase
             CallableRecords = [new ShaderBindingTableRecord(4)],
         };
         using var sbt = ShaderBindingTable.New(device, rtPipeline, in sbtDesc);
+
+        // A record may not carry more inline data than the pipeline declared
+        var oversized = sbtDesc with { HitGroupRecords = [new ShaderBindingTableRecord(2, new byte[20])] };
+        Assert.Throws<ArgumentException>(() => ShaderBindingTable.New(device, rtPipeline, in oversized));
 
         using var output = Buffer.Structured.New<Vector4>(device, 4, unorderedAccess: true);
         commandList.ResourceBarrierTransition(output, BarrierLayout.UnorderedAccess);

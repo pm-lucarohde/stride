@@ -33,6 +33,9 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
     /// <summary>Largest hit attribute size in bytes.</summary>
     public int MaxAttributeSize { get; }
 
+    /// <summary>Largest inline data in bytes that a shader binding table record may give its shader.</summary>
+    public int MaxShaderRecordSize { get; }
+
     /// <summary>Creates a ray tracing pipeline from a compiled ray tracing effect library and its shader groups.</summary>
     /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
     public static RayTracingPipelineState New(GraphicsDevice graphicsDevice, in RayTracingPipelineStateDescription description)
@@ -51,6 +54,7 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
         MaxRayRecursionDepth = description.MaxRayRecursionDepth;
         MaxPayloadSize = description.MaxPayloadSize;
         MaxAttributeSize = description.MaxAttributeSize;
+        MaxShaderRecordSize = description.MaxShaderRecordSize;
         InitializeImpl(in description);
     }
 
@@ -68,6 +72,8 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
             throw new ArgumentOutOfRangeException(nameof(description), "MaxPayloadSize cannot be negative.");
         if (description.MaxAttributeSize < 0)
             throw new ArgumentOutOfRangeException(nameof(description), "MaxAttributeSize cannot be negative.");
+        if (description.MaxShaderRecordSize < 0)
+            throw new ArgumentOutOfRangeException(nameof(description), "MaxShaderRecordSize cannot be negative.");
 
         var stageByName = new Dictionary<string, ShaderStage>(stages.Length);
         for (int i = 0; i < stages.Length; i++)

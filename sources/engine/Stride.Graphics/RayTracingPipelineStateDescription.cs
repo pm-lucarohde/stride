@@ -27,7 +27,7 @@ public struct RayTracingPipelineStateDescription
     public int MaxAttributeSize;
 
     /// <summary>The largest inline data in bytes that a shader binding table record gives its shader, or 0 for none.</summary>
-    /// <remarks>Direct3D 12 sizes the local root signature of the pipeline from it.</remarks>
+    /// <remarks>Shader binding tables reject records with more data; Direct3D 12 sizes the local root signature from it.</remarks>
     public int MaxShaderRecordSize;
 
     /// <summary>Initializes a description with default recursion depth of 1 and attribute size of 8 bytes.</summary>

@@ -49,6 +49,8 @@ public partial class ShaderBindingTable : GraphicsResource
         var actualRole = pipelineState.GroupRoles[record.GroupIndex];
         if (actualRole != expectedRole)
             throw new ArgumentException($"Group {record.GroupIndex} is {actualRole}, expected {expectedRole} in {section}.", section);
+        if (record.InlineData.Length > pipelineState.MaxShaderRecordSize)
+            throw new ArgumentException($"A record of group {record.GroupIndex} in {section} has {record.InlineData.Length} bytes of inline data, more than the {pipelineState.MaxShaderRecordSize} of the pipeline's {nameof(RayTracingPipelineStateDescription.MaxShaderRecordSize)}.", section);
     }
 
     private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description);
