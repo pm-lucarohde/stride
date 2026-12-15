@@ -70,6 +70,7 @@ namespace Stride.Graphics
                 Texture { ParentTexture: null } texture when texture.NativeImage != VkImage.Null => (VkObjectType.Image, texture.NativeImage.Handle),
                 Texture { ParentTexture: null } texture when texture.NativeBuffer != VkBuffer.Null => (VkObjectType.Buffer, texture.NativeBuffer.Handle),
                 Buffer buffer when buffer.NativeBuffer != VkBuffer.Null => (VkObjectType.Buffer, buffer.NativeBuffer.Handle),
+                ShaderBindingTable sbt when sbt.NativeBuffer != VkBuffer.Null => (VkObjectType.Buffer, sbt.NativeBuffer.Handle),
                 AccelerationStructure structure when structure.NativeAccelerationStructure != VkAccelerationStructureKHR.Null => (VkObjectType.AccelerationStructureKHR, structure.NativeAccelerationStructure.Handle),
                 _ => (VkObjectType.Unknown, 0UL),
             };

@@ -90,6 +90,7 @@ namespace Stride.Graphics
         internal uint ShaderGroupHandleSize;
         internal uint ShaderGroupHandleAlignment;
         internal uint ShaderGroupBaseAlignment;
+        internal uint MaxShaderGroupStride;
         internal bool HasIndirectDispatchRays;
 
         /// <summary>
@@ -879,6 +880,7 @@ namespace Stride.Graphics
                     ShaderGroupHandleSize = rayTracingPipelineProperties.shaderGroupHandleSize;
                     ShaderGroupHandleAlignment = rayTracingPipelineProperties.shaderGroupHandleAlignment;
                     ShaderGroupBaseAlignment = rayTracingPipelineProperties.shaderGroupBaseAlignment;
+                    MaxShaderGroupStride = rayTracingPipelineProperties.maxShaderGroupStride;
                 }
             }
             // Re-attach portability subset at the head of the create-info chain so MoltenVK sees the

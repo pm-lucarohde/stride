@@ -11,8 +11,9 @@ namespace Stride.Graphics;
 
 public partial class ShaderBindingTable
 {
-    private VkBuffer nativeBuffer;
+    internal VkBuffer NativeBuffer;
     private int sizeInBytes;
+    private bool memoryUsageRegistered;
 
     internal VkStridedDeviceAddressRegionKHR RayGenRegion;
     internal VkStridedDeviceAddressRegionKHR MissRegion;
@@ -22,72 +23,90 @@ public partial class ShaderBindingTable
     private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description)
     {
         var device = GraphicsDevice;
-        var handleSize = device.ShaderGroupHandleSize;
-        var handleAlign = Math.Max(device.ShaderGroupHandleAlignment, 1u);
-        var baseAlign = Math.Max(device.ShaderGroupBaseAlignment, handleAlign);
-
-        static uint AlignUp(uint value, uint alignment) => (value + alignment - 1) & ~(alignment - 1);
-
-        // RayGen region requires size == stride and base alignment
-        var rayGenSize = AlignUp(handleSize + (uint)description.RayGeneration.InlineData.Length, baseAlign);
-        var missStride = ComputeStride(description.MissRecords, handleSize, handleAlign);
-        var hitStride = ComputeStride(description.HitGroupRecords, handleSize, handleAlign);
-        var callableStride = ComputeStride(description.CallableRecords, handleSize, handleAlign);
-
-        uint cursor = 0;
-        var rayGenOffset = cursor;
-        cursor += rayGenSize;
-
-        var missOffset = AlignUp(cursor, baseAlign);
-        var missSize = missStride * (uint)(description.MissRecords?.Length ?? 0);
-        if (missSize > 0) cursor = missOffset + missSize;
-
-        var hitOffset = AlignUp(cursor, baseAlign);
-        var hitSize = hitStride * (uint)(description.HitGroupRecords?.Length ?? 0);
-        if (hitSize > 0) cursor = hitOffset + hitSize;
-
-        var callableOffset = AlignUp(cursor, baseAlign);
-        var callableSize = callableStride * (uint)(description.CallableRecords?.Length ?? 0);
-        if (callableSize > 0) cursor = callableOffset + callableSize;
-
-        sizeInBytes = (int)cursor;
-        var hostData = new byte[sizeInBytes];
-        WriteRecord(hostData, (int)rayGenOffset, in description.RayGeneration, (int)handleSize);
-        WriteSection(hostData, (int)missOffset, (int)missStride, description.MissRecords, (int)handleSize);
-        WriteSection(hostData, (int)hitOffset, (int)hitStride, description.HitGroupRecords, (int)handleSize);
-        WriteSection(hostData, (int)callableOffset, (int)callableStride, description.CallableRecords, (int)handleSize);
-
-        var bufferCreateInfo = new VkBufferCreateInfo
+        try
         {
-            sType = VkStructureType.BufferCreateInfo,
-            size = (ulong)sizeInBytes,
-            usage = VkBufferUsageFlags.ShaderBindingTableKHR | VkBufferUsageFlags.ShaderDeviceAddress | VkBufferUsageFlags.TransferDst,
-        };
-        device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out nativeBuffer));
-        device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, nativeBuffer, out var memReq);
-        AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memReq, deviceAddress: true);
-        device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, nativeBuffer, NativeMemory, 0));
-        device.RegisterBufferMemoryUsage(sizeInBytes);
+            ulong handleSize = device.ShaderGroupHandleSize;
+            ulong handleAlign = Math.Max(device.ShaderGroupHandleAlignment, 1u);
+            ulong baseAlign = Math.Max(device.ShaderGroupBaseAlignment, handleAlign);
+            ulong maxStride = device.MaxShaderGroupStride;
 
-        UploadToBuffer(hostData);
+            static ulong AlignUp(ulong value, ulong alignment) => checked((value + alignment - 1) & ~(alignment - 1));
 
-        var addressInfo = new VkBufferDeviceAddressInfo { sType = VkStructureType.BufferDeviceAddressInfo, buffer = nativeBuffer };
-        var baseAddress = device.NativeDeviceApi.vkGetBufferDeviceAddress(device.NativeDevice, &addressInfo);
+            // RayGen region requires size == stride and base alignment
+            var rayGenSize = AlignUp(checked(handleSize + (ulong)description.RayGeneration.InlineData.Length), baseAlign);
+            var missStride = ComputeStride(description.MissRecords, handleSize, handleAlign, maxStride, nameof(description.MissRecords));
+            var hitStride = ComputeStride(description.HitGroupRecords, handleSize, handleAlign, maxStride, nameof(description.HitGroupRecords));
+            var callableStride = ComputeStride(description.CallableRecords, handleSize, handleAlign, maxStride, nameof(description.CallableRecords));
 
-        RayGenRegion = new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + rayGenOffset, stride = rayGenSize, size = rayGenSize };
-        MissRegion = missSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + missOffset, stride = missStride, size = missSize } : default;
-        HitRegion = hitSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + hitOffset, stride = hitStride, size = hitSize } : default;
-        CallableRegion = callableSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + callableOffset, stride = callableStride, size = callableSize } : default;
+            ulong cursor = 0;
+            var rayGenOffset = cursor;
+            cursor = checked(cursor + rayGenSize);
+
+            var missOffset = AlignUp(cursor, baseAlign);
+            var missSize = checked(missStride * (ulong)(description.MissRecords?.Length ?? 0));
+            if (missSize > 0) cursor = checked(missOffset + missSize);
+
+            var hitOffset = AlignUp(cursor, baseAlign);
+            var hitSize = checked(hitStride * (ulong)(description.HitGroupRecords?.Length ?? 0));
+            if (hitSize > 0) cursor = checked(hitOffset + hitSize);
+
+            var callableOffset = AlignUp(cursor, baseAlign);
+            var callableSize = checked(callableStride * (ulong)(description.CallableRecords?.Length ?? 0));
+            if (callableSize > 0) cursor = checked(callableOffset + callableSize);
+
+            if (cursor > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(description), "The ShaderBindingTable exceeds the maximum buffer size.");
+
+            sizeInBytes = (int)cursor;
+            var hostData = new byte[sizeInBytes];
+            WriteRecord(hostData, (int)rayGenOffset, in description.RayGeneration, (int)handleSize);
+            WriteSection(hostData, (int)missOffset, (int)missStride, description.MissRecords, (int)handleSize);
+            WriteSection(hostData, (int)hitOffset, (int)hitStride, description.HitGroupRecords, (int)handleSize);
+            WriteSection(hostData, (int)callableOffset, (int)callableStride, description.CallableRecords, (int)handleSize);
+
+            var bufferCreateInfo = new VkBufferCreateInfo
+            {
+                sType = VkStructureType.BufferCreateInfo,
+                size = (ulong)sizeInBytes,
+                usage = VkBufferUsageFlags.ShaderBindingTableKHR | VkBufferUsageFlags.ShaderDeviceAddress | VkBufferUsageFlags.TransferDst,
+            };
+            device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out NativeBuffer));
+            SetDebugName();
+
+            device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, NativeBuffer, out var memReq);
+            AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memReq, deviceAddress: true);
+            device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, NativeBuffer, NativeMemory, 0));
+            device.RegisterBufferMemoryUsage(sizeInBytes);
+            memoryUsageRegistered = true;
+
+            UploadToBuffer(hostData);
+
+            var addressInfo = new VkBufferDeviceAddressInfo { sType = VkStructureType.BufferDeviceAddressInfo, buffer = NativeBuffer };
+            var baseAddress = device.NativeDeviceApi.vkGetBufferDeviceAddress(device.NativeDevice, &addressInfo);
+
+            RayGenRegion = new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + rayGenOffset, stride = rayGenSize, size = rayGenSize };
+            MissRegion = missSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + missOffset, stride = missStride, size = missSize } : default;
+            HitRegion = hitSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + hitOffset, stride = hitStride, size = hitSize } : default;
+            CallableRegion = callableSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + callableOffset, stride = callableStride, size = callableSize } : default;
+        }
+        catch
+        {
+            Destroy();
+            throw;
+        }
     }
 
-    private static uint ComputeStride(ShaderBindingTableRecord[] records, uint handleSize, uint handleAlign)
+    private static ulong ComputeStride(ShaderBindingTableRecord[] records, ulong handleSize, ulong handleAlign, ulong maxStride, string section)
     {
         if (records is null || records.Length == 0)
             return 0;
-        uint maxInline = 0;
+        ulong maxInline = 0;
         for (int i = 0; i < records.Length; i++)
-            maxInline = Math.Max(maxInline, (uint)records[i].InlineData.Length);
-        return (handleSize + maxInline + handleAlign - 1) & ~(handleAlign - 1);
+            maxInline = Math.Max(maxInline, (ulong)records[i].InlineData.Length);
+        var stride = checked((handleSize + maxInline + handleAlign - 1) & ~(handleAlign - 1));
+        if (maxStride > 0 && stride > maxStride)
+            throw new ArgumentOutOfRangeException(section, $"Record stride ({stride} bytes) exceeds device maxShaderGroupStride ({maxStride} bytes).");
+        return stride;
     }
 
     private void WriteSection(byte[] destination, int sectionOffset, int stride, ShaderBindingTableRecord[] records, int handleSize)
@@ -113,36 +132,53 @@ public partial class ShaderBindingTable
         device.NativeDeviceApi.vkBeginCommandBuffer(commandBuffer, &beginInfo);
 
         var uploadMemory = device.AllocateUploadBuffer(hostData.Length, out var uploadResource, out var uploadOffset, out var uploadLease);
-        fixed (byte* src = hostData)
-            MemoryUtilities.CopyWithAlignmentFallback((void*)uploadMemory, src, (uint)hostData.Length);
+        try
+        {
+            fixed (byte* src = hostData)
+                MemoryUtilities.CopyWithAlignmentFallback((void*)uploadMemory, src, (uint)hostData.Length);
 
-        PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
-            PipelineBarriers.BufferBarrier(uploadResource, VkPipelineStageFlags.Host, VkAccessFlags.HostWrite, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferRead, (ulong)uploadOffset, (ulong)hostData.Length)]);
+            PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
+                PipelineBarriers.BufferBarrier(uploadResource, VkPipelineStageFlags.Host, VkAccessFlags.HostWrite, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferRead, (ulong)uploadOffset, (ulong)hostData.Length)]);
 
-        var bufferCopy = new VkBufferCopy { srcOffset = (uint)uploadOffset, dstOffset = 0, size = (uint)hostData.Length };
-        device.NativeDeviceApi.vkCmdCopyBuffer(commandBuffer, uploadResource, nativeBuffer, 1, &bufferCopy);
+            var bufferCopy = new VkBufferCopy { srcOffset = (uint)uploadOffset, dstOffset = 0, size = (uint)hostData.Length };
+            device.NativeDeviceApi.vkCmdCopyBuffer(commandBuffer, uploadResource, NativeBuffer, 1, &bufferCopy);
 
-        PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
-            PipelineBarriers.BufferBarrier(nativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, VkPipelineStageFlags.RayTracingShaderKHR, VkAccessFlags.ShaderRead)]);
+            PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
+                PipelineBarriers.BufferBarrier(NativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, VkPipelineStageFlags.RayTracingShaderKHR, VkAccessFlags.ShaderRead)]);
 
-        device.CheckResult(device.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
-        device.ExecuteAndWaitCopyQueueGPU(commandBuffer);
-        device.NativeCopyCommandPools.Value.RecycleObject(device.CopyFence.NextFenceValue, commandBuffer);
-        if (uploadLease != null)
-            device.ReleaseUploadBuffer(uploadLease);
+            device.CheckResult(device.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
+            var copyFenceValue = device.ExecuteAndWaitCopyQueueGPU(commandBuffer);
+            device.NativeCopyCommandPools.Value.RecycleObject(copyFenceValue, commandBuffer);
+        }
+        finally
+        {
+            if (uploadLease != null)
+                device.ReleaseUploadBuffer(uploadLease);
+        }
     }
 
     /// <inheritdoc/>
     protected internal override void OnDestroyed(bool immediately = false)
     {
-        if (nativeBuffer != VkBuffer.Null)
+        if (NativeBuffer != VkBuffer.Null)
         {
-            GraphicsDevice.Collect(nativeBuffer);
+            GraphicsDevice.Collect(NativeBuffer);
+            NativeBuffer = VkBuffer.Null;
+        }
+        if (NativeMemory != VkDeviceMemory.Null)
+        {
             GraphicsDevice.Collect(NativeMemory);
-            GraphicsDevice.RegisterBufferMemoryUsage(-sizeInBytes);
-            nativeBuffer = VkBuffer.Null;
             NativeMemory = VkDeviceMemory.Null;
         }
+        if (memoryUsageRegistered)
+        {
+            GraphicsDevice.RegisterBufferMemoryUsage(-sizeInBytes);
+            memoryUsageRegistered = false;
+        }
+        RayGenRegion = default;
+        MissRegion = default;
+        HitRegion = default;
+        CallableRegion = default;
 
         base.OnDestroyed(immediately);
     }
