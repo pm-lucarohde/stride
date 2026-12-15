@@ -3,7 +3,9 @@
 
 #if STRIDE_GRAPHICS_API_VULKAN
 
+using System;
 using Vortice.Vulkan;
+using static Vortice.Vulkan.Vulkan;
 
 namespace Stride.Graphics
 {
@@ -54,6 +56,7 @@ namespace Stride.Graphics
 
             // The GPU level, for the log; BindlessTier is what the backend uses
             GpuBindless = GetVulkanBindlessSupport(QueryDescriptorIndexingSupport(instanceApi, physicalDevice));
+            GpuRayTracing = GetVulkanRayTracingSupport(QueryRayTracingSupport(instanceApi, physicalDevice));
 
             for (int i = 0; i < mapFeaturesPerFormat.Length; i++)
             {
@@ -105,6 +108,69 @@ namespace Stride.Graphics
                 vulkan12Properties.maxPerStageDescriptorUpdateAfterBindSampledImages,
                 vulkan12Properties.maxDescriptorSetUpdateAfterBindSampledImages,
                 vulkan12Properties.maxPerStageUpdateAfterBindResources);
+        }
+
+        private static unsafe VulkanRayTracingSupport QueryRayTracingSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice)
+        {
+            instanceApi.vkEnumerateDeviceExtensionProperties(physicalDevice, out uint extensionCount).CheckResult();
+            var extensions = new VkExtensionProperties[extensionCount];
+            instanceApi.vkEnumerateDeviceExtensionProperties(physicalDevice, extensions).CheckResult();
+            bool HasExtension(VkUtf8String name)
+            {
+                for (int i = 0; i < extensions.Length; i++)
+                {
+                    var extension = extensions[i];
+                    if (new VkUtf8String(extension.extensionName).Equals(name))
+                        return true;
+                }
+                return false;
+            }
+
+            var hasAccelerationStructureExtension = HasExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+            var hasRayQueryExtension = HasExtension(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+            var hasPipelineExtension = HasExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+
+            // Structures of an extension join the query only when the device has that extension
+            var vulkan12Features = new VkPhysicalDeviceVulkan12Features { sType = VkStructureType.PhysicalDeviceVulkan12Features };
+            var accelerationStructureFeatures = new VkPhysicalDeviceAccelerationStructureFeaturesKHR { sType = VkStructureType.PhysicalDeviceAccelerationStructureFeaturesKHR };
+            var rayQueryFeatures = new VkPhysicalDeviceRayQueryFeaturesKHR { sType = VkStructureType.PhysicalDeviceRayQueryFeaturesKHR };
+            var pipelineFeatures = new VkPhysicalDeviceRayTracingPipelineFeaturesKHR { sType = VkStructureType.PhysicalDeviceRayTracingPipelineFeaturesKHR };
+            void* featuresChain = &vulkan12Features;
+            if (hasAccelerationStructureExtension)
+            {
+                accelerationStructureFeatures.pNext = featuresChain;
+                featuresChain = &accelerationStructureFeatures;
+            }
+            if (hasRayQueryExtension)
+            {
+                rayQueryFeatures.pNext = featuresChain;
+                featuresChain = &rayQueryFeatures;
+            }
+            if (hasPipelineExtension)
+            {
+                pipelineFeatures.pNext = featuresChain;
+                featuresChain = &pipelineFeatures;
+            }
+            var features2 = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = featuresChain };
+            instanceApi.vkGetPhysicalDeviceFeatures2(physicalDevice, &features2);
+
+            var pipelineProperties = new VkPhysicalDeviceRayTracingPipelinePropertiesKHR { sType = VkStructureType.PhysicalDeviceRayTracingPipelinePropertiesKHR };
+            if (hasPipelineExtension)
+            {
+                var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &pipelineProperties };
+                instanceApi.vkGetPhysicalDeviceProperties2(physicalDevice, &properties2);
+            }
+
+            return new VulkanRayTracingSupport(
+                hasAccelerationStructureExtension,
+                HasExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME),
+                hasRayQueryExtension,
+                hasPipelineExtension,
+                accelerationStructureFeatures.accelerationStructure,
+                vulkan12Features.bufferDeviceAddress,
+                rayQueryFeatures.rayQuery,
+                pipelineFeatures.rayTracingPipeline,
+                pipelineProperties.maxRayRecursionDepth);
         }
 
         private static FormatSupport GetFormatSupport(VkInstanceApi instanceApi, VkPhysicalDevice physicalDevice, PixelFormat pixelFormat)

@@ -208,6 +208,21 @@ public partial struct GraphicsDeviceFeatures
     internal readonly BindlessSupport GpuBindless;
 
     /// <summary>
+    ///   The hardware ray tracing models that Stride can use on this device; the device log shows the GPU level next to it.
+    /// </summary>
+    public readonly RayTracingSupport RayTracing;
+
+    /// <summary>
+    ///   The deepest recursion a ray tracing pipeline can declare; 0 without <see cref="RayTracingSupport.Pipeline"/>.
+    /// </summary>
+    public readonly int MaxRayRecursionDepth;
+
+    /// <summary>
+    ///   What the GPU supports for hardware ray tracing, whether or not the backend uses it.
+    /// </summary>
+    internal readonly RayTracingCapabilities GpuRayTracing;
+
+    /// <summary>
     ///   Limits the features that need a shader model to what effects compiled for <paramref name="effectProfile"/> can use.
     /// </summary>
     internal readonly GraphicsDeviceFeatures LimitedTo(GraphicsProfile effectProfile) => new(this, effectProfile);
@@ -296,6 +311,8 @@ public partial struct GraphicsDeviceFeatures
                $"HasIndex32Bits: {HasIndex32Bits}, HasGeometryShaders: {HasGeometryShaders}, " +
                $"HasPixelShaderUnorderedAccess: {HasPixelShaderUnorderedAccess}, " +
                $"BindlessTier: {BindlessTier} (GPU: {GpuBindless.Tier}{(GpuBindless.Detail is null ? "" : $", {GpuBindless.Detail}")}), " +
-               $"MaxBindlessSampledTextureCount: {MaxBindlessSampledTextureCount} (GPU: {GpuBindless.MaxSampledTextureCount})";
+               $"MaxBindlessSampledTextureCount: {MaxBindlessSampledTextureCount} (GPU: {GpuBindless.MaxSampledTextureCount}), " +
+               $"RayTracing: {RayTracing} (GPU: {GpuRayTracing.Support}{(GpuRayTracing.Detail is null ? "" : $", {GpuRayTracing.Detail}")}), " +
+               $"MaxRayRecursionDepth: {MaxRayRecursionDepth} (GPU: {GpuRayTracing.MaxRecursionDepth})";
     }
 }

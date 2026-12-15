@@ -70,6 +70,11 @@ public unsafe partial struct GraphicsDeviceFeatures
         // The GPU level, for the log; BindlessTier is what the backend uses
         GpuBindless = GetD3D12BindlessSupport((int)d3D12Options.ResourceBindingTier);
 
+        // Runtimes without OPTIONS5 fail the query: no ray tracing then
+        SkipInit(out FeatureDataD3D12Options5 d3D12Options5);
+        var options5Result = nativeDevice.CheckFeatureSupport(Feature.D3D12Options5, ref d3D12Options5, (uint) SizeOf<FeatureDataD3D12Options5>());
+        GpuRayTracing = GetD3D12RayTracingSupport(options5Result.IsFailure ? 0 : (int)d3D12Options5.RaytracingTier);
+
         // TODO: D3D12: Confirm these are correct
         // Some docs: https://msdn.microsoft.com/en-us/library/windows/desktop/ff476876(v=vs.85).aspx
         HasDepthAsSRV = true;
