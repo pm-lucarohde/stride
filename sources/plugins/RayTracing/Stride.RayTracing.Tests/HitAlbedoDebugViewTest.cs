@@ -22,6 +22,8 @@ namespace Stride.Rendering.RayTracing.Tests;
 public class HitAlbedoDebugViewTest : GameTestBase
 {
     private const int Size = 64;
+    // Late enough for the compacted sizes to be read back
+    private const int CheckedFrame = 8;
     private static readonly Color4 MissColor = new(0, 1, 0, 1);
 
     private readonly bool textured;
@@ -29,6 +31,7 @@ public class HitAlbedoDebugViewTest : GameTestBase
     private Texture checker;
     private Color[] pixels;
     private int instanceCount;
+    private (int Total, int Compacted, int Waiting) bottomLevelCount;
 
     public HitAlbedoDebugViewTest() : this(false)
     {
@@ -84,23 +87,27 @@ public class HitAlbedoDebugViewTest : GameTestBase
         var scene = new Scene();
         scene.Entities.Add(new Entity { camera });
         camera.Entity.Transform.Position = new Vector3(0, 0, 5);
-        scene.Entities.Add(new Entity { new ModelComponent(new ProceduralModelDescriptor(plane).GenerateModel(Services)) });
+        // A second plane of the same model hides behind the first and shares its bottom level
+        var model = new ProceduralModelDescriptor(plane).GenerateModel(Services);
+        scene.Entities.Add(new Entity { new ModelComponent(model) });
+        scene.Entities.Add(new Entity(position: new Vector3(0, 0, -1)) { new ModelComponent(model) });
         SceneSystem.SceneInstance = new SceneInstance(Services, scene);
     }
 
     protected override void RegisterTests()
     {
         base.RegisterTests();
-        FrameGameSystem.Draw(3, () => { });
+        FrameGameSystem.Draw(CheckedFrame, () => { });
     }
 
     protected override void Draw(GameTime gameTime)
     {
         base.Draw(gameTime);
-        if (renderer is null || FrameGameSystem.CurrentFrame != 3)
+        if (renderer is null || FrameGameSystem.CurrentFrame != CheckedFrame)
             return;
 
         instanceCount = renderer.Scene.InstanceCount;
+        bottomLevelCount = renderer.Scene.BottomLevelCount;
         using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
         var format = image.Description.Format;
         pixels = image.PixelBuffer[0].GetPixels<Color>();
@@ -121,7 +128,9 @@ public class HitAlbedoDebugViewTest : GameTestBase
         RunGameTest(game);
         Skip.If(game.renderer is null, "The device cannot trace rays inline with bindless tables.");
 
-        Assert.Equal(1, game.instanceCount);
+        Assert.Equal(2, game.instanceCount);
+        Assert.Equal(1, game.bottomLevelCount.Total);
+        Assert.Equal(0, game.bottomLevelCount.Waiting);
         AssertDominant(game.Pixel(Size / 2, Size / 2), 0);
         AssertDominant(game.Pixel(2, 2), 1);
     }

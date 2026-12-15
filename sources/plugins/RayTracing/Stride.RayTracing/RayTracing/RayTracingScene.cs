@@ -17,6 +17,7 @@ namespace Stride.Rendering.RayTracing;
 internal sealed class RayTracingScene : IDisposable
 {
     private const int FramesBeforeRelease = 120;
+    private const AccelerationStructureBuildFlags BottomLevelFlags = AccelerationStructureBuildFlags.PreferFastTrace | AccelerationStructureBuildFlags.AllowCompaction;
     private const int TableStride = 16;
     private static readonly Color4 FallbackAlbedo = new(0.5f, 0.5f, 0.5f, 1);
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(RayTracingScene));
@@ -32,6 +33,8 @@ internal sealed class RayTracingScene : IDisposable
     private readonly List<RayTracingInstanceData> instanceData = [];
     private readonly List<Geometry> pendingBuilds = [];
     private readonly List<AccelerationStructureBuildDescription> builds = [];
+    private readonly List<AccelerationStructure> builtStructures = [];
+    private readonly List<CompactedSizes> pendingCompactions = [];
     private readonly List<MeshDraw> releasedDraws = [];
     private readonly List<MaterialPass> releasedMaterials = [];
     private RayTracingGeometryData[] geometryTable = new RayTracingGeometryData[16];
@@ -54,6 +57,21 @@ internal sealed class RayTracingScene : IDisposable
     /// <summary>Gets the number of instances in <see cref="TopLevel"/>.</summary>
     public int InstanceCount => instances.Count;
 
+    /// <summary>Gets the number of cached bottom-level structures, how many are compacted and how many wait for their compacted size.</summary>
+    /// <remarks>A structure whose compacted size is not smaller stays as built.</remarks>
+    internal (int Total, int Compacted, int Waiting) BottomLevelCount
+    {
+        get
+        {
+            int compacted = 0, waiting = 0;
+            foreach (var geometry in geometries.Values)
+                compacted += geometry.IsCompacted ? 1 : 0;
+            foreach (var pending in pendingCompactions)
+                waiting += pending.Structures.Length;
+            return (geometries.Count, compacted, waiting);
+        }
+    }
+
     /// <summary>Gets or sets the smallest bounding radius over view distance of a mesh in the scene; smaller meshes are left out.</summary>
     public float MinimumAngularSize { get; set; } = 0.01f;
 
@@ -75,6 +93,8 @@ internal sealed class RayTracingScene : IDisposable
             return;
         lastFrame = frame;
 
+        // Instances take the address of their bottom level, so compaction swaps the structures first
+        var bottomLevelsChanged = CompactBottomLevels(commandList);
         instances.Clear();
         instanceData.Clear();
         foreach (var renderModel in renderModels)
@@ -83,8 +103,13 @@ internal sealed class RayTracingScene : IDisposable
 
         // The previous frame traced the top level and built into the same scratch memory
         commandList.GlobalBarrier(BarrierSync.ComputeShader | BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
-                                  BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite);
-        BuildBottomLevels(commandList);
+                                  BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead | BarrierAccess.AccelerationStructureWrite);
+        bottomLevelsChanged |= BuildBottomLevels(commandList);
+        if (bottomLevelsChanged)
+        {
+            commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
+                                      BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
+        }
         UploadTables(commandList);
         BuildTopLevel(commandList);
         commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
@@ -106,6 +131,9 @@ internal sealed class RayTracingScene : IDisposable
         foreach (var geometry in geometries.Values)
             ReleaseGeometry(geometry);
         geometries.Clear();
+        foreach (var pending in pendingCompactions)
+            pending.Staging.Dispose();
+        pendingCompactions.Clear();
         foreach (var material in materials.Values)
             ReleaseTexture(material.AlbedoTexture);
         materials.Clear();
@@ -240,7 +268,7 @@ internal sealed class RayTracingScene : IDisposable
             triangles.IndexCount = draw.DrawCount;
             triangles.IndexFormat = indexBinding.Is32Bit ? IndexElementSize.Int32 : IndexElementSize.Int16;
         }
-        geometry.Inputs = AccelerationStructureInputs.BottomLevel(AccelerationStructureBuildFlags.PreferFastTrace,
+        geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
                                                                   RayTracingGeometryDescription.FromTriangles(in triangles));
         geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
         geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.Sizes.AccelerationStructureSize);
@@ -322,14 +350,15 @@ internal sealed class RayTracingScene : IDisposable
                 Release(buffer);
         }
         geometry.BottomLevel.Dispose();
+        geometry.BottomLevel = null;
         geometrySlots.Free(geometry.Slot);
         pendingBuilds.Remove(geometry);
     }
 
-    private void BuildBottomLevels(CommandList commandList)
+    private bool BuildBottomLevels(CommandList commandList)
     {
         if (pendingBuilds.Count == 0)
-            return;
+            return false;
 
         // Each build of the batch gets its own range of scratch memory
         long scratchSize = 0;
@@ -348,9 +377,49 @@ internal sealed class RayTracingScene : IDisposable
         }
         commandList.BuildAccelerationStructures(CollectionsMarshal.AsSpan(builds));
         builds.Clear();
-        pendingBuilds.Clear();
+
+        // The compacted sizes are read back without waiting, a few frames later
+        foreach (var geometry in pendingBuilds)
+            builtStructures.Add(geometry.BottomLevel);
+        var staging = Buffer.New(device, builtStructures.Count * sizeof(ulong), BufferFlags.None, GraphicsResourceUsage.Staging);
         commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
                                   BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
+        commandList.WriteAccelerationStructureCompactedSizes(CollectionsMarshal.AsSpan(builtStructures), staging);
+        pendingCompactions.Add(new CompactedSizes(staging, [.. pendingBuilds], [.. builtStructures]));
+        builtStructures.Clear();
+        pendingBuilds.Clear();
+        return true;
+    }
+
+    private unsafe bool CompactBottomLevels(CommandList commandList)
+    {
+        var compacted = false;
+        for (int i = pendingCompactions.Count - 1; i >= 0; i--)
+        {
+            var pending = pendingCompactions[i];
+            var mapped = commandList.MapSubResource(pending.Staging, 0, MapMode.Read, doNotWait: true);
+            if (mapped.DataBox.DataPointer == IntPtr.Zero)
+                continue;
+            var sizes = new ReadOnlySpan<ulong>((void*)mapped.DataBox.DataPointer, pending.Structures.Length).ToArray();
+            commandList.UnmapSubResource(mapped);
+            pending.Staging.Dispose();
+            pendingCompactions.RemoveAt(i);
+
+            for (int j = 0; j < pending.Structures.Length; j++)
+            {
+                // A geometry released or rebuilt since then has another structure, or none
+                var geometry = pending.Geometries[j];
+                if (geometry.BottomLevel != pending.Structures[j] || sizes[j] == 0 || (long)sizes[j] >= geometry.Sizes.AccelerationStructureSize)
+                    continue;
+                var compactedLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, (long)sizes[j]);
+                commandList.CopyAccelerationStructure(compactedLevel, geometry.BottomLevel, AccelerationStructureCopyMode.Compact);
+                geometry.BottomLevel.Dispose();
+                geometry.BottomLevel = compactedLevel;
+                geometry.IsCompacted = true;
+                compacted = true;
+            }
+        }
+        return compacted;
     }
 
     private void UploadTables(CommandList commandList)
@@ -471,6 +540,8 @@ internal sealed class RayTracingScene : IDisposable
             device.BindlessResources.RemoveBuffer(entry.Index);
     }
 
+    private readonly record struct CompactedSizes(Buffer Staging, Geometry[] Geometries, AccelerationStructure[] Structures);
+
     private readonly record struct VertexStream(Buffer Buffer, int Offset, int Stride, int VertexCount, PixelFormat Format);
 
     private struct BindlessEntry
@@ -492,6 +563,7 @@ internal sealed class RayTracingScene : IDisposable
         public AccelerationStructureInputs Inputs;
         public AccelerationStructureBuildSizes Sizes;
         public AccelerationStructure BottomLevel;
+        public bool IsCompacted;
 
         public bool Matches(MeshDraw current)
             => current.VertexBuffers[0].Buffer == firstVertexBuffer && current.IndexBuffer?.Buffer == indexBuffer
