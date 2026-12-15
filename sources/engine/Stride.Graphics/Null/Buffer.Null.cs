@@ -23,6 +23,7 @@ namespace Stride.Graphics
         /// <exception cref="ArgumentException">Element size (<c>StructureByteStride</c>) must be greater than zero for Structured Buffers.</exception>
         protected partial Buffer InitializeFromImpl(ref readonly BufferDescription description, BufferFlags viewFlags, PixelFormat viewFormat, IntPtr dataPointer)
         {
+            CheckAccelerationStructureInputUsage(viewFlags, description.Usage);
             bufferDescription = description;
             ViewFlags = viewFlags;
             ViewFormat = viewFormat;
