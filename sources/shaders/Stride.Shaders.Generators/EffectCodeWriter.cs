@@ -120,6 +120,12 @@ public class EffectCodeWriter : ShaderWriter
         typeName.ProcessSymbol(table);
         var type = typeName.Type!;
 
+        if (!isSdfx && type.GetBindlessDescriptorSet() != null)
+        {
+            isProcessingColor = false;
+            return;
+        }
+
         // ParameterKey shouldn't contain only the underlying type in case of arrays (we use slots)
         var parameterType = type;
 
@@ -853,11 +859,12 @@ public class EffectCodeWriter : ShaderWriter
     {
         if (element is ShaderMember member)
         {
-            // static and groupshared members are not parameters (not in a cbuffer)
+            // static, groupshared and shaderrecord members are not effect parameters
             if (member.IsCompose
                 || member.TypeModifier == TypeModifier.Const
                 || member.StreamKind != StreamKind.None
-                || member.StorageClass is StorageClass.Static or StorageClass.GroupShared)
+                || member.StorageClass is StorageClass.Static or StorageClass.GroupShared
+                || member.Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true)
                 return false;
         }
         // TODO:
