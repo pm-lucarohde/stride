@@ -186,5 +186,5 @@ public partial class ShaderMixer
         => decoration is Decoration.RowMajor or Decoration.ColMajor or Decoration.MatrixStride;
 
     private static bool HasExplicitLayout(StorageClass storageClass)
-        => storageClass is StorageClass.Uniform or StorageClass.StorageBuffer or StorageClass.PushConstant or StorageClass.PhysicalStorageBuffer;
+        => storageClass is StorageClass.Uniform or StorageClass.StorageBuffer or StorageClass.PushConstant or StorageClass.PhysicalStorageBuffer or StorageClass.ShaderRecordBufferKHR;
 }
