@@ -324,8 +324,11 @@ internal sealed class RayTracingScene : IDisposable
     {
         var position = FindElement(draw, "POSITION");
         string problem = draw.PrimitiveType != PrimitiveType.TriangleList ? $"its primitive type is {draw.PrimitiveType}, not TriangleList"
+            : draw.DrawCount <= 0 || draw.DrawCount % 3 != 0 ? $"its draw count ({draw.DrawCount}) is not a positive multiple of 3"
             : position.Buffer is null ? "it has no POSITION element"
+            : position.VertexCount <= 0 ? "it has no vertices"
             : position.Format != PixelFormat.R32G32B32_Float ? $"its positions are {position.Format}, not R32G32B32_Float"
+            : position.Offset % 4 != 0 || position.Stride % 4 != 0 ? "its position offset or stride is not 4-byte aligned"
             : !IsStatic(position.Buffer) || (draw.IndexBuffer?.Buffer is { } indices && !IsStatic(indices)) ? "its vertex or index buffer is Dynamic or Staging"
             : null;
         if (problem is not null)
@@ -382,7 +385,9 @@ internal sealed class RayTracingScene : IDisposable
     private DeformedGeometry CreateDeformedGeometry(in VertexBufferBinding deformedBinding, MeshDraw draw, string name, bool alphaTested)
     {
         var position = FindElement(in deformedBinding, "POSITION");
-        if (draw.PrimitiveType != PrimitiveType.TriangleList || position.Buffer is null || position.Format != PixelFormat.R32G32B32_Float
+        if (draw.PrimitiveType != PrimitiveType.TriangleList || draw.DrawCount <= 0 || draw.DrawCount % 3 != 0
+            || position.Buffer is null || position.VertexCount <= 0 || position.Format != PixelFormat.R32G32B32_Float
+            || position.Offset % 4 != 0 || position.Stride % 4 != 0
             || !IsStatic(position.Buffer) || (draw.IndexBuffer?.Buffer is { } indices && !IsStatic(indices)))
         {
             Log.Warning($"Deformed mesh '{name}' is left out of the ray tracing scene due to unsupported buffer layout.");
