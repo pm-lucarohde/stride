@@ -128,7 +128,8 @@ namespace Stride.Graphics
             64, // StorageBuffer
             0, // UniformBufferDynamic
             0, // StorageBufferDynamic
-            0 // InputAttachment
+            0, // InputAttachment
+            0 // AccelerationStructure, set when the device has acceleration structures
         ];
 
         internal Buffer EmptyTexelBufferInt, EmptyTexelBufferFloat;
@@ -555,7 +556,7 @@ namespace Stride.Graphics
 
             // Configure descriptor type max counts
             void SetMaxDescriptorTypeCount(VkDescriptorType type, uint limit)
-                => MaxDescriptorTypeCounts[(int)type] = Math.Min(MaxDescriptorTypeCounts[(int)type], limit);
+                => MaxDescriptorTypeCounts[DescriptorSetLayout.GetTypeIndex(type)] = Math.Min(MaxDescriptorTypeCounts[DescriptorSetLayout.GetTypeIndex(type)], limit);
 
             SetMaxDescriptorTypeCount(VkDescriptorType.Sampler, physicalDeviceProperties.limits.maxDescriptorSetSamplers);
             SetMaxDescriptorTypeCount(VkDescriptorType.CombinedImageSampler, 0); // Not defined.
@@ -811,6 +812,7 @@ namespace Stride.Graphics
                 var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &accelerationStructureProperties };
                 NativeInstanceApi.vkGetPhysicalDeviceProperties2(NativePhysicalDevice, &properties2);
                 MinAccelerationStructureScratchOffsetAlignment = accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment;
+                MaxDescriptorTypeCounts[DescriptorSetLayout.AccelerationStructureTypeIndex] = Math.Min(64u, accelerationStructureProperties.maxDescriptorSetAccelerationStructures);
             }
             // Re-attach portability subset at the head of the create-info chain so MoltenVK sees the
             // feature flags it reported. The values were populated by the query above; pass them back as-is.
@@ -1667,7 +1669,7 @@ namespace Stride.Graphics
         {
             // No allocator ready to be used, let's create a new one
             var poolSizes = GraphicsDevice.MaxDescriptorTypeCounts
-                .Select((count, index) => new VkDescriptorPoolSize { type = (VkDescriptorType)index, descriptorCount = count })
+                .Select((count, index) => new VkDescriptorPoolSize { type = DescriptorSetLayout.GetDescriptorType(index), descriptorCount = count })
                 .Where(size => size.descriptorCount > 0)
                 .ToArray();
 

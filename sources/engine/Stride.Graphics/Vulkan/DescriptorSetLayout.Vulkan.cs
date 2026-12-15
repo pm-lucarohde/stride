@@ -10,7 +10,15 @@ namespace Stride.Graphics
 {
     public partial class DescriptorSetLayout
     {
-        internal const int DescriptorTypeCount = 11;
+        // The core descriptor types are indexed by their value; acceleration structures (1000150000) take the last index
+        internal const int DescriptorTypeCount = 12;
+        internal const int AccelerationStructureTypeIndex = 11;
+
+        internal static int GetTypeIndex(VkDescriptorType type)
+            => type == VkDescriptorType.AccelerationStructureKHR ? AccelerationStructureTypeIndex : (int)type;
+
+        internal static VkDescriptorType GetDescriptorType(int typeIndex)
+            => typeIndex == AccelerationStructureTypeIndex ? VkDescriptorType.AccelerationStructureKHR : (VkDescriptorType)typeIndex;
 
 #if !STRIDE_GRAPHICS_NO_DESCRIPTOR_COPIES
         internal readonly DescriptorSetLayoutBuilder Builder;
@@ -81,7 +89,7 @@ namespace Stride.Graphics
                         bindings[usedBindingCount].pImmutableSamplers = immutableSamplersPointer + i;
                     }
 
-                    typeCounts[(int)bindings[usedBindingCount].descriptorType] += bindings[usedBindingCount].descriptorCount;
+                    typeCounts[GetTypeIndex(bindings[usedBindingCount].descriptorType)] += bindings[usedBindingCount].descriptorCount;
 
                     usedBindingCount++;
                 }

@@ -238,6 +238,9 @@ namespace Stride.Graphics
                         case EffectParameterType.Texture3D:
                             keyInfo.Key = FindOrCreateResourceKey<Texture>(keyName);
                             break;
+                        case EffectParameterType.AccelerationStructure:
+                            keyInfo.Key = FindOrCreateResourceKey<AccelerationStructure>(keyName);
+                            break;
                     }
                     break;
             }

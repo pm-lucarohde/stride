@@ -723,6 +723,9 @@ namespace Stride.Graphics
                         case EffectParameterType.RWTexture3D:
                             return VkDescriptorType.SampledImage;
 
+                        case EffectParameterType.AccelerationStructure:
+                            return VkDescriptorType.AccelerationStructureKHR;
+
                         case EffectParameterType.Buffer:
                             return VkDescriptorType.UniformTexelBuffer;
                         case EffectParameterType.StructuredBuffer:

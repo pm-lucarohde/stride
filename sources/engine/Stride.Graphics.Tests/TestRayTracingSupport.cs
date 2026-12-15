@@ -8,28 +8,29 @@ using Stride.Graphics.Regression;
 namespace Stride.Graphics.Tests
 {
     /// <summary>
-    ///   No backend implements ray tracing yet: the fields report none, and the device log shows the GPU level next to them.
+    ///   Vulkan shaders can use ray queries where the GPU has them; the device log shows the GPU level next to the fields.
     /// </summary>
     public class TestRayTracingSupport : GameTestBase
     {
         [SkippableFact]
-        public void BackendReportsNoRayTracing()
+        public void BackendReportsWhatShadersCanUse()
         {
             PerformTest(
                 game =>
                 {
                     var features = game.GraphicsDevice.Features;
-                    Assert.Equal(RayTracingSupport.None, features.RayTracing);
+                    var gpu = features.GpuRayTracing;
+                    var expected = GraphicsDevice.Platform == GraphicsPlatform.Vulkan ? gpu.Support & RayTracingSupport.Inline : RayTracingSupport.None;
+                    Assert.Equal(expected, features.RayTracing);
                     Assert.Equal(0, features.MaxRayRecursionDepth);
 
-                    var gpu = features.GpuRayTracing;
                     Assert.Equal((gpu.Support & RayTracingSupport.Pipeline) == 0, gpu.MaxRecursionDepth == 0);
                     if (GraphicsDevice.Platform == GraphicsPlatform.Direct3D11)
                         Assert.Equal(default, gpu);
                     if (GraphicsDevice.Platform == GraphicsPlatform.Direct3D12)
                         Assert.StartsWith("raytracing tier ", gpu.Detail);
 
-                    Assert.Contains($"RayTracing: None (GPU: {gpu.Support}", features.ToString());
+                    Assert.Contains($"RayTracing: {expected} (GPU: {gpu.Support}", features.ToString());
                     Assert.Contains($"MaxRayRecursionDepth: 0 (GPU: {gpu.MaxRecursionDepth})", features.ToString());
                 });
         }

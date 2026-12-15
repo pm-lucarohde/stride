@@ -489,6 +489,17 @@ namespace Stride.Graphics
                         write->pBufferInfo = &descriptorData->BufferInfo;
                         break;
 
+                    case VkDescriptorType.AccelerationStructureKHR:
+                        descriptorData->AccelerationStructure = GetBoundTopLevelAccelerationStructure(heapObject.Value);
+                        descriptorData->AccelerationStructureWrite = new VkWriteDescriptorSetAccelerationStructureKHR
+                        {
+                            sType = VkStructureType.WriteDescriptorSetAccelerationStructureKHR,
+                            accelerationStructureCount = 1,
+                            pAccelerationStructures = &descriptorData->AccelerationStructure,
+                        };
+                        write->pNext = &descriptorData->AccelerationStructureWrite;
+                        break;
+
                     default:
                         throw new InvalidOperationException();
                 }
@@ -500,6 +511,14 @@ namespace Stride.Graphics
         }
 
         private readonly List<VkCopyDescriptorSet> copies = new();
+
+        // A shader reads the top level: an unset or bottom-level structure would be an invalid descriptor
+        private static VkAccelerationStructureKHR GetBoundTopLevelAccelerationStructure(object value) => value switch
+        {
+            AccelerationStructure { Level: AccelerationStructureLevel.Top } topLevel => topLevel.NativeAccelerationStructure,
+            AccelerationStructure => throw new InvalidOperationException("A shader reads a bottom-level acceleration structure: set a top-level one, built from instances."),
+            _ => throw new InvalidOperationException("A shader reads an acceleration structure that is not set: set it in the parameters of the effect before the draw or dispatch."),
+        };
 
         public void SetStencilReference(int stencilReference)
         {
@@ -2288,6 +2307,13 @@ namespace Stride.Graphics
 
             [FieldOffset(0)]
             public VkBufferView BufferView;
+
+            [FieldOffset(0)]
+            public VkWriteDescriptorSetAccelerationStructureKHR AccelerationStructureWrite;
+
+            // After the write that points to it
+            [FieldOffset(32)]
+            public VkAccelerationStructureKHR AccelerationStructure;
         }
     }
 }

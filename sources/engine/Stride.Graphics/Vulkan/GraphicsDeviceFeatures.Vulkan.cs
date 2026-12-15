@@ -57,6 +57,8 @@ namespace Stride.Graphics
             // The GPU level, for the log; BindlessTier is what the backend uses
             GpuBindless = GetVulkanBindlessSupport(QueryDescriptorIndexingSupport(instanceApi, physicalDevice));
             GpuRayTracing = deviceRoot.GpuRayTracing;
+            // Shaders can use ray queries; ray tracing pipelines are not supported yet
+            RayTracing = GpuRayTracing.Support & RayTracingSupport.Inline;
 
             for (int i = 0; i < mapFeaturesPerFormat.Length; i++)
             {

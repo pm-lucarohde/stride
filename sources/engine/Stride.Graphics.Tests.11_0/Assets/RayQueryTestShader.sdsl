@@ -1,0 +1,47 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Graphics.Tests
+{
+    /// <summary>
+    /// Traces one ray along +Z per thread and writes the hit distance, instance ID and primitive index, or -1 for a miss.
+    /// </summary>
+    internal shader RayQueryTestShader : ComputeShaderBase
+    {
+        stage RaytracingAccelerationStructure Scene;
+        stage RWStructuredBuffer<float4> Hits;
+
+        override void Compute()
+        {
+            uint index = streams.DispatchThreadId.x;
+
+            RayDesc ray;
+            ray.Origin = float3(index == 0 ? 0.25 : index == 1 ? 2 : 10.25, 0.25, 0);
+            ray.TMin = 0.001;
+            ray.Direction = float3(0, 0, 1);
+            ray.TMax = 100;
+
+            float4 hit = float4(-1, 0, 0, 0);
+            // The flags of the query's type are added to those of the trace
+            if (index == 3)
+            {
+                RayQuery<RAY_FLAG_CULL_NON_OPAQUE> query;
+                query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+                while (query.Proceed())
+                    query.CommitNonOpaqueTriangleHit();
+                if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                    hit = float4(query.CommittedRayT(), query.CommittedInstanceID(), query.CommittedPrimitiveIndex(), query.CommittedInstanceIndex());
+            }
+            else
+            {
+                RayQuery<RAY_FLAG_NONE> query;
+                query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+                while (query.Proceed())
+                    query.CommitNonOpaqueTriangleHit();
+                if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                    hit = float4(query.CommittedRayT(), query.CommittedInstanceID(), query.CommittedPrimitiveIndex(), query.CommittedInstanceIndex());
+            }
+            Hits[index] = hit;
+        }
+    };
+}
