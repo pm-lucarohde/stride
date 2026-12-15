@@ -93,8 +93,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             clipmap?.SetSamplingParameters(parameters, in probeKeys);
             var indirect = surfelGI?.IndirectDiffuse;
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
-            if (indirect is not null)
-                parameters.Set(surfelIndirectKey, indirect);
+            parameters.Set(surfelIndirectKey, indirect);
         }
     }
 }
