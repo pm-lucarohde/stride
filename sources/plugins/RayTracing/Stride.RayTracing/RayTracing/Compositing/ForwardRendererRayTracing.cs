@@ -47,6 +47,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ModelRenderProcessor lastModelProcessor;
     private MeshRenderFeature meshFeature;
     private RenderStage prepassSelectorStage;
+    private RenderStageSelector addedPrepassSelector;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
     private int activeTimestampNext;
@@ -146,6 +147,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         var settings = GlobalIllumination;
         if (scene is null || settings is not { Enabled: true })
         {
+            RemovePrepassSelector();
             clipmap?.Dispose();
             clipmap = null;
             surfelGI?.Dispose();
@@ -180,6 +182,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
             }
             else
             {
+                RemovePrepassSelector();
                 surfelGI?.Dispose();
                 surfelGI = null;
             }
@@ -187,7 +190,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         // Lights and per-draw transform IDs find this renderer's state through the view, so several cameras stay apart
         var frame = context.RenderSystem.FrameCounter;
         var views = SurfelGIViews.Get(context);
-        views.Remove(this, frame);
+        views.RemoveBefore(frame);
         if (clipmap is not null)
             views.Set(context.RenderView, new SurfelGIViews.State(this, frame, clipmap, surfelGI, surfelGI is not null ? transformTable : null));
     }
@@ -197,14 +200,26 @@ public class ForwardRendererRayTracing : ForwardRenderer
     {
         if (meshFeature is null || prepassSelectorStage == GBufferRenderStage)
             return;
+        RemovePrepassSelector();
         prepassSelectorStage = GBufferRenderStage;
         foreach (var selector in meshFeature.RenderStageSelectors)
         {
             if (selector is TransparentRenderStageSelector { EffectName: PrepassEffectName } existing && existing.OpaqueRenderStage == GBufferRenderStage)
                 return;
         }
-        meshFeature.RenderStageSelectors.Add(new MeshTransparentRenderStageSelector { OpaqueRenderStage = GBufferRenderStage, EffectName = PrepassEffectName });
+        addedPrepassSelector = new MeshTransparentRenderStageSelector { OpaqueRenderStage = GBufferRenderStage, EffectName = PrepassEffectName };
+        meshFeature.RenderStageSelectors.Add(addedPrepassSelector);
         Log.Info($"Surfel GI draws the {GBufferRenderStage.Name} stage with {PrepassEffectName}.");
+    }
+
+    private void RemovePrepassSelector()
+    {
+        if (addedPrepassSelector is not null)
+        {
+            meshFeature?.RenderStageSelectors.Remove(addedPrepassSelector);
+            addedPrepassSelector = null;
+        }
+        prepassSelectorStage = null;
     }
 
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)
@@ -320,8 +335,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     protected override void Destroy()
     {
+        RemovePrepassSelector();
         if (Context is not null)
-            SurfelGIViews.Find(Context)?.Remove(this, int.MinValue);
+            SurfelGIViews.Find(Context)?.Remove(this);
         if (lastModelProcessor is not null)
         {
             foreach (var renderModel in requestedDeformations)

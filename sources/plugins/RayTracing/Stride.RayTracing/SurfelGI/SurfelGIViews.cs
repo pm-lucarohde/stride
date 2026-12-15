@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Collections.Generic;
 using Stride.Core;
 
@@ -54,12 +55,18 @@ internal sealed class SurfelGIViews
         return null;
     }
 
-    /// <summary>Removes the views of <paramref name="owner"/>, and those of every renderer older than <paramref name="oldestFrame"/>.</summary>
-    public void Remove(object owner, int oldestFrame)
+    /// <summary>Removes the views that no renderer registered since <paramref name="frame"/>.</summary>
+    /// <remarks>Views registered in <paramref name="frame"/> stay, so one renderer can draw several views per frame.</remarks>
+    public void RemoveBefore(int frame) => RemoveWhere(state => state.Frame < frame);
+
+    /// <summary>Removes all views of <paramref name="owner"/>.</summary>
+    public void Remove(object owner) => RemoveWhere(state => state.Owner == owner);
+
+    private void RemoveWhere(Func<State, bool> match)
     {
         foreach (var (view, state) in states)
         {
-            if (state.Owner == owner || state.Frame < oldestFrame)
+            if (match(state))
                 removed.Add(view);
         }
         foreach (var view in removed)

@@ -30,12 +30,20 @@ public class SurfelGIViewsTest
         Assert.False(views.TryGet(viewA, 6, out state));
         Assert.Null(state.Owner);
 
-        // Collecting frame 6 drops the owner's views and those no renderer refreshed since frame 5
+        // Collecting frame 6 drops the views no renderer refreshed since frame 5
         views.Set(viewA, new SurfelGIViews.State(ownerA, 6, null, null, null));
-        views.Remove(ownerB, 6);
+        views.RemoveBefore(6);
         Assert.True(views.TryGet(viewA, 6, out _));
         Assert.False(views.TryGet(viewB, 5, out _));
-        views.Remove(ownerA, int.MinValue);
+
+        // A renderer that draws a second view in the same frame keeps the first one
+        views.RemoveBefore(6);
+        views.Set(viewB, new SurfelGIViews.State(ownerA, 6, null, null, null));
+        Assert.True(views.TryGet(viewA, 6, out _));
+        Assert.True(views.TryGet(viewB, 6, out _));
+
+        views.Remove(ownerA);
         Assert.False(views.TryGet(viewA, 6, out _));
+        Assert.False(views.TryGet(viewB, 6, out _));
     }
 }

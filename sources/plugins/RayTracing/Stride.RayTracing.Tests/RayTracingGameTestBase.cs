@@ -116,6 +116,12 @@ public abstract class RayTracingGameTestBase : GameTestBase
         OnCheckedFrame();
     }
 
+    protected override void Destroy()
+    {
+        Renderer?.Dispose();
+        base.Destroy();
+    }
+
     protected Color4 Pixel(int x, int y) => Pixels[y * Size + x];
 
     /// <summary>Adds a plane of the given size and albedo, facing +Z unless another normal is given.</summary>
