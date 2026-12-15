@@ -191,9 +191,10 @@ internal static class ReadWriteAnalyzer
             {
                 // OpArrayLength directly references the struct variable pointer (word 3)
                 var structureId = i.Words[3];
-                if (variables.TryGetValue(structureId, out var variableInfo3))
+                var baseId = accessChainBases.TryGetValue(structureId, out var arrayLenBase) ? arrayLenBase.Base : structureId;
+                if (variables.TryGetValue(baseId, out var variableInfo3))
                     MarkVariableUsed(variableInfo3);
-                if (analysisResult.Resources.TryGetValue(structureId, out var resourceInfo3))
+                if (analysisResult.Resources.TryGetValue(baseId, out var resourceInfo3))
                     resourceInfo3.UsedThisStage = true;
             }
             else if (i.Op == Op.OpStreamsSDSL && new OpStreamsSDSL(i) is { } streamsInstruction)
@@ -254,11 +255,12 @@ internal static class ReadWriteAnalyzer
                 for (int argIdx = 4; argIdx < argSpan.Length; argIdx++)
                 {
                     var argId = argSpan[argIdx];
-                    if (analysisResult.Resources.TryGetValue(argId, out var argResourceInfo))
+                    var baseId = accessChainBases.TryGetValue(argId, out var argBase) ? argBase.Base : argId;
+                    if (analysisResult.Resources.TryGetValue(baseId, out var argResourceInfo))
                         argResourceInfo.UsedThisStage = true;
-                    if (variables.TryGetValue(argId, out var argVariableInfo))
+                    if (variables.TryGetValue(baseId, out var argVariableInfo))
                         MarkVariableUsed(argVariableInfo);
-                    if (analysisResult.CBuffers.TryGetValue(argId, out var argCBufferInfo))
+                    if (analysisResult.CBuffers.TryGetValue(baseId, out var argCBufferInfo))
                         argCBufferInfo.UsedThisStage = true;
                 }
 
