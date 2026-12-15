@@ -279,8 +279,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void DrawView(RenderContext context, RenderDrawContext drawContext, int eyeIndex, int eyeCount)
     {
         base.DrawView(context, drawContext, eyeIndex, eyeCount);
-        if (DebugView == RayTracingDebugView.HitAlbedo && scene?.TopLevel is not null)
+        if (DebugView == RayTracingDebugView.None || scene?.TopLevel is null)
+            return;
+        if (DebugView == RayTracingDebugView.HitAlbedo)
             DrawHitAlbedo(context, drawContext);
+        else if (surfelGI is not null && clipmap is not null)
+            DrawSurfelDebugView(context, drawContext);
     }
 
     protected override void Destroy()
@@ -367,6 +371,34 @@ public class ForwardRendererRayTracing : ForwardRenderer
             hitAlbedoEffect.ThreadGroupCounts = new Int3((width + DebugThreads - 1) / DebugThreads, (height + DebugThreads - 1) / DebugThreads, 1);
             hitAlbedoEffect.Draw(drawContext);
             commandList.ResourceBarrierTransition(output, BarrierLayout.ShaderResource);
+
+            debugScaler.SetInput(output);
+            debugScaler.SetOutput(viewOutputTarget);
+            debugScaler.Draw(drawContext);
+        }
+        finally
+        {
+            context.Allocator.ReleaseReference(output);
+        }
+    }
+
+    private void DrawSurfelDebugView(RenderContext context, RenderDrawContext drawContext)
+    {
+        var normalIndex = GBufferRenderStage?.OutputValidator.Find<NormalTargetSemantic>() ?? -1;
+        if (normalIndex < 0 || normalIndex >= CurrentGBufferRenderTargets.Count || CurrentDepthStencil is null)
+            return;
+
+        var width = viewOutputTarget.ViewWidth;
+        var height = viewOutputTarget.ViewHeight;
+        var output = context.Allocator.GetTemporaryTexture2D(width, height, PixelFormat.R16G16B16A16_Float, TextureFlags.ShaderResource | TextureFlags.UnorderedAccess);
+        try
+        {
+            var commandList = drawContext.CommandList;
+            commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.ShaderResource);
+            var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
+            surfelGI.DrawDebugView(drawContext, clipmap, CurrentDepthStencil, CurrentGBufferRenderTargets[normalIndex],
+                                   in invViewProj, DebugView, DebugMissColor, output);
+            commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
 
             debugScaler.SetInput(output);
             debugScaler.SetOutput(viewOutputTarget);

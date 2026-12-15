@@ -3,7 +3,7 @@
 
 namespace Stride.Rendering.RayTracing;
 
-/// <summary>What <see cref="ForwardRendererRayTracing"/> draws over the view to inspect the ray tracing scene.</summary>
+/// <summary>What <see cref="ForwardRendererRayTracing"/> draws over the view to inspect the ray tracing scene and GI.</summary>
 public enum RayTracingDebugView
 {
     /// <summary>The view as rendered.</summary>
@@ -11,4 +11,22 @@ public enum RayTracingDebugView
 
     /// <summary>The albedo at the closest hit of one camera ray per pixel.</summary>
     HitAlbedo,
+
+    /// <summary>Dominant surfel irradiance tinted subtly by surfel index.</summary>
+    Surfels,
+
+    /// <summary>Spatial grid cell surfel density heatmap.</summary>
+    GridHeatmap,
+
+    /// <summary>Per-surfel irradiance variance heatmap.</summary>
+    Variance,
+
+    /// <summary>Per-surfel allocated ray count heatmap.</summary>
+    RayCounts,
+
+    /// <summary>Active probe clipmap level color-coded and modulated by probe irradiance.</summary>
+    ProbeLevels,
+
+    /// <summary>Upsampled full-resolution indirect diffuse irradiance buffer.</summary>
+    IndirectDiffuse,
 }

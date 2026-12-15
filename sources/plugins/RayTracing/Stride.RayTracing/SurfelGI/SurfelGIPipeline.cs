@@ -42,6 +42,9 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly ComputeEffectShader applyQuarterMSEffect;
     private readonly ComputeEffectShader upsampleEffect;
     private readonly ComputeEffectShader upsampleMSEffect;
+    private readonly RenderContext renderContext;
+    private ComputeEffectShader debugViewEffect;
+    private ComputeEffectShader debugViewMSEffect;
 
     private readonly Buffer surfelStates;
     private readonly Buffer surfelMoments;
@@ -63,9 +66,13 @@ internal sealed class SurfelGIPipeline : IDisposable
     private bool initialized;
     private int screenWidth;
     private int screenHeight;
+    private Vector3 lastGridOrigin;
+    private float lastCellSize = 0.5f;
+    private int lastFrameIndex;
 
     public SurfelGIPipeline(RenderContext context, SurfelGISettings settings)
     {
+        renderContext = context;
         device = context.GraphicsDevice;
         MaxSurfels = Math.Clamp(settings.MaxSurfels, 256, 262144);
         RayBudget = Math.Clamp(settings.SurfelRayBudget, 256, 524288);
@@ -181,6 +188,12 @@ internal sealed class SurfelGIPipeline : IDisposable
             MathF.Floor(cameraPosition.X / cellSize) * cellSize,
             MathF.Floor(cameraPosition.Y / cellSize) * cellSize,
             MathF.Floor(cameraPosition.Z / cellSize) * cellSize);
+        lastGridOrigin = gridOrigin;
+        lastCellSize = cellSize;
+        lastFrameIndex = frameIndex;
+
+        if (timestampPool is not null)
+            commandList.WriteTimestamp(timestampPool, timestampBase);
 
         if (!initialized)
         {
@@ -485,8 +498,56 @@ internal sealed class SurfelGIPipeline : IDisposable
             commandList.WriteTimestamp(timestampPool, timestampBase + 4);
     }
 
+    /// <summary>Renders a surfel or probe debug visualization into <paramref name="output"/>.</summary>
+    public void DrawDebugView(RenderDrawContext context, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
+                              in Matrix inverseViewProjection, RayTracingDebugView mode, Color4 missColor, Texture output)
+    {
+        var isMsaa = depthTexture.IsMultiSampled;
+        var effect = isMsaa
+            ? (debugViewMSEffect ??= NewCompute(renderContext, "SurfelGIDebugViewMS", 8, 8))
+            : (debugViewEffect ??= NewCompute(renderContext, "SurfelGIDebugView", 8, 8));
+
+        var commandList = context.CommandList;
+        commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(output, BarrierLayout.UnorderedAccess);
+
+        SetCommon(effect.Parameters, lastGridOrigin, lastCellSize, lastFrameIndex);
+        clipmap.SetSamplingParameters(effect.Parameters);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.InverseViewProjection, inverseViewProjection);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.OutputSize, new Int2(output.ViewWidth, output.ViewHeight));
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.DebugMode, (int)mode);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.MissColor, missColor);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.SurfelStates, surfelStates);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.SurfelMoments, surfelMoments);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.GridHeaders, gridHeaders);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.GridSurfels, gridSurfels);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.SurfelRadialDepth, radialDepth);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.IndirectDiffuseInput, fullIndirect);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.Output, output);
+        if (isMsaa)
+        {
+            effect.Parameters.Set(SurfelGIDebugViewMSKeys.DepthInput, depthTexture);
+            effect.Parameters.Set(SurfelGIDebugViewMSKeys.NormalInput, normalTexture);
+        }
+        else
+        {
+            effect.Parameters.Set(SurfelGIDebugViewKeys.DepthInput, depthTexture);
+            effect.Parameters.Set(SurfelGIDebugViewKeys.NormalInput, normalTexture);
+        }
+        effect.ThreadGroupCounts = new Int3((output.ViewWidth + 7) / 8, (output.ViewHeight + 7) / 8, 1);
+        effect.Draw(context);
+        commandList.ResourceBarrierTransition(output, BarrierLayout.ShaderResource);
+    }
+
     public void Dispose()
     {
+        debugViewEffect?.Dispose();
+        debugViewMSEffect?.Dispose();
         initEffect.Dispose();
         gridClearEffect.Dispose();
         updateEffect.Dispose();

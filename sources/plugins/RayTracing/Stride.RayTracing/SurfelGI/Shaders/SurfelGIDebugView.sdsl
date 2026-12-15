@@ -1,0 +1,15 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Single-sample surfel GI debug visualization pass.</summary>
+    shader SurfelGIDebugView : SurfelGIDebugViewBase
+    {
+        Texture2D<float> DepthInput;
+        Texture2D<float2> NormalInput;
+
+        override stage float LoadDepth(int2 pixel) { return DepthInput.Load(int3(pixel, 0)); }
+        override stage float2 LoadNormal(int2 pixel) { return NormalInput.Load(int3(pixel, 0)); }
+    };
+}

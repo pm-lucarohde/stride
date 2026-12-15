@@ -1,0 +1,166 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Renders surfel GI inspection views: surfels, grid heatmap, variance, ray counts, probe levels and indirect.</summary>
+    shader SurfelGIDebugViewBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling
+    {
+        stage float4x4 InverseViewProjection;
+        stage int2 OutputSize;
+        stage int DebugMode;
+        stage float4 MissColor;
+        StructuredBuffer<float4> SurfelStates;
+        StructuredBuffer<float4> SurfelMoments;
+        StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridSurfels;
+        Texture2D<float2> SurfelRadialDepth;
+        Texture2D<float4> IndirectDiffuseInput;
+        RWTexture2D<float4> Output;
+
+        stage float LoadDepth(int2 pixel) { return 1.0; }
+        stage float2 LoadNormal(int2 pixel) { return 0; }
+
+        float3 Heatmap(float t)
+        {
+            t = saturate(t);
+            float3 c0 = float3(0.05, 0.1, 0.5);
+            float3 c1 = float3(0.0, 0.75, 0.8);
+            float3 c2 = float3(0.1, 0.85, 0.2);
+            float3 c3 = float3(0.95, 0.85, 0.1);
+            float3 c4 = float3(0.95, 0.1, 0.1);
+            if (t < 0.25) return lerp(c0, c1, t * 4.0);
+            if (t < 0.5) return lerp(c1, c2, (t - 0.25) * 4.0);
+            if (t < 0.75) return lerp(c2, c3, (t - 0.5) * 4.0);
+            return lerp(c3, c4, (t - 0.75) * 4.0);
+        }
+
+        float3 SurfelTint(uint id)
+        {
+            uint h = WangHash(id + 1u);
+            return float3((h & 255u) / 255.0, ((h >> 8u) & 255u) / 255.0, ((h >> 16u) & 255u) / 255.0);
+        }
+
+        float3 Unproject(float2 ndc, float depth)
+        {
+            float4 p = mul(float4(ndc, depth, 1.0), InverseViewProjection);
+            return p.xyz / max(abs(p.w), 1e-6);
+        }
+
+        int ActiveProbeLevel(float3 worldPos)
+        {
+            int levels = ProbeGrid.w;
+            for (int level = 0; level < levels; level++)
+            {
+                float spacing = LevelSpacing(level);
+                float3 local = worldPos / spacing - (float3)ProbeOrigins[level].xyz;
+                if (all(local >= 0.0) && all(local <= (float3)(ProbeGrid.xyz - 1)))
+                    return level;
+            }
+            return -1;
+        }
+
+        override void Compute()
+        {
+            int2 pixel = int2(streams.DispatchThreadId.xy);
+            if (any(pixel >= OutputSize))
+                return;
+
+            // Mode 7: raw upsampled indirect diffuse texture
+            if (DebugMode == 7)
+            {
+                Output[pixel] = float4(IndirectDiffuseInput.Load(int3(pixel, 0)).rgb, 1.0);
+                return;
+            }
+
+            float depth = LoadDepth(pixel);
+            if (depth >= 0.99999)
+            {
+                Output[pixel] = MissColor;
+                return;
+            }
+
+            float2 ndc = float2((pixel.x + 0.5) / OutputSize.x * 2.0 - 1.0, 1.0 - (pixel.y + 0.5) / OutputSize.y * 2.0);
+            float3 worldPos = Unproject(ndc, depth);
+            float3 normal = OctahedralDecode(LoadNormal(pixel));
+
+            // Mode 6: active probe clipmap level color-coded and modulated by probe irradiance
+            if (DebugMode == 6)
+            {
+                int level = ActiveProbeLevel(worldPos);
+                float3 probeIrr = SampleProbeIrradiance(worldPos, normal);
+                float3 levelColor = level == 0 ? float3(0.2, 0.9, 0.3)
+                                  : level == 1 ? float3(0.95, 0.85, 0.15)
+                                  : level == 2 ? float3(0.95, 0.35, 0.1)
+                                  : level == 3 ? float3(0.85, 0.2, 0.9)
+                                  : float3(0.25, 0.25, 0.3);
+                Output[pixel] = float4(levelColor * (0.25 + 0.75 * saturate(dot(probeIrr, float3(0.2126, 0.7152, 0.0722)))), 1.0);
+                return;
+            }
+
+            int cell = WorldToGridCell(worldPos);
+            uint2 header = cell >= 0 ? GridHeaders[cell] : uint2(0u, 0u);
+
+            // Mode 3: spatial grid cell density heatmap
+            if (DebugMode == 3)
+            {
+                Output[pixel] = float4(Heatmap((float)header.y / 32.0), 1.0);
+                return;
+            }
+
+            float bestWeight = 0.0;
+            uint bestIdx = 0u;
+            float weightSum = 0.0;
+            float varianceSum = 0.0;
+            float rayCountSum = 0.0;
+            uint count = min(header.y, 64u);
+            for (uint i = 0u; i < count; i++)
+            {
+                uint listPos = header.x + i;
+                if (listPos >= MaxGridEntries)
+                    break;
+                uint sIdx = GridSurfels[listPos];
+                uint s = sIdx * 4u;
+                float4 w0 = SurfelStates[s];
+                float4 w1 = SurfelStates[s + 1u];
+                float w = EvaluateSurfelWeight(worldPos, normal, w0.xyz, w0.w, w1.xyz, sIdx, SurfelRadialDepth);
+                if (w <= 0.0)
+                    continue;
+
+                weightSum += w;
+                if (w > bestWeight)
+                {
+                    bestWeight = w;
+                    bestIdx = sIdx;
+                }
+                float3 v = SurfelMoments[sIdx * 2u + 1u].rgb;
+                varianceSum += w * dot(v, float3(0.3333, 0.3333, 0.3333));
+                rayCountSum += w * (float)asuint(SurfelStates[s + 3u].z);
+            }
+
+            if (weightSum <= 1e-4)
+            {
+                Output[pixel] = float4(0.05, 0.05, 0.08, 1.0);
+                return;
+            }
+
+            if (DebugMode == 2)
+            {
+                // Surfels: dominant surfel irradiance blended with subtle per-surfel tint
+                float3 irr = SurfelStates[bestIdx * 4u + 2u].rgb;
+                float3 tint = SurfelTint(bestIdx);
+                Output[pixel] = float4(lerp(tint * 0.4, irr, 0.65), 1.0);
+            }
+            else if (DebugMode == 4)
+            {
+                // Variance heatmap
+                Output[pixel] = float4(Heatmap(sqrt(varianceSum / weightSum) * 2.0), 1.0);
+            }
+            else
+            {
+                // Mode 5: Ray counts heatmap (normalized to 16 rays/surfel)
+                Output[pixel] = float4(Heatmap((rayCountSum / weightSum) / 16.0), 1.0);
+            }
+        }
+    };
+}
