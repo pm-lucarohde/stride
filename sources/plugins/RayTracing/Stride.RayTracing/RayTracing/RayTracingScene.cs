@@ -176,6 +176,8 @@ internal sealed class RayTracingScene : IDisposable
             ReleaseTexture(material.AlbedoTexture);
         materials.Clear();
         topLevel?.Dispose();
+        topLevel = null;
+        topLevelSize = 0;
         for (int i = 0; i < instanceBuffers.Length; i++)
         {
             instanceBuffers[i]?.Dispose();
@@ -345,17 +347,25 @@ internal sealed class RayTracingScene : IDisposable
             texcoord = default;
 
         var geometry = new Geometry(draw) { Slot = geometrySlots.Allocate() };
-        var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
-        geometry.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
-        SetTableEntry(ref geometryTable, geometry.Slot, data);
+        try
+        {
+            var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
+            geometry.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+            SetTableEntry(ref geometryTable, geometry.Slot, data);
 
-        var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
-        geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
-                                                                  RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
-        geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
-        geometry.AllocatedSize = geometry.Sizes.AccelerationStructureSize;
-        geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.AllocatedSize);
-        return geometry;
+            var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
+            geometry.Inputs = AccelerationStructureInputs.BottomLevel(BottomLevelFlags,
+                                                                      RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
+            geometry.Sizes = device.GetAccelerationStructureBuildSizes(in geometry.Inputs);
+            geometry.AllocatedSize = geometry.Sizes.AccelerationStructureSize;
+            geometry.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, geometry.AllocatedSize);
+            return geometry;
+        }
+        catch
+        {
+            ReleaseGeometry(geometry);
+            throw;
+        }
     }
 
     private DeformedGeometry GetDeformedGeometry(RenderMesh renderMesh, in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested, int frame)
@@ -402,16 +412,24 @@ internal sealed class RayTracingScene : IDisposable
             texcoord = default;
 
         var deformed = new DeformedGeometry(in deformedBinding, draw, alphaTested) { Slot = geometrySlots.Allocate() };
-        var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
-        deformed.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
-        SetTableEntry(ref geometryTable, deformed.Slot, data);
+        try
+        {
+            var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
+            deformed.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+            SetTableEntry(ref geometryTable, deformed.Slot, data);
 
-        var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
-        deformed.Inputs = AccelerationStructureInputs.BottomLevel(DeformedBottomLevelFlags,
-                                                                  RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
-        deformed.Sizes = device.GetAccelerationStructureBuildSizes(in deformed.Inputs);
-        deformed.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, deformed.Sizes.AccelerationStructureSize);
-        return deformed;
+            var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
+            deformed.Inputs = AccelerationStructureInputs.BottomLevel(DeformedBottomLevelFlags,
+                                                                      RayTracingGeometryDescription.FromTriangles(in triangles, geomFlags));
+            deformed.Sizes = device.GetAccelerationStructureBuildSizes(in deformed.Inputs);
+            deformed.BottomLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Bottom, deformed.Sizes.AccelerationStructureSize);
+            return deformed;
+        }
+        catch
+        {
+            ReleaseDeformedGeometry(deformed);
+            throw;
+        }
     }
 
     private void ScheduleDeformedBuild(DeformedGeometry deformed)
@@ -551,12 +569,15 @@ internal sealed class RayTracingScene : IDisposable
 
     private void ReleaseGeometry(Geometry geometry)
     {
-        foreach (var buffer in geometry.Buffers)
+        if (geometry.Buffers is not null)
         {
-            if (buffer is not null)
-                Release(buffer);
+            foreach (var buffer in geometry.Buffers)
+            {
+                if (buffer is not null)
+                    Release(buffer);
+            }
         }
-        geometry.BottomLevel.Dispose();
+        geometry.BottomLevel?.Dispose();
         geometry.BottomLevel = null;
         geometrySlots.Free(geometry.Slot);
         pendingBuilds.Remove(geometry);
@@ -564,12 +585,15 @@ internal sealed class RayTracingScene : IDisposable
 
     private void ReleaseDeformedGeometry(DeformedGeometry deformed)
     {
-        foreach (var buffer in deformed.Buffers)
+        if (deformed.Buffers is not null)
         {
-            if (buffer is not null)
-                Release(buffer);
+            foreach (var buffer in deformed.Buffers)
+            {
+                if (buffer is not null)
+                    Release(buffer);
+            }
         }
-        deformed.BottomLevel.Dispose();
+        deformed.BottomLevel?.Dispose();
         deformed.BottomLevel = null;
         geometrySlots.Free(deformed.Slot);
         pendingDeformedBuilds.Remove(deformed);
@@ -628,12 +652,23 @@ internal sealed class RayTracingScene : IDisposable
             foreach (var geometry in pendingBuilds)
                 builtStructures.Add(geometry.BottomLevel);
             var staging = Buffer.New(device, builtStructures.Count * sizeof(ulong), BufferFlags.None, GraphicsResourceUsage.Staging);
-            commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
-                                      BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
-            commandList.WriteAccelerationStructureCompactedSizes(CollectionsMarshal.AsSpan(builtStructures), staging);
-            pendingCompactions.Add(new CompactedSizes(staging, [.. pendingBuilds], [.. builtStructures]));
-            builtStructures.Clear();
-            pendingBuilds.Clear();
+            try
+            {
+                commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
+                                          BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead);
+                commandList.WriteAccelerationStructureCompactedSizes(CollectionsMarshal.AsSpan(builtStructures), staging);
+                pendingCompactions.Add(new CompactedSizes(staging, [.. pendingBuilds], [.. builtStructures]));
+            }
+            catch
+            {
+                staging.Dispose();
+                throw;
+            }
+            finally
+            {
+                builtStructures.Clear();
+                pendingBuilds.Clear();
+            }
         }
         return true;
     }
