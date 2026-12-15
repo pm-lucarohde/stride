@@ -575,6 +575,7 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
         private static void DeduplicateBuiltInInputsAndAssignRayTracingLocations(SpirvBuffer buffer, SpirvContext context)
         {
             var builtInByKind = new Dictionary<int, int>();
+            var hitAttrByType = new Dictionary<int, int>();
             var remap = new Dictionary<int, int>();
             var payloadLocation = 0;
             var callableLocation = 0;
@@ -589,6 +590,13 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
                         context.Add(new OpDecorate(v.ResultId, Decoration.Location, [payloadLocation++]));
                     else if (v.StorageClass == Specification.StorageClass.CallableDataKHR)
                         context.Add(new OpDecorate(v.ResultId, Decoration.Location, [callableLocation++]));
+                    else if (v.StorageClass == Specification.StorageClass.HitAttributeKHR)
+                    {
+                        if (hitAttrByType.TryGetValue(v.ResultType, out var existingAttr))
+                            remap[v.ResultId] = existingAttr;
+                        else
+                            hitAttrByType[v.ResultType] = v.ResultId;
+                    }
                 }
             }
             foreach (var i in context)

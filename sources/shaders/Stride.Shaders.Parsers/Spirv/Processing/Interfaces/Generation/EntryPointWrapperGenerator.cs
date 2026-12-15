@@ -548,11 +548,22 @@ internal static class EntryPointWrapperGenerator
             if (res.Value.UsedThisStage) interfaceVars.Add(res.Key);
 
         var contextGlobals = new HashSet<int>();
+        var shaderRecordVars = new HashSet<int>();
+        var hitAttrVars = new HashSet<int>();
         foreach (var i in context)
         {
-            if (i.Op == Op.OpVariable && (OpVariable)i is { } v
-                && v.StorageClass is Specification.StorageClass.Input or Specification.StorageClass.RayPayloadKHR or Specification.StorageClass.HitAttributeKHR or Specification.StorageClass.CallableDataKHR)
-                contextGlobals.Add(v.ResultId);
+            if (i.Op == Op.OpVariable && (OpVariable)i is { } v)
+            {
+                if (v.StorageClass is Specification.StorageClass.Input or Specification.StorageClass.RayPayloadKHR or Specification.StorageClass.HitAttributeKHR or Specification.StorageClass.CallableDataKHR)
+                    contextGlobals.Add(v.ResultId);
+                if (v.StorageClass == Specification.StorageClass.HitAttributeKHR)
+                    hitAttrVars.Add(v.ResultId);
+            }
+        }
+        foreach (var v in analysisResult.Variables)
+        {
+            if (v.Value.Type.StorageClass == Specification.StorageClass.ShaderRecordBufferKHR)
+                shaderRecordVars.Add(v.Key);
         }
         if (contextGlobals.Count > 0)
         {
@@ -571,6 +582,18 @@ internal static class EntryPointWrapperGenerator
                 }
             }
         }
+
+        var recordCount = 0;
+        var hitAttrCount = 0;
+        foreach (var v in interfaceVars)
+        {
+            if (shaderRecordVars.Contains(v)) recordCount++;
+            if (hitAttrVars.Contains(v)) hitAttrCount++;
+        }
+        if (recordCount > 1)
+            throw new InvalidOperationException($"Ray tracing stage '{entryPoint.Id.Name}' uses {recordCount} [shaderrecord] variables; at most one is allowed per entry point.");
+        if (hitAttrCount > 1)
+            throw new InvalidOperationException($"Ray tracing stage '{entryPoint.Id.Name}' uses {hitAttrCount} distinct hit attribute types; at most one is allowed per entry point.");
 
         liveAnalysis.ExtraReferencedMethods.Add(wrapper);
         return new InterfaceProcessor.EntryPointInfo(entryPoint.Id.Name, wrapper.ResultId, executionModel, [.. interfaceVars]);
