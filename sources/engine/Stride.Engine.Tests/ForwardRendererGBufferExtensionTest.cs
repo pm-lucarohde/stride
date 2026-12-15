@@ -11,6 +11,7 @@ using Stride.Graphics.Regression;
 using Stride.Rendering;
 using Stride.Rendering.Compositing;
 using Stride.Rendering.ProceduralModels;
+using Stride.Shaders;
 
 namespace Stride.Engine.Tests;
 
@@ -105,6 +106,12 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
         Assert.Equal(customRenderer.OpaqueRenderStage.Output.MultisampleCount, customRenderer.ObservedSampleCount);
     }
 
+    // A target its stage effect writes itself, as a plugin's prepass does
+    private sealed class TransformIdSemantic : IRenderTargetSemantic
+    {
+        public ShaderSource ShaderClass => null;
+    }
+
     private sealed class CustomPrepassForwardRenderer : ForwardRenderer
     {
         public int CallbackCount;
@@ -120,7 +127,7 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
         protected override void ValidateGBufferStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
         {
             renderOutputValidator.Add<NormalTargetSemantic>(PixelFormat.R16G16_SNorm);
-            renderOutputValidator.Add<TransformIdTargetSemantic>(PixelFormat.R32_UInt);
+            renderOutputValidator.Add<TransformIdSemantic>(PixelFormat.R32_UInt);
         }
 
         protected override void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
@@ -130,7 +137,7 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
             ObservedFormat0 = GBufferRenderStage.Output.RenderTargetFormat0;
             ObservedFormat1 = GBufferRenderStage.Output.RenderTargetFormat1;
             ObservedNormalSemanticIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
-            ObservedTransformIdSemanticIndex = GBufferRenderStage.OutputValidator.Find<TransformIdTargetSemantic>();
+            ObservedTransformIdSemanticIndex = GBufferRenderStage.OutputValidator.Find<TransformIdSemantic>();
             if (CurrentGBufferRenderTargets.Count > 0)
                 ObservedSampleCount = CurrentGBufferRenderTargets[0].MultisampleCount;
         }

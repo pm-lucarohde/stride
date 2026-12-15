@@ -90,9 +90,9 @@ namespace Stride.Rendering.Compositing
                     renderTargets.RemoveRange(validatedTargetCount, renderTargets.Count - validatedTargetCount);
                 }
 
-                // Recalculate shader sources
-                ShaderSource = new ShaderMixinSource();
-                ShaderSource.Macros.Add(new ShaderMacro("STRIDE_RENDER_TARGET_COUNT", renderTargets.Count));
+                // Recalculate shader sources; a depth-only stage extends its effects with nothing
+                ShaderSource = renderTargets.Count == 0 ? null : new ShaderMixinSource();
+                ShaderSource?.Macros.Add(new ShaderMacro("STRIDE_RENDER_TARGET_COUNT", renderTargets.Count));
                 for (var index = 0; index < renderTargets.Count; index++)
                 {
                     var renderTarget = renderTargets[index];
@@ -100,7 +100,7 @@ namespace Stride.Rendering.Compositing
                         ShaderSource.Compositions.Add($"ShadingColor{index}", renderTarget.Semantic.ShaderClass);
                 }
 
-                ShaderSource.Macros.Add(new ShaderMacro("STRIDE_MULTISAMPLE_COUNT", (int)multisampleCount));
+                ShaderSource?.Macros.Add(new ShaderMacro("STRIDE_MULTISAMPLE_COUNT", (int)multisampleCount));
             }
 
             renderStage.Output.RenderTargetCount = renderTargets.Count;

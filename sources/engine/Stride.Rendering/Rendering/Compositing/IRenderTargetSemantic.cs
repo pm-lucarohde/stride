@@ -10,9 +10,8 @@ namespace Stride.Rendering.Compositing
     /// </summary>
     public interface IRenderTargetSemantic
     {
-        /// <summary>
-        /// The shader class deriving from ComputeColor that is used as a composition to output to the render target
-        /// </summary>
+        /// <summary>The shader class deriving from ComputeColor composed to output to the render target, or null when the stage effect writes it.</summary>
+        /// <remarks>A stage that shades through ShadingBase needs one for each target after the first.</remarks>
         ShaderSource ShaderClass { get; }
     }
 
@@ -49,12 +48,5 @@ namespace Stride.Rendering.Compositing
     public class EnvironmentLightRoughnessTargetSemantic : IRenderTargetSemantic
     {
         public ShaderSource ShaderClass { get; } = new ShaderClassSource("GBufferOutputIblRoughness");
-    }
-
-    /// <summary>A render target that holds the transform index of each pixel, such as the dominant bone of a skinned mesh.</summary>
-    /// <remarks>No shader class: the effect of the stage writes it itself.</remarks>
-    public class TransformIdTargetSemantic : IRenderTargetSemantic
-    {
-        public ShaderSource ShaderClass { get; } = null;
     }
 }

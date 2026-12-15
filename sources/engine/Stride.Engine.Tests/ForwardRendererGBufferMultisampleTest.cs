@@ -23,6 +23,7 @@ public class ForwardRendererGBufferMultisampleTest : EngineTestBase
     private MultisampleCount gBufferSampleCount;
     private MultisampleCount opaqueSampleCount;
     private int gBufferRenderObjectCount;
+    private bool gBufferExtendsEffects;
 
     public ForwardRendererGBufferMultisampleTest()
     {
@@ -71,6 +72,7 @@ public class ForwardRendererGBufferMultisampleTest : EngineTestBase
             var forwardRenderer = (ForwardRenderer)SceneSystem.GraphicsCompositor.SingleView;
             gBufferSampleCount = forwardRenderer.GBufferRenderStage.Output.MultisampleCount;
             opaqueSampleCount = forwardRenderer.OpaqueRenderStage.Output.MultisampleCount;
+            gBufferExtendsEffects = forwardRenderer.GBufferRenderStage.OutputValidator.ShaderSource != null;
             gBufferRenderObjectCount = SceneSystem.GraphicsCompositor.RenderFeatures
                 .OfType<RootRenderFeature>()
                 .SelectMany(feature => feature.RenderObjects)
@@ -86,5 +88,7 @@ public class ForwardRendererGBufferMultisampleTest : EngineTestBase
         Assert.True(gBufferRenderObjectCount > 0);
         Assert.NotEqual(MultisampleCount.None, opaqueSampleCount);
         Assert.Equal(opaqueSampleCount, gBufferSampleCount);
+        // Depth only: its effects keep the permutations they had without render target extensions
+        Assert.False(gBufferExtendsEffects);
     }
 }

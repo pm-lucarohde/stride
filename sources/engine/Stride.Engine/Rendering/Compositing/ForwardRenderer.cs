@@ -35,6 +35,8 @@ namespace Stride.Rendering.Compositing
         private Texture depthStencilROCached;
         private MultisampleCount actualMultisampleCount = MultisampleCount.None;
         private readonly HashSet<(MultisampleCount Requested, PixelFormat DepthFormat)> loggedFallbacks = [];
+        // The most samples that every format the GBuffer stage declared supports, found when it declares them
+        private MultisampleCount gBufferMultisampleLimit = MultisampleCount.X8;
 
         // The multisample count and depth format of the view being drawn, taken from the output its stages were collected with
         private MultisampleCount drawMultisampleCount = MultisampleCount.None;
@@ -62,7 +64,8 @@ namespace Stride.Rendering.Compositing
         /// <summary>Gets the active depth-stencil target for the current view.</summary>
         protected Texture CurrentDepthStencil => currentDepthStencil;
 
-        /// <summary>Gets the active color targets written by <see cref="GBufferRenderStage"/> for the current view.</summary>
+        /// <summary>Gets the color targets <see cref="GBufferRenderStage"/> writes for the current view.</summary>
+        /// <remarks>They have the sample count of the depth buffer: under MSAA, shaders read them as Texture2DMS.</remarks>
         protected IReadOnlyList<Texture> CurrentGBufferRenderTargets => currentGBufferRenderTargets;
 
         /// <summary>Gets whether <see cref="GBufferRenderStage"/> runs for the current frame.</summary>
@@ -177,8 +180,10 @@ namespace Stride.Rendering.Compositing
             var colorMax = GraphicsDevice.Features[PixelFormat.R16G16B16A16_Float].MultisampleCountMax;
             var depthMax = GraphicsDevice.Features[depthFormat].MultisampleCountMax;
 
+            var gBufferMax = ShouldRunGBufferPass ? gBufferMultisampleLimit : MultisampleCount.X8;
             var count = (MultisampleCount)Math.Min((int)MSAALevel, (int)colorMax);
             count = (MultisampleCount)Math.Min((int)count, (int)depthMax);
+            count = (MultisampleCount)Math.Min((int)count, (int)gBufferMax);
 
             // Direct3D has MSAA support starting from version 11 because it requires multisample depth
             // buffers as shader resource views.
@@ -193,6 +198,8 @@ namespace Stride.Rendering.Compositing
                         ? "this device cannot read a multisampled depth buffer as a shader resource"
                     : depthMax < MSAALevel
                         ? $"this device supports at most {(int) depthMax} samples for {depthFormat}"
+                    : gBufferMax < MSAALevel && gBufferMax < colorMax
+                        ? $"this device supports at most {(int) gBufferMax} samples for a GBuffer target format"
                         : $"this device supports at most {(int) colorMax} samples for {PixelFormat.R16G16B16A16_Float}";
 
                 logger.Warning($"Multisample count of {(int) MSAALevel} samples not available, because " +
@@ -215,6 +222,10 @@ namespace Stride.Rendering.Compositing
 
         protected virtual void CollectStages(RenderContext context)
         {
+            // First, as a format it declares may lower the sample count of every stage
+            if (ShouldRunGBufferPass)
+                CollectGBufferStage(context);
+
             if (OpaqueRenderStage != null)
             {
                 OpaqueRenderStage.OutputValidator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
@@ -226,21 +237,36 @@ namespace Stride.Rendering.Compositing
             {
                 TransparentRenderStage.OutputValidator.Validate(ref context.RenderOutput);
             }
-
-            if (ShouldRunGBufferPass)
-            {
-                GBufferRenderStage.OutputValidator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
-                ValidateGBufferStageOutput(GBufferRenderStage.OutputValidator, context);
-                GBufferRenderStage.OutputValidator.EndCustomValidation();
-            }
         }
 
-        /// <summary>Declares optional color outputs written by <see cref="GBufferRenderStage"/>; default is depth-only.</summary>
+        private void CollectGBufferStage(RenderContext context)
+        {
+            var validator = GBufferRenderStage.OutputValidator;
+            validator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
+            ValidateGBufferStageOutput(validator, context);
+            validator.EndCustomValidation();
+
+            var limit = MultisampleCount.X8;
+            foreach (var target in validator.RenderTargets)
+                limit = (MultisampleCount)Math.Min((int)limit, (int)GraphicsDevice.Features[target.Format].MultisampleCountMax);
+            if (limit >= context.RenderOutput.MultisampleCount)
+                return;
+
+            // Found once: ClampMultisampleCount takes the limit into account from the next frame on
+            gBufferMultisampleLimit = limit;
+            actualMultisampleCount = ClampMultisampleCount(context.RenderOutput.DepthStencilFormat);
+            context.RenderOutput.MultisampleCount = actualMultisampleCount;
+            validator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
+            ValidateGBufferStageOutput(validator, context);
+            validator.EndCustomValidation();
+        }
+
+        /// <summary>Declares the color targets <see cref="GBufferRenderStage"/> writes besides depth; it declares none by default.</summary>
         protected virtual void ValidateGBufferStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
         {
         }
 
-        /// <summary>Called immediately after <see cref="GBufferRenderStage"/> finishes drawing and before opaque geometry.</summary>
+        /// <summary>Called after <see cref="GBufferRenderStage"/> draws, before the opaque stage; its targets are still render targets.</summary>
         protected virtual void OnGBufferRendered(RenderContext context, RenderDrawContext drawContext)
         {
         }
@@ -859,6 +885,23 @@ namespace Stride.Rendering.Compositing
             return renderTargetTexture;
         }
 
+        // The GBuffer targets match the depth buffer the stage draws with, with or without an opaque stage
+        private void PrepareGBufferRenderTargets(RenderDrawContext drawContext, Texture outputRenderTarget, Texture depthStencil)
+        {
+            currentGBufferRenderTargets.Clear();
+            if (!ShouldRunGBufferPass || depthStencil == null)
+                return;
+
+            var gBufferTargets = GBufferRenderStage.OutputValidator.RenderTargets;
+            CollectionsMarshal.SetCount(currentGBufferRenderTargets, gBufferTargets.Count);
+            for (int index = 0; index < gBufferTargets.Count; index++)
+            {
+                var textureDescription = TextureDescription.New2D(outputRenderTarget.Width, outputRenderTarget.Height, 1, gBufferTargets[index].Format, TextureFlags.RenderTarget | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, depthStencil.MultisampleCount);
+                currentGBufferRenderTargets[index] = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
+                drawContext.CommandList.ResourceBarrierTransition(currentGBufferRenderTargets[index], BarrierLayout.RenderTarget);
+            }
+        }
+
         private void PrepareRenderTargets(RenderDrawContext drawContext, Texture outputRenderTarget, Texture outputDepthStencil)
         {
             if (OpaqueRenderStage == null)
@@ -896,19 +939,6 @@ namespace Stride.Rendering.Compositing
                 currentDepthStencil = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
             }
             drawContext.CommandList.ResourceBarrierTransition(currentDepthStencil, BarrierLayout.DepthStencilWrite);
-
-            currentGBufferRenderTargets.Clear();
-            if (ShouldRunGBufferPass)
-            {
-                var gBufferTargets = GBufferRenderStage.OutputValidator.RenderTargets;
-                CollectionsMarshal.SetCount(currentGBufferRenderTargets, gBufferTargets.Count);
-                for (int index = 0; index < gBufferTargets.Count; index++)
-                {
-                    var textureDescription = TextureDescription.New2D(outputRenderTarget.Width, outputRenderTarget.Height, 1, gBufferTargets[index].Format, TextureFlags.RenderTarget | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, drawMultisampleCount);
-                    currentGBufferRenderTargets[index] = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
-                    drawContext.CommandList.ResourceBarrierTransition(currentGBufferRenderTargets[index], BarrierLayout.RenderTarget);
-                }
-            }
         }
 
         /// <summary>
@@ -940,6 +970,7 @@ namespace Stride.Rendering.Compositing
             }
 
             PrepareRenderTargets(drawContext, viewOutputTarget, viewDepthStencil);
+            PrepareGBufferRenderTargets(drawContext, viewOutputTarget, currentDepthStencil ?? viewDepthStencil);
         }
 
         protected override void Destroy()
