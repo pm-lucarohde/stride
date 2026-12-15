@@ -76,6 +76,7 @@ public class IntrinsicCallHelper
 
             ByteAddressBufferType { WriteAllowed: false } => (GetOrCreateExpander(thisType, nameof(IntrinsicsDefinitions.ByteAddressBufferMethods), IntrinsicsDefinitions.ByteAddressBufferMethods), ByteAddressBufferMethodsImplementations.Instance),
             ByteAddressBufferType { WriteAllowed: true } => (GetOrCreateExpander(thisType, nameof(IntrinsicsDefinitions.RWByteAddressBufferMethods), IntrinsicsDefinitions.RWByteAddressBufferMethods), ByteAddressBufferMethodsImplementations.Instance),
+            RayQueryType rayQuery => (GetOrCreateExpander(thisType, nameof(IntrinsicsDefinitions.RayQueryMethods), IntrinsicsDefinitions.RayQueryMethods), RayQueryMethodsImplementations.For(rayQuery.Flags)),
             _ => (null, null),
         };
 

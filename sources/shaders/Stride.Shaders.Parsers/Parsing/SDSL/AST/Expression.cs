@@ -303,9 +303,9 @@ public partial class MethodCall(Identifier name, ShaderExpressionList arguments,
         SpirvValue result;
         if (resolvedIntrinsicOverload != null)
         {
-            // Storage buffers need the pointer for OpAccessChain / OpArrayLength, not the loaded struct value
+            // Storage buffers need the pointer for OpAccessChain / OpArrayLength, not the loaded struct value; ray query instructions take the pointer
             SpirvValue? @this = MemberCall != null
-                ? (MemberCallBaseType is ByteAddressBufferType or StructuredBufferType ? MemberCall.Value : builder.AsValue(context, MemberCall.Value))
+                ? (MemberCallBaseType is ByteAddressBufferType or StructuredBufferType or RayQueryType ? MemberCall.Value : builder.AsValue(context, MemberCall.Value))
                 : null;
             result = IntrinsicCallHelper.CompileIntrinsic(table, compiler, resolvedIntrinsicCompiler!, resolvedIntrinsicNamespace!, Name.Name, resolvedIntrinsicOverload.Value, @this, compiledParams, Info);
         }

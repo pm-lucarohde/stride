@@ -714,6 +714,11 @@ public partial class Identifier(string name, TextLocation info) : IdentifierBase
     /// </summary>
     internal bool MemberOnly { get; set; }
 
+    /// <summary>
+    /// The value of a ray tracing constant that HLSL declares (<see cref="RayTracingBuiltins"/>), when the name is one.
+    /// </summary>
+    internal uint? BuiltinConstant { get; private set; }
+
     public static implicit operator string(Identifier identifier) => identifier.Name;
 
     public override void ProcessSymbol(SymbolTable table, SymbolType? expectedType = null)
@@ -725,10 +730,17 @@ public partial class Identifier(string name, TextLocation info) : IdentifierBase
         else
         {
             Symbol? symbol = null;
+            BuiltinConstant = null;
             if (MemberOnly)
                 table.CurrentShader?.TryResolveSymbol(Name, out symbol);
             else if (!table.TryResolveSymbol(Name, out symbol))
             {
+                if (RayTracingBuiltins.TryGetConstant(Name, out var builtinValue))
+                {
+                    BuiltinConstant = builtinValue;
+                    Type = ScalarType.UInt;
+                    return;
+                }
                 symbol = GenericIdentifier.ResolveExternalShader(table, table.Context, Info, Name, null);
             }
 
@@ -769,6 +781,9 @@ public partial class Identifier(string name, TextLocation info) : IdentifierBase
             var result = builder.Insert(new OpStreamsSDSL(context.Bound++));
             return new(result.ResultId, context.GetOrRegister(new PointerType(new StreamsType(Specification.StreamsKindSDSL.Streams), Specification.StorageClass.Private)));
         }
+
+        if (BuiltinConstant is { } builtinValue)
+            return context.CompileConstant(builtinValue);
 
         return base.CompileSymbol(table, builder, context, constantOnly);
     }
@@ -920,6 +935,26 @@ public partial class GenericIdentifier(Identifier name, ShaderExpressionList? ge
     public override string ToString() => Generics != null ? $"{Name}<{string.Join(",", Generics.Values)}>" : Name.ToString();
 }
 
+/// <summary>
+/// Template flags joined with '|', as in <c>RayQuery&lt;RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES&gt;</c>.
+/// </summary>
+public partial class FlagsLiteral(List<Literal> parts, TextLocation info) : Literal(info)
+{
+    public List<Literal> Parts { get; set; } = parts;
+
+    public override void ProcessSymbol(SymbolTable table, SymbolType? expectedType = null)
+    {
+        foreach (var part in Parts)
+            part.ProcessSymbol(table, ScalarType.UInt);
+        Type = ScalarType.UInt;
+    }
+
+    // The type that takes the flags reads their values (TypeName.ResolveRayQueryFlags): they are never a value in code
+    public override SpirvValue CompileImpl(SymbolTable table, CompilerUnit compiler) => throw new NotImplementedException();
+
+    public override string ToString() => string.Join(" | ", Parts);
+}
+
 public partial class TypeName(string name, TextLocation info) : Literal(info)
 {
     public string Name { get; set; } = name;
@@ -988,6 +1023,11 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
                     _ => throw new NotSupportedException($"Unsupported patch type '{Name}'"),
                 }, ((NumberLiteral)Generics[1]).IntValue);
             }
+            // Before the generic types below, which read their generic as a type name
+            else if (Name == "RayQuery")
+            {
+                symbolType = new RayQueryType(ResolveRayQueryFlags(table, context));
+            }
             else if (SymbolType.TryGetNumeric(Name, out var numeric))
             {
                 table.DeclaredTypes.Add(fullTypeName, numeric);
@@ -1027,6 +1067,14 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
                 table.AddError(new(Info, string.Format(SDSLErrorMessages.SDSL0319, Name)));
                 symbolType = new SamplerType();
             }
+            else if (Name == "RaytracingAccelerationStructure" && Generics.Count == 0)
+            {
+                symbolType = new AccelerationStructureType();
+            }
+            else if (Name == "RayDesc" && Generics.Count == 0)
+            {
+                symbolType = RayTracingBuiltins.RayDesc;
+            }
         }
 
         if (symbolType == null)
@@ -1057,6 +1105,31 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
         }
 
         return true;
+    }
+
+    // The flags of RayQuery<Flags>: one constant, or constants joined with '|' (a FlagsLiteral)
+    private uint ResolveRayQueryFlags(SymbolTable table, SpirvContext context)
+    {
+        if (Generics.Count != 1)
+        {
+            table.AddError(new(Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+            return 0;
+        }
+
+        uint flags = 0;
+        foreach (var part in Generics[0] is FlagsLiteral joined ? joined.Parts : [Generics[0]])
+        {
+            if (part is Identifier identifier)
+                identifier.ProcessSymbol(table);
+            if (part is Identifier { BuiltinConstant: null, ResolvedSymbol: null } || part is not (Identifier or NumberLiteral))
+                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+            else if (part.TryEvaluateConstantInteger(table, context, out var value))
+                flags |= unchecked((uint)value);
+            else
+                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+        }
+
+        return flags;
     }
 
     public static SymbolType GenerateArrayType(SymbolTable table, SpirvContext context, SymbolType arraySymbolType, List<Expression> arraySizes)

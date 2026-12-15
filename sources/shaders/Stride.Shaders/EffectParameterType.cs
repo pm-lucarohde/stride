@@ -199,5 +199,10 @@ public enum EffectParameterType : byte
     /// <summary>
     ///   The parameter is a <strong>Consume Structured Buffer</strong>.
     /// </summary>
-    ConsumeStructuredBuffer = 51
+    ConsumeStructuredBuffer = 51,
+
+    /// <summary>
+    ///   The parameter is a <strong>top-level acceleration structure</strong> that rays are traced against.
+    /// </summary>
+    AccelerationStructure = 52
 }

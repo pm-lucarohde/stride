@@ -316,6 +316,16 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
                 break;
             }
         }
+        // Inline ray tracing (SPV_KHR_ray_query): an acceleration structure is only read by ray queries for now
+        foreach (var i in context)
+        {
+            if (i.Op is Op.OpTypeRayQueryKHR or Op.OpTypeAccelerationStructureKHR)
+            {
+                context.Add(new OpCapability(Capability.RayQueryKHR));
+                context.Add(new OpExtension("SPV_KHR_ray_query"));
+                break;
+            }
+        }
         foreach (var i in temp)
         {
             if (i.Op is Op.OpDPdxFine or Op.OpDPdyFine or Op.OpDPdxCoarse or Op.OpDPdyCoarse)

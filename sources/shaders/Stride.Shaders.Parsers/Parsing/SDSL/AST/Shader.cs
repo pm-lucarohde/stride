@@ -294,6 +294,15 @@ public partial class ShaderClass(Identifier name, TextLocation info) : ShaderDec
             {
                 RegisterType(typeSampler.ResultId, new SamplerType());
             }
+            else if (instruction.Op == Op.OpTypeAccelerationStructureKHR && new OpTypeAccelerationStructureKHR(instruction) is { } typeAccelerationStructure)
+            {
+                RegisterType(typeAccelerationStructure.ResultId, new AccelerationStructureType());
+            }
+            // The flags of the RayQuery are in the instructions of the methods that used it: the type has none
+            else if (instruction.Op == Op.OpTypeRayQueryKHR && new OpTypeRayQueryKHR(instruction) is { } typeRayQuery)
+            {
+                RegisterType(typeRayQuery.ResultId, new RayQueryType(0));
+            }
             else if (instruction.Op == Op.OpTypeGenericSDSL && (OpTypeGenericSDSL)instruction is { } typeGeneric)
             {
                 RegisterType(typeGeneric.ResultId, new GenericParameterType(typeGeneric.Kind));

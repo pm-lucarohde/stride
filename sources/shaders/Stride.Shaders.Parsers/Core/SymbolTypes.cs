@@ -372,6 +372,24 @@ public sealed partial record SampledImage(TextureType ImageType) : SymbolType()
     public override string ToString() => $"SampledImage<{ImageType}>";
 }
 
+/// <summary>
+/// A top-level acceleration structure that rays are traced against (<c>RaytracingAccelerationStructure</c>).
+/// </summary>
+public sealed partial record AccelerationStructureType() : SymbolType()
+{
+    public override string ToId() => "type_acceleration_structure";
+    public override string ToString() => "RaytracingAccelerationStructure";
+}
+
+/// <summary>
+/// An inline ray query (<c>RayQuery&lt;Flags&gt;</c>): one SPIR-V type for all flags, which each TraceRayInline adds to its own.
+/// </summary>
+public sealed partial record RayQueryType(uint Flags) : SymbolType()
+{
+    public override string ToId() => "type_ray_query";
+    public override string ToString() => Flags == 0 ? "RayQuery" : $"RayQuery<0x{Flags:X}>";
+}
+
 public abstract partial record TextureType(SymbolType ReturnType, Dim Dimension, int Depth, bool Arrayed, bool Multisampled, int Sampled, ImageFormat Format) : SymbolType()
 {
     /// <summary>Base spatial dimensions: 1D→1, 2D→2, 3D/Cube→3.</summary>
@@ -886,14 +904,9 @@ public sealed partial record ExternalType(string Name, ShaderExpressionList? Gen
 
 public static class SymbolTypeExtensions
 {
-    /// <summary>
-    /// Whether the type is an opaque resource (texture, typed buffer or sampler).
-    /// </summary>
-    /// <remarks>
-    /// SPIR-V forbids OpStore to these (VUID-StandaloneSpirv-OpTypeImage-06924): they live in
-    /// UniformConstant storage and are passed to methods as the caller's pointer.
-    /// </remarks>
-    /// <returns>True for textures, typed buffers and samplers.</returns>
+    /// <summary>Whether the type is an opaque resource: a texture, typed buffer, sampler or acceleration structure.</summary>
+    /// <remarks>SPIR-V forbids OpStore to these (VUID-StandaloneSpirv-OpTypeImage-06924): they live in UniformConstant storage
+    /// and are passed to methods as the caller's pointer.</remarks>
     public static bool IsOpaqueResource(this SymbolType type)
-        => type is TextureType or SamplerType or BufferType;
+        => type is TextureType or SamplerType or BufferType or AccelerationStructureType;
 }

@@ -38,6 +38,9 @@ public partial class SpirvContext
             throw new ArgumentException($"Type is null");
         if (Types.TryGetValue(type, out var res))
             return res;
+        // SPIR-V has one ray query type: the flags of RayQuery<Flags> are added by TraceRayInline
+        if (type is RayQueryType { Flags: not 0 })
+            return Types[type] = GetOrRegister(new RayQueryType(0));
         // ShaderSymbol is a lightweight placeholder — its ID is tracked in shaderImportIds, not Types
         if (type is ShaderSymbol ss)
         {
@@ -158,6 +161,8 @@ public partial class SpirvContext
             ArrayType a when a.Size != -1 || a.SizeExpression != null => RegisterArrayType(a),
             ArrayType a when a.Size == -1 && a.SizeExpression == null => Buffer
                 .AddData(new OpTypeRuntimeArray(id, GetOrRegister(a.BaseType))).IdResult,
+            // A built-in struct has no shader to import it from: each context declares it, and the mixer merges the copies
+            StructType st when st.Equals(RayTracingBuiltins.RayDesc) => DeclareStructuredType(st, id),
             StructType st => RegisterStructuredType(st.ToId(), st),
             FunctionType f => RegisterFunctionType(f, id),
             PointerType p => RegisterPointerType(p, id),
@@ -177,6 +182,8 @@ public partial class SpirvContext
             TextureCubeType t => Buffer.AddData(new OpTypeImage(id, GetOrRegister(t.ReturnType), t.Dimension,
                 t.Depth, t.Arrayed ? 1 : 0, t.Multisampled ? 1 : 0, t.Sampled, t.Format, null)).IdResult,
             SamplerType st => Buffer.AddData(new OpTypeSampler(id)).IdResult,
+            AccelerationStructureType => Buffer.AddData(new OpTypeAccelerationStructureKHR(id)).IdResult,
+            RayQueryType => Buffer.AddData(new OpTypeRayQueryKHR(id)).IdResult,
             BufferType b => Buffer.AddData(new OpTypeImage(id, GetOrRegister(b.BaseType), Specification.Dim.Buffer,
                 2, 0, 0, b.WriteAllowed ? 2 : 1, GetStorageImageFormat(b), null)).IdResult,
             AppendStructuredBufferType ab => RegisterAppendOrConsumeStructuredBufferType("Append", ab.BaseType),

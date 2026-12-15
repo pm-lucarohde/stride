@@ -283,6 +283,8 @@ public class TypeDuplicateHelper
             || op == Op.OpTypeImage
             || op == Op.OpTypeSampler
             || op == Op.OpTypeSampledImage
+            || op == Op.OpTypeAccelerationStructureKHR
+            || op == Op.OpTypeRayQueryKHR
             || op == Op.OpTypeGenericSDSL
             || op == Op.OpTypeStreamsSDSL
             || op == Op.OpTypeGeometryStreamOutputSDSL
@@ -343,6 +345,8 @@ public class TypeDuplicateHelper
 
         // Covers OpTypeVoid, OpTypeBool, OpTypeInt, OpTypeFloat at the same time (no interdependencies)
         ProcessInstructions(buffer, instructionsByOp, Op.OpTypeVoid, Op.OpTypeFloat, false, comparerSort);
+        ProcessInstructions(buffer, instructionsByOp, Op.OpTypeRayQueryKHR, Op.OpTypeRayQueryKHR, false, comparerSort);
+        ProcessInstructions(buffer, instructionsByOp, Op.OpTypeAccelerationStructureKHR, Op.OpTypeAccelerationStructureKHR, false, comparerSort);
         ProcessInstructions(buffer, instructionsByOp, Op.OpTypeVector, Op.OpTypeVector, true, comparerSort);
         ProcessInstructions(buffer, instructionsByOp, Op.OpTypeMatrix, Op.OpTypeMatrix, true, comparerSort);
 

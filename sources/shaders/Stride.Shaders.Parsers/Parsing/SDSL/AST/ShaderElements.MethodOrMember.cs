@@ -227,7 +227,7 @@ public sealed partial class ShaderMember(
 
         var storageClass = (memberType, StorageClass, StreamKind) switch
         {
-            (TextureType or BufferType, _, _) => Specification.StorageClass.UniformConstant,
+            (TextureType or BufferType or AccelerationStructureType, _, _) => Specification.StorageClass.UniformConstant,
             (StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType, _, _) => Specification.StorageClass.StorageBuffer,
             (_, StorageClass.GroupShared, _) => Specification.StorageClass.Workgroup,
             (_, StorageClass.Static, _) => Specification.StorageClass.Private,

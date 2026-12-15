@@ -118,7 +118,12 @@ public record struct LiteralsParser : IParser<Literal>
             if (Parsers.FollowedBy(ref scanner, Tokens.Char('<'), withSpaces: true, advance: true))
             {
                 Parsers.Spaces0(ref scanner, result, out _);
-                Parsers.Repeat(ref scanner, result, TypeNameOrNumber, out List<Literal>? generics, 1, withSpaces: true, separator: ",");
+                List<Literal>? generics;
+                // Only for RayQuery, which is reserved: elsewhere a < b | c > d is a comparison
+                if (identifier.Name == "RayQuery")
+                    Parsers.Repeat(ref scanner, result, TemplateFlags, out generics, 1, withSpaces: true, separator: ",");
+                else
+                    Parsers.Repeat(ref scanner, result, TypeNameOrNumber, out generics, 1, withSpaces: true, separator: ",");
                 if (!Parsers.FollowedBy(ref scanner, Tokens.Char('>'), withSpaces: true, advance: true))
                     return Parsers.Exit(ref scanner, result, out name, position);
                 name.Info = scanner[position..scanner.Position];
@@ -157,6 +162,34 @@ public record struct LiteralsParser : IParser<Literal>
         else if (Number(ref scanner, result, out var number))
         {
             parsed = number;
+            return true;
+        }
+        else return Parsers.Exit(ref scanner, result, out parsed, scanner.Position, orError);
+    }
+
+    // Constants joined with '|', as in RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES>
+    public static bool TemplateFlags<TScanner>(ref TScanner scanner, ParseResult result, [MaybeNullWhen(false)] out Literal parsed, in ParseError? orError = null)
+        where TScanner : struct, IScanner
+    {
+        var position = scanner.Position;
+        if (!Parsers.Repeat(ref scanner, result, NumberOrIdentifier, out List<Literal>? parts, 1, withSpaces: true, separator: "|") || parts == null)
+            return Parsers.Exit(ref scanner, result, out parsed, position, orError);
+
+        parsed = parts.Count == 1 ? parts[0] : new FlagsLiteral(parts, scanner[position..scanner.Position]);
+        return true;
+    }
+
+    public static bool NumberOrIdentifier<TScanner>(ref TScanner scanner, ParseResult result, [MaybeNullWhen(false)] out Literal parsed, in ParseError? orError = null)
+        where TScanner : struct, IScanner
+    {
+        if (Number(ref scanner, result, out var number))
+        {
+            parsed = number;
+            return true;
+        }
+        else if (Identifier(ref scanner, result, out var identifier))
+        {
+            parsed = identifier;
             return true;
         }
         else return Parsers.Exit(ref scanner, result, out parsed, scanner.Position, orError);

@@ -136,7 +136,7 @@ public class EffectCodeWriter : ShaderWriter
                 parameterType = a.BaseType;
             }
 
-            if (parameterType is ShaderSymbol or TextureType or BufferType or StructuredBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType or ByteAddressBufferType or SamplerType)
+            if (parameterType is ShaderSymbol or TextureType or BufferType or StructuredBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType or ByteAddressBufferType or SamplerType or AccelerationStructureType)
             {
                 parameterKeyType = "Object";
             }
@@ -217,6 +217,7 @@ public class EffectCodeWriter : ShaderWriter
         BufferType or StructuredBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType or ByteAddressBufferType => "Buffer",
         TextureType => "Texture",
         SamplerType => "SamplerState",
+        AccelerationStructureType => "AccelerationStructure",
         _ => type.ToString(),
     };
 
@@ -592,6 +593,10 @@ public class EffectCodeWriter : ShaderWriter
         else if (typeName.Type is SamplerType)
         {
             Write("SamplerState");
+        }
+        else if (typeName.Type is AccelerationStructureType)
+        {
+            Write("AccelerationStructure");
         }
         else
         {

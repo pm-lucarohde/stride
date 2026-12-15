@@ -56,9 +56,9 @@ public record struct ParameterType(BaseType BaseType, VectorSize? VectorSize = n
                 "VkBufferPointer" => BaseType.VkBufferPointer,
                 "Texture2D" => BaseType.Texture2D,
                 "Texture2DArray" => BaseType.Texture2DArray,
-                "acceleration_struct"
-                or "ray_desc"
-                or "udt"
+                "acceleration_struct" => BaseType.AccelerationStruct,
+                "ray_desc" => BaseType.RayDesc,
+                "udt"
                 or "triangle_positions"
                 or "p32i8"
                 or "p32u8"
@@ -150,5 +150,7 @@ public enum BaseType
     RWByteAddressBuffer,
     VkBufferPointer,
     Other,
+    AccelerationStruct,
+    RayDesc,
     Texture2DArray
 }

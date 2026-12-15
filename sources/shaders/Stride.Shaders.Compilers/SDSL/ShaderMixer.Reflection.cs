@@ -23,7 +23,7 @@ public partial class ShaderMixer
     private static partial Regex UnderscoreRuns();
 
     private static bool IsResourceType(SymbolType type)
-        => type is TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType or ConstantBufferSymbol;
+        => type is TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType or AccelerationStructureType or ConstantBufferSymbol;
 
     // Process LinkSDSL, ResourceGroupSDSL and LogicalGroupSDSL; Info will be stored in resourceLinks and cbufferMemberLinks
     private void ProcessLinks(SpirvContext context, SpirvBuffer buffer)
@@ -348,7 +348,7 @@ public partial class ShaderMixer
                         LogicalGroup = linkInfo.LogicalGroup,
                     };
 
-                    if (variableType is TextureType or BufferType or StructuredBufferType or ByteAddressBufferType)
+                    if (variableType is TextureType or BufferType or StructuredBufferType or ByteAddressBufferType or AccelerationStructureType)
                     {
                         bool isUAV = variableType switch
                         {
@@ -356,6 +356,7 @@ public partial class ShaderMixer
                             BufferType b1 => b1.WriteAllowed,
                             StructuredBufferType sb1 => sb1.WriteAllowed,
                             ByteAddressBufferType bab1 => bab1.WriteAllowed,
+                            AccelerationStructureType => false,
                             _ => throw new NotSupportedException($"Unsupported variable type: {variableType}"),
                         };
                         ref var slot = ref (isUAV ? ref uavSlot : ref srvSlot);
@@ -417,6 +418,13 @@ public partial class ShaderMixer
                                 tightStructuredBuffers.Add(name);
                             }
                             LayoutType(context, baseType, TypeModifier.None, layout);
+                        }
+                        // A shader resource view, as Direct3D 12 binds it; Vulkan gives it a descriptor type of its own
+                        else if (variableType is AccelerationStructureType)
+                        {
+                            var resolved = effectResourceBinding with { Type = EffectParameterType.AccelerationStructure };
+                            globalContext.Reflection.ResourceBindings.Add(resolved);
+                            EmitResourceEntry(globalContext, resolved);
                         }
                         else if (variableType is ByteAddressBufferType byteAddressBufferType)
                         {

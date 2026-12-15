@@ -172,6 +172,8 @@ public class IntrinsicTemplateExpander(SymbolType? thisType, string @namespace, 
                             BaseType.RWByteAddressBuffer => [new ByteAddressBufferType(true)],
                             BaseType.VkBufferPointer => throw new NotImplementedException(),
                             BaseType.Other => throw new NotImplementedException(),
+                            BaseType.AccelerationStruct => [new AccelerationStructureType()],
+                            BaseType.RayDesc => [RayTracingBuiltins.RayDesc],
                             BaseType.Texture2DArray => throw new NotImplementedException(),
                             _ => throw new ArgumentOutOfRangeException()
                         };
@@ -340,10 +342,10 @@ public class IntrinsicTemplateExpander(SymbolType? thisType, string @namespace, 
 
                             if (resolvedBaseType.Size1.Value > 1 && resolvedBaseType.Size2.Value > 1)
                             {
-                                if (resolvedBaseType.Size1.Generator is { } gen1 && (gen1.Name == null || gen1.Name.StartsWith("__any")))
+                                if (resolvedBaseType.Size1.Generator is { Name: { } gen1Name } gen1 && gen1Name.StartsWith("__any"))
                                 {
                                     // If matrix types are generated from a <> size generator (without a specific row/column pattern like in mul()),
-                                    // we can automatically convert a call to multiple calls on each inner vector.
+                                    // we can automatically convert a call to multiple calls on each inner vector. A fixed size (float<3,4>) is a real matrix.
                                     // So we try to remember this info here
                                     if (autoMatrixLoop != null && autoMatrixLoop != gen1)
                                         throw new InvalidOperationException("Multiple matrix with different generators");
