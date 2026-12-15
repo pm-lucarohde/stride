@@ -23,12 +23,12 @@ public partial class RayTracingPipelineState
 
     private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description)
     {
-        PipelineState.CreatePipelineLayout(GraphicsDevice, description.EffectBytecode, description.RootSignature,
-            out NativeDescriptorSetLayout, out DescriptorTypeCounts, out DescriptorBindingMapping, out _,
-            out UsesBindlessResources, out NativeLayout);
-
         try
         {
+            PipelineState.CreatePipelineLayout(GraphicsDevice, description.EffectBytecode, description.RootSignature,
+                out NativeDescriptorSetLayout, out DescriptorTypeCounts, out DescriptorBindingMapping, out _,
+                out UsesBindlessResources, out NativeLayout);
+
             var stages = PipelineState.CreateShaderStages(GraphicsDevice, description.EffectBytecode, out _);
             try
             {
@@ -113,7 +113,7 @@ public partial class RayTracingPipelineState
         }
         catch
         {
-            OnDestroyed();
+            Destroy();
             throw;
         }
     }
@@ -136,6 +136,7 @@ public partial class RayTracingPipelineState
             GraphicsDevice.Collect(NativeDescriptorSetLayout);
             NativeDescriptorSetLayout = VkDescriptorSetLayout.Null;
         }
+        ShaderGroupHandles = null;
 
         base.OnDestroyed(immediately);
     }

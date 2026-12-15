@@ -393,25 +393,33 @@ namespace Stride.Graphics
             }
 
             nativeDescriptorSetLayout = DescriptorSetLayout.CreateNativeDescriptorSetLayout(device, destinationEntries, out descriptorTypeCounts);
-
-            // Create pipeline layout: the effect's own set, then the bindless tables if the shader reads them
-            var stages = effectBytecode.Stages;
-            usesBindlessResources = stages.Length > 0 && GraphicsDevice.UsesBindlessDescriptorSets(stages[0].Data);
-            var setLayouts = stackalloc VkDescriptorSetLayout[3];
-            setLayouts[0] = nativeDescriptorSetLayout;
-            if (usesBindlessResources)
+            try
             {
-                var bindless = device.BindlessResources;
-                setLayouts[BindlessResources.TextureSet] = bindless.NativeTextureLayout;
-                setLayouts[BindlessResources.BufferSet] = bindless.NativeBufferLayout;
+                // Create pipeline layout: the effect's own set, then the bindless tables if the shader reads them
+                var stages = effectBytecode.Stages;
+                usesBindlessResources = stages.Length > 0 && GraphicsDevice.UsesBindlessDescriptorSets(stages[0].Data);
+                var setLayouts = stackalloc VkDescriptorSetLayout[3];
+                setLayouts[0] = nativeDescriptorSetLayout;
+                if (usesBindlessResources)
+                {
+                    var bindless = device.BindlessResources;
+                    setLayouts[BindlessResources.TextureSet] = bindless.NativeTextureLayout;
+                    setLayouts[BindlessResources.BufferSet] = bindless.NativeBufferLayout;
+                }
+                var pipelineLayoutCreateInfo = new VkPipelineLayoutCreateInfo
+                {
+                    sType = VkStructureType.PipelineLayoutCreateInfo,
+                    setLayoutCount = usesBindlessResources ? 3u : 1u,
+                    pSetLayouts = setLayouts
+                };
+                device.CheckResult(device.NativeDeviceApi.vkCreatePipelineLayout(device.NativeDevice, &pipelineLayoutCreateInfo, allocator: null, out nativeLayout));
             }
-            var pipelineLayoutCreateInfo = new VkPipelineLayoutCreateInfo
+            catch
             {
-                sType = VkStructureType.PipelineLayoutCreateInfo,
-                setLayoutCount = usesBindlessResources ? 3u : 1u,
-                pSetLayouts = setLayouts
-            };
-            device.CheckResult(device.NativeDeviceApi.vkCreatePipelineLayout(device.NativeDevice, &pipelineLayoutCreateInfo, allocator: null, out nativeLayout));
+                device.NativeDeviceApi.vkDestroyDescriptorSetLayout(device.NativeDevice, nativeDescriptorSetLayout, allocator: null);
+                nativeDescriptorSetLayout = VkDescriptorSetLayout.Null;
+                throw;
+            }
         }
 
         private unsafe VkPipelineShaderStageCreateInfo[] CreateShaderStages(PipelineStateDescription pipelineStateDescription)
@@ -431,28 +439,36 @@ namespace Stride.Graphics
             if (!device.SupportsScalarBlockLayout && GraphicsDevice.TightStructuredBuffers(shaderBytecode) is { } tightBuffers)
                 throw new NotSupportedException($"Vulkan: structured buffer(s) {tightBuffers} use Direct3D's tight layout (float3 elements, or a size that is not a multiple of 16), which needs the Vulkan scalarBlockLayout feature; this device doesn't support it.");
             device.CheckResult(device.NativeDeviceApi.vkCreateShaderModule(device.NativeDevice, shaderBytecode, allocator: null, out var shaderModule));
-
-            for (int i = 0; i < stages.Length; i++)
+            try
             {
-                var stage = stages[i];
-                if (!stage.Data.SequenceEqual(shaderBytecode))
-                    throw new InvalidOperationException("Vulkan: bytecode is expected to be the same for all stages");
-
-                if (stage.Stage == ShaderStage.Compute)
-                    isCompute = true;
-
-                // Freed by FreeShaderStages after pipeline creation
-                var entryPoint = (byte*)NativeMemory.Alloc((nuint)stage.EntryPoint.Length + 1);
-                stage.EntryPoint.AsSpan().CopyTo(new Span<byte>(entryPoint, stage.EntryPoint.Length));
-                entryPoint[stage.EntryPoint.Length] = 0;
-
-                nativeStages[i] = new VkPipelineShaderStageCreateInfo
+                for (int i = 0; i < stages.Length; i++)
                 {
-                    sType = VkStructureType.PipelineShaderStageCreateInfo,
-                    stage = VulkanConvertExtensions.Convert(stages[i].Stage),
-                    pName = entryPoint,
-                    module = shaderModule,
-                };
+                    var stage = stages[i];
+                    if (!stage.Data.SequenceEqual(shaderBytecode))
+                        throw new InvalidOperationException("Vulkan: bytecode is expected to be the same for all stages");
+
+                    if (stage.Stage == ShaderStage.Compute)
+                        isCompute = true;
+
+                    // Freed by FreeShaderStages after pipeline creation
+                    var entryPoint = (byte*)NativeMemory.Alloc((nuint)stage.EntryPoint.Length + 1);
+                    stage.EntryPoint.AsSpan().CopyTo(new Span<byte>(entryPoint, stage.EntryPoint.Length));
+                    entryPoint[stage.EntryPoint.Length] = 0;
+
+                    nativeStages[i] = new VkPipelineShaderStageCreateInfo
+                    {
+                        sType = VkStructureType.PipelineShaderStageCreateInfo,
+                        stage = VulkanConvertExtensions.Convert(stages[i].Stage),
+                        pName = entryPoint,
+                        module = shaderModule,
+                    };
+                }
+            }
+            catch
+            {
+                FreeShaderStages(nativeStages);
+                device.NativeDeviceApi.vkDestroyShaderModule(device.NativeDevice, shaderModule, allocator: null);
+                throw;
             }
 
             return nativeStages;
