@@ -37,7 +37,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         float3 SurfelTint(uint id)
         {
-            uint h = WangHash(id + 1u);
+            uint h = HashUint(id + 1u);
             return float3((h & 255u) / 255.0, ((h >> 8u) & 255u) / 255.0, ((h >> 16u) & 255u) / 255.0);
         }
 

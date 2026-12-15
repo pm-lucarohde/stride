@@ -42,7 +42,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint requested = max(asuint(w3.w), 1u);
             uint totalRequested = max(SurfelCounters[CounterRequestedRays], 1u);
             float scale = min(1.0, (float)SurfelRayBudget / (float)totalRequested);
-            uint rng = WangHash(idx * 747796405u + SurfelFrameIndex * 2891336453u + 17u);
+            uint rng = HashUint(idx * 747796405u + SurfelFrameIndex * 2891336453u + 17u);
             float scaled = (float)requested * scale;
             uint count = (uint)floor(scaled) + (Rand01(rng) < frac(scaled) ? 1u : 0u);
             if (w2.w < 1.0 && count == 0u)

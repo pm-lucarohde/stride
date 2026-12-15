@@ -89,7 +89,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
                     if (coverage < 0.35 && cell >= 0)
                     {
-                        uint rng = WangHash((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
+                        uint rng = HashUint((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
                         uint covQuant = (uint)clamp(coverage * 1023.0, 0.0, 1023.0);
                         uint tie = rng & 0x3FFu;
                         candidateKey = (covQuant << 18u) | (tie << 8u) | localIdx;

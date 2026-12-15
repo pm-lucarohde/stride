@@ -164,7 +164,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return weight;
         }
 
-        uint WangHash(uint seed)
+        uint HashUint(uint seed)
         {
             seed = (seed ^ 61u) ^ (seed >> 16u);
             seed *= 9u;
@@ -176,7 +176,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         float Rand01(inout uint rng)
         {
-            rng = WangHash(rng);
+            rng = HashUint(rng);
             return (float)(rng & 0x00FFFFFFu) / 16777216.0;
         }
     };
