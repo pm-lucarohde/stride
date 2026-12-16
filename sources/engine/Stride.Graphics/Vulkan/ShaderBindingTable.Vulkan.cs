@@ -128,32 +128,42 @@ public partial class ShaderBindingTable
     {
         var device = GraphicsDevice;
         var commandBuffer = device.NativeCopyCommandPools.Value.GetObject(device.CopyFence.GetCompletedValue());
-        var beginInfo = new VkCommandBufferBeginInfo { sType = VkStructureType.CommandBufferBeginInfo, flags = VkCommandBufferUsageFlags.OneTimeSubmit };
-        device.NativeDeviceApi.vkBeginCommandBuffer(commandBuffer, &beginInfo);
-
-        var uploadMemory = device.AllocateUploadBuffer(hostData.Length, out var uploadResource, out var uploadOffset, out var uploadLease);
+        var submitted = false;
         try
         {
-            fixed (byte* src = hostData)
-                MemoryUtilities.CopyWithAlignmentFallback((void*)uploadMemory, src, (uint)hostData.Length);
+            var beginInfo = new VkCommandBufferBeginInfo { sType = VkStructureType.CommandBufferBeginInfo, flags = VkCommandBufferUsageFlags.OneTimeSubmit };
+            device.CheckResult(device.NativeDeviceApi.vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
-            PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
-                PipelineBarriers.BufferBarrier(uploadResource, VkPipelineStageFlags.Host, VkAccessFlags.HostWrite, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferRead, (ulong)uploadOffset, (ulong)hostData.Length)]);
+            var uploadMemory = device.AllocateUploadBuffer(hostData.Length, out var uploadResource, out var uploadOffset, out var uploadLease);
+            try
+            {
+                fixed (byte* src = hostData)
+                    MemoryUtilities.CopyWithAlignmentFallback((void*)uploadMemory, src, (uint)hostData.Length);
 
-            var bufferCopy = new VkBufferCopy { srcOffset = (uint)uploadOffset, dstOffset = 0, size = (uint)hostData.Length };
-            device.NativeDeviceApi.vkCmdCopyBuffer(commandBuffer, uploadResource, NativeBuffer, 1, &bufferCopy);
+                PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
+                    PipelineBarriers.BufferBarrier(uploadResource, VkPipelineStageFlags.Host, VkAccessFlags.HostWrite, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferRead, (ulong)uploadOffset, (ulong)hostData.Length)]);
 
-            PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
-                PipelineBarriers.BufferBarrier(NativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, VkPipelineStageFlags.RayTracingShaderKHR, VkAccessFlags.ShaderRead)]);
+                var bufferCopy = new VkBufferCopy { srcOffset = (uint)uploadOffset, dstOffset = 0, size = (uint)hostData.Length };
+                device.NativeDeviceApi.vkCmdCopyBuffer(commandBuffer, uploadResource, NativeBuffer, 1, &bufferCopy);
 
-            device.CheckResult(device.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
-            var copyFenceValue = device.ExecuteAndWaitCopyQueueGPU(commandBuffer);
-            device.NativeCopyCommandPools.Value.RecycleObject(copyFenceValue, commandBuffer);
+                PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
+                    PipelineBarriers.BufferBarrier(NativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, VkPipelineStageFlags.RayTracingShaderKHR, VkAccessFlags.ShaderRead)]);
+
+                device.CheckResult(device.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
+                submitted = true;
+                var copyFenceValue = device.ExecuteAndWaitCopyQueueGPU(commandBuffer);
+                device.NativeCopyCommandPools.Value.RecycleObject(copyFenceValue, commandBuffer);
+            }
+            finally
+            {
+                if (uploadLease != null)
+                    device.ReleaseUploadBuffer(uploadLease);
+            }
         }
         finally
         {
-            if (uploadLease != null)
-                device.ReleaseUploadBuffer(uploadLease);
+            if (!submitted)
+                device.NativeCopyCommandPools.Value.RecycleObject(0, commandBuffer);
         }
     }
 

@@ -2165,6 +2165,7 @@ namespace Stride.Graphics
         protected internal override void OnDestroyed(bool immediately = false)
         {
             GraphicsDevice.WaitIdle();
+            DestroyTransientQueryPools();
 
             if (descriptorPool != VkDescriptorPool.Null)
             {
@@ -2175,6 +2176,17 @@ namespace Stride.Graphics
             CommandBufferPool.Dispose();
 
             base.OnDestroyed(immediately);
+        }
+
+        private unsafe void DestroyTransientQueryPools()
+        {
+            if (currentCommandList.TransientQueryPools is null)
+                return;
+            foreach (var queryPool in currentCommandList.TransientQueryPools)
+                GraphicsDevice.NativeDeviceApi.vkDestroyQueryPool(GraphicsDevice.NativeDevice, queryPool, null);
+            currentCommandList.TransientQueryPools.Clear();
+            GraphicsDevice.TransientQueryPoolLists.Release(currentCommandList.TransientQueryPools);
+            currentCommandList.TransientQueryPools = null;
         }
 
         private unsafe void EnsureRenderPass()
