@@ -53,7 +53,15 @@ public sealed partial class BindlessResources
         {
             ObjectDisposedException.ThrowIf(destroyed, this);
             var index = textures.Allocate("texture");
-            WriteTextureImpl(index, texture);
+            try
+            {
+                WriteTextureImpl(index, texture);
+            }
+            catch
+            {
+                textures.Unallocate(index);
+                throw;
+            }
             return index;
         }
     }
@@ -78,7 +86,15 @@ public sealed partial class BindlessResources
         {
             ObjectDisposedException.ThrowIf(destroyed, this);
             var index = buffers.Allocate("buffer");
-            WriteBufferImpl(index, buffer);
+            try
+            {
+                WriteBufferImpl(index, buffer);
+            }
+            catch
+            {
+                buffers.Unallocate(index);
+                throw;
+            }
             return index;
         }
     }
@@ -167,6 +183,13 @@ public sealed partial class BindlessResources
                 throw new InvalidOperationException($"The bindless {kind} table is full ({Capacity} entries): remove the entries that are no longer read.");
             used.Add(index);
             return index;
+        }
+
+        // Takes back an index no caller got, so no recorded frame can read it
+        public void Unallocate(int index)
+        {
+            used.Remove(index);
+            free.Push(index);
         }
 
         public void Free(int index, ulong frameFence, string paramName)
