@@ -18,6 +18,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         mixin StrideEffectBase;
         mixin SurfelPrepassOutput;
+        // Alpha-tested materials run their surface, as the depth prepass does, to discard what they cut away
+        ShaderSource pixelStageSurfaceShaders = MaterialKeys.PixelStageSurfaceShaders;
+        if (MaterialKeys.UsePixelShaderWithDepthPass && pixelStageSurfaceShaders != null)
+        {
+            mixin MaterialSurfacePixelStageCompositor;
+            mixin compose materialPixelStage = (pixelStageSurfaceShaders);
+            mixin compose streamInitializerPixelStage = MaterialKeys.PixelStageStreamInitializer;
+            mixin SurfelPrepassAlphaDiscard;
+        }
         if (SurfelPrepassKeys.HasBoneTransforms)
         {
             mixin SurfelPrepassSkinned;

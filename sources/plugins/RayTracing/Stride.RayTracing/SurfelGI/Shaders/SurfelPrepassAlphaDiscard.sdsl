@@ -1,0 +1,17 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Discards the pixels an alpha-tested material cuts away before the light prepass writes them.</summary>
+    shader SurfelPrepassAlphaDiscard : SurfelPrepassOutput, ShadingBase, MaterialPixelStream, MaterialPixelShadingStream, NormalUpdate
+    {
+        override stage void PSMain()
+        {
+            GenerateNormal_PS();
+            this.Shading();
+            clip(streams.shadingColorAlpha - streams.matAlphaDiscard);
+            base.PSMain();
+        }
+    };
+}
