@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System.Linq;
 using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Rendering.Materials.ComputeColors;
@@ -13,6 +14,7 @@ namespace Stride.Rendering.RayTracing.Tests;
 public class LightSurfelGITest : RayTracingGameTestBase
 {
     private static readonly Color3 Sky = new(0.2f, 0.2f, 0.2f);
+    private static readonly Vector3 Offset = new(-3.5f, -3.5f, 0);
 
     private readonly bool withLight;
 
@@ -34,7 +36,9 @@ public class LightSurfelGITest : RayTracingGameTestBase
         settings.ProbesPerFrame = 192;
         settings.ProbeHysteresis = 0;
         AddAmbientLight(Sky);
-        AddPlane(Vector3.Zero, 1, new ComputeColor(Color4.White));
+        // Camera and plane move to negative x and y, so every probe around the plane has negative cells
+        TestScene.Entities.First(e => e.Get<CameraComponent>() is not null).Transform.Position += Offset;
+        AddPlane(Offset, 1, new ComputeColor(Color4.White));
         if (withLight)
             TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1 } });
     }

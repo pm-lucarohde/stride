@@ -35,9 +35,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return ProbeSpacing * (float)(1 << level);
         }
 
+        // Vulkan leaves integer % undefined for negative operands, so this floors a float quotient instead
         int3 PositiveModulo(int3 value, int3 modulus)
         {
-            return ((value % modulus) + modulus) % modulus;
+            return value - modulus * int3(floor((float3(value) + 0.5) / float3(modulus)));
         }
 
         int ProbeIndex(int level, int3 cell)
