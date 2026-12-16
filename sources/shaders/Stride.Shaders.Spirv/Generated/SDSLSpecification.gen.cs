@@ -696,6 +696,7 @@ public static partial class Specification
         FunctionParameterDefaultValueSDSL = 8040,
         ShaderConstantSDSL = 8060,
         PatchConstantFuncSDSL = 8070,
+        RayQueryFlagsSDSL = 8080,
     }
 
     public enum BuiltIn

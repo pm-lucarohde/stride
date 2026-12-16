@@ -636,6 +636,14 @@
             "enumerant": "PatchConstantFuncSDSL",
             "value": 8070,
             "version": "1.0"
+          },
+          {
+            "enumerant": "RayQueryFlagsSDSL",
+            "value": 8080,
+            "parameters": [
+              { "kind": "LiteralInteger", "name": "Flags" }
+            ],
+            "version": "1.0"
           }
         ]
     },

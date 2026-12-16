@@ -197,6 +197,23 @@ internal static class ReadWriteAnalyzer
                 if (analysisResult.Resources.TryGetValue(baseId, out var resourceInfo3))
                     resourceInfo3.UsedThisStage = true;
             }
+            else if (i.Op is Op.OpRayQueryInitializeKHR or Op.OpRayQueryTerminateKHR or Op.OpRayQueryGenerateIntersectionKHR or Op.OpRayQueryConfirmIntersectionKHR
+                or Op.OpRayQueryProceedKHR or Op.OpRayQueryGetIntersectionTypeKHR or Op.OpRayQueryGetRayTMinKHR or Op.OpRayQueryGetRayFlagsKHR
+                or Op.OpRayQueryGetIntersectionTKHR or Op.OpRayQueryGetIntersectionInstanceCustomIndexKHR or Op.OpRayQueryGetIntersectionInstanceIdKHR
+                or Op.OpRayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetKHR or Op.OpRayQueryGetIntersectionGeometryIndexKHR
+                or Op.OpRayQueryGetIntersectionPrimitiveIndexKHR or Op.OpRayQueryGetIntersectionBarycentricsKHR or Op.OpRayQueryGetIntersectionFrontFaceKHR
+                or Op.OpRayQueryGetIntersectionCandidateAABBOpaqueKHR or Op.OpRayQueryGetIntersectionObjectRayDirectionKHR
+                or Op.OpRayQueryGetIntersectionObjectRayOriginKHR or Op.OpRayQueryGetWorldRayDirectionKHR or Op.OpRayQueryGetWorldRayOriginKHR
+                or Op.OpRayQueryGetIntersectionObjectToWorldKHR or Op.OpRayQueryGetIntersectionWorldToObjectKHR)
+            {
+                // Void ray query ops take the pointer at word 1; value-returning ops take it at word 3
+                var pointer = i.Op is Op.OpRayQueryInitializeKHR or Op.OpRayQueryTerminateKHR or Op.OpRayQueryGenerateIntersectionKHR or Op.OpRayQueryConfirmIntersectionKHR
+                    ? i.Words[1]
+                    : i.Words[3];
+                var baseId = accessChainBases.TryGetValue(pointer, out var rqBase) ? rqBase.Base : pointer;
+                if (variables.TryGetValue(baseId, out var variableInfo4))
+                    MarkVariableUsed(variableInfo4);
+            }
             else if (i.Op == Op.OpStreamsSDSL && new OpStreamsSDSL(i) is { } streamsInstruction)
             {
                 streamsInstructionIds.Add(streamsInstruction.ResultId, StreamsKindSDSL.Streams);

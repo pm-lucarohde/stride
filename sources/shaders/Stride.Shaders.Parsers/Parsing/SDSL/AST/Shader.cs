@@ -404,6 +404,8 @@ public partial class ShaderClass(Identifier name, TextLocation info) : ShaderDec
         var variables = new List<(Symbol Symbol, VariableFlagsMask Flags)>();
         var methods = new List<(Symbol Symbol, FunctionFlagsMask Flags)>();
         var methodsDefaultParameters = new Dictionary<int, MethodSymbolDefaultParameters>();
+        var rayQueryVariableFlags = new Dictionary<int, uint>();
+        var rayQueryParamFlags = new Dictionary<(int FunctionId, int ParamIndex), uint>();
         var structTypes = new List<(StructuredType Type, int ImportedId)>();
 
         // Build full inheritance list
@@ -455,6 +457,16 @@ public partial class ShaderClass(Identifier name, TextLocation info) : ShaderDec
                         defaultExprs[j] = ConstantExpression.ParseFromBuffer(defaultIds[j], shaderBuffers.Context.GetBuffer(), shaderBuffers.Context);
                     methodsDefaultParameters.Add(target, new(defaultExprs));
                 }
+                else if (span.Length >= 4 && span[2] == (int)Decoration.RayQueryFlagsSDSL)
+                {
+                    rayQueryVariableFlags[span[1]] = (uint)span[3];
+                }
+            }
+            else if (i.Op == Op.OpMemberDecorate)
+            {
+                var span = i.Words;
+                if (span.Length >= 5 && span[3] == (int)Decoration.RayQueryFlagsSDSL)
+                    rayQueryParamFlags[(span[1], span[2])] = (uint)span[4];
             }
             if (i.Op == Op.OpDecorateString && (OpDecorateString)i is
             {
@@ -481,6 +493,8 @@ public partial class ShaderClass(Identifier name, TextLocation info) : ShaderDec
                 if (!shaderBuffers.Context.Names.TryGetValue(variable.ResultId, out var variableName))
                     variableName = $"_{variable.ResultId}";
                 var variableType = shaderBuffers.Context.ReverseTypes[variable.ResultType];
+                if (rayQueryVariableFlags.TryGetValue(variable.ResultId, out var rqFlags) && variableType is PointerType { BaseType: RayQueryType } rqPtr)
+                    variableType = rqPtr with { BaseType = new RayQueryType(rqFlags) };
 
                 var sid = new SymbolID(variableName, SymbolKind.Variable, variable.Flags.HasFlag(VariableFlagsMask.Stream) ? Storage.Stream : 0, IsStage: (variable.Flags & VariableFlagsMask.Stage) != 0);
                 variables.Add((new(sid, variableType, 0, OwnerType: shaderType), variable.Flags));
@@ -500,6 +514,21 @@ public partial class ShaderClass(Identifier name, TextLocation info) : ShaderDec
                 OpFunction functionInstruction = instruction;
                 var functionName = shaderBuffers.Context.Names[functionInstruction.ResultId];
                 var functionType = shaderBuffers.Context.ReverseTypes[functionInstruction.FunctionType];
+                if (functionType is FunctionType ft && rayQueryParamFlags.Count > 0)
+                {
+                    List<FunctionParameter>? updatedParams = null;
+                    for (int p = 0; p < ft.ParameterTypes.Count; p++)
+                    {
+                        if (rayQueryParamFlags.TryGetValue((functionInstruction.ResultId, p), out var rqFlags)
+                            && ft.ParameterTypes[p].Type is PointerType { BaseType: RayQueryType } rqPtr)
+                        {
+                            updatedParams ??= [.. ft.ParameterTypes];
+                            updatedParams[p] = updatedParams[p] with { Type = rqPtr with { BaseType = new RayQueryType(rqFlags) } };
+                        }
+                    }
+                    if (updatedParams is not null)
+                        functionType = new FunctionType(ft.ReturnType, updatedParams);
+                }
 
                 var sid = new SymbolID(functionName, SymbolKind.Method, IsStage: (functionFlags & FunctionFlagsMask.Stage) != 0);
                 MethodSymbolDefaultParameters? methodDefaultParameters = methodsDefaultParameters.TryGetValue(functionInstruction.ResultId, out var methodDefaultParametersValue)

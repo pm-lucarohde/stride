@@ -389,6 +389,9 @@ public partial class SpirvBuilder
         if (castType == valueType)
             return 0;
 
+        if (castType is RayQueryType || valueType is RayQueryType)
+            return int.MaxValue;
+
         if (castType is AnyStructType)
             return valueType is StructType ? 0 : int.MaxValue;
 

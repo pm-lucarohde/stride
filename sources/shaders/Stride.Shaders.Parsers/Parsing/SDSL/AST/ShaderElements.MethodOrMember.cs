@@ -464,6 +464,9 @@ public sealed partial class ShaderMember(
         if (pointerType.BaseType is MatrixType or ArrayType { BaseType: MatrixType } && TypeModifier is TypeModifier.RowMajor or TypeModifier.ColumnMajor)
             context.Add(new OpDecorate(variable, TypeModifier == TypeModifier.RowMajor ? Specification.Decoration.ColMajor : Specification.Decoration.RowMajor, []));
 
+        if (pointerType.BaseType is RayQueryType { Flags: not 0 } rayQuery)
+            context.Add(new OpDecorate(variable, Specification.Decoration.RayQueryFlagsSDSL, [(int)rayQuery.Flags]));
+
         RGroup.DecorateVariableLinkInfo(table, shader, context, Info, Name, Attributes, variable);
     }
 
@@ -601,6 +604,8 @@ public partial class ShaderMethod(
                 // but this is not valid so we'll need to make sure to remove that after the ShaderMixer
                 context.Add(new OpMemberDecorateString(function.Id, index, Specification.Decoration.UserSemantic, arg.Semantic));
             }
+            if (ftype.ParameterTypes[index].Type is PointerType { BaseType: RayQueryType { Flags: not 0 } paramRayQuery })
+                context.Add(new OpMemberDecorate(function.Id, index, Specification.Decoration.RayQueryFlagsSDSL, [(int)paramRayQuery.Flags]));
         }
 
         overriddenMethod = null;
