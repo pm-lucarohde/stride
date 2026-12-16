@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.ComponentModel;
 using Stride.Core;
 using Stride.Core.Annotations;
@@ -29,13 +30,14 @@ public enum SurfelGIQuality
 public class SurfelGISettings
 {
     private SurfelGIQuality quality = SurfelGIQuality.Medium;
+    private bool applyingPreset;
 
     /// <summary>Gets or sets a value indicating whether surfel GI traces and lights the scene.</summary>
     [DataMember(0)]
     [DefaultValue(true)]
     public bool Enabled { get; set; } = true;
 
-    /// <summary>Gets or sets the quality preset; assigning a non-custom preset updates the budget properties.</summary>
+    /// <summary>Gets or sets the quality preset; a preset sets the budget properties, and a budget it doesn't give makes it Custom.</summary>
     [DataMember(2)]
     [DefaultValue(SurfelGIQuality.Medium)]
     public SurfelGIQuality Quality
@@ -62,19 +64,19 @@ public class SurfelGISettings
 
     /// <summary>Gets or sets the number of probes along each axis of a level.</summary>
     [DataMember(20)]
-    public Int3 ProbeGridSize { get; set; } = new(24, 12, 24);
+    public Int3 ProbeGridSize { get; set => SetBudget(ref field, value); } = new(24, 12, 24);
 
     /// <summary>Gets or sets the number of levels, from 1 to 4.</summary>
     [DataMember(30)]
     [DataMemberRange(1, 4, 1, 1, 0)]
     [DefaultValue(3)]
-    public int ProbeLevels { get; set; } = 3;
+    public int ProbeLevels { get; set => SetBudget(ref field, value); } = 3;
 
     /// <summary>Gets or sets the number of probes that trace their rays each frame.</summary>
     [DataMember(40)]
     [DataMemberRange(64, 0)]
     [DefaultValue(1024)]
-    public int ProbesPerFrame { get; set; } = 1024;
+    public int ProbesPerFrame { get; set => SetBudget(ref field, value); } = 1024;
 
     /// <summary>Gets or sets how far the rays of the probes go, in world units.</summary>
     [DataMember(50)]
@@ -91,19 +93,19 @@ public class SurfelGISettings
     [DataMember(70)]
     [DataMemberRange(256, 262144, 256, 4096, 0)]
     [DefaultValue(131072)]
-    public int MaxSurfels { get; set; } = 131072;
+    public int MaxSurfels { get; set => SetBudget(ref field, value); } = 131072;
 
     /// <summary>Gets or sets the global ray budget traced for surfels each frame.</summary>
     [DataMember(80)]
     [DataMemberRange(256, 524288, 256, 4096, 0)]
     [DefaultValue(131072)]
-    public int SurfelRayBudget { get; set; } = 131072;
+    public int SurfelRayBudget { get; set => SetBudget(ref field, value); } = 131072;
 
     /// <summary>Gets or sets the maximum trace distance for surfel short rays before falling back to probes, in world units.</summary>
     [DataMember(90)]
     [DataMemberRange(1.0, 200.0, 1.0, 5.0, 1)]
     [DefaultValue(20.0f)]
-    public float SurfelRayLength { get; set; } = 20.0f;
+    public float SurfelRayLength { get; set => SetBudget(ref field, value); } = 20.0f;
 
     /// <summary>Gets or sets the cell size of the uniform surfel spatial grid around the camera, in world units.</summary>
     [DataMember(100)]
@@ -127,6 +129,29 @@ public class SurfelGISettings
     public void ApplyPreset(SurfelGIQuality preset)
     {
         quality = preset;
+        applyingPreset = true;
+        try
+        {
+            ApplyPresetBudgets(preset);
+        }
+        finally
+        {
+            applyingPreset = false;
+        }
+    }
+
+    // A value that differs from the current one switches to Custom, so loading the saved values of a preset keeps it
+    private void SetBudget<T>(ref T field, T value) where T : IEquatable<T>
+    {
+        if (field.Equals(value))
+            return;
+        field = value;
+        if (!applyingPreset)
+            quality = SurfelGIQuality.Custom;
+    }
+
+    private void ApplyPresetBudgets(SurfelGIQuality preset)
+    {
         switch (preset)
         {
             case SurfelGIQuality.Low:
