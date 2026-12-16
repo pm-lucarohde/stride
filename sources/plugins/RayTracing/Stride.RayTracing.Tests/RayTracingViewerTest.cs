@@ -183,10 +183,12 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     [SkippableFact]
     public void ViewerShowsTheSceneInEveryView()
     {
-        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "The realistic scene runs only when STRIDE_TESTS_GPU is set.");
+        Skip.If(!ForceInteractiveMode && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "The realistic scene runs only when STRIDE_TESTS_GPU is set.");
         var game = new RayTracingViewerTest();
         RunGameTest(game);
         Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+        if (ForceInteractiveMode)
+            return;
 
         Assert.Equal(CaptureCount, game.captures.Count);
         foreach (var (name, pixels) in game.captures)
