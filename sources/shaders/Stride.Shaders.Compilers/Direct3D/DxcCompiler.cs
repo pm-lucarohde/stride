@@ -22,10 +22,9 @@ namespace Stride.Shaders.Compiler.Direct3D;
 /// <summary>Compiles SM 6.5 HLSL stages and DXR libraries (<c>lib_6_5</c>) to signed DXIL via <c>dxcompiler.dll</c>.</summary>
 internal static unsafe class DxcCompiler
 {
-    private static readonly Guid ClsidDxcUtils = new("6245d6af-66e0-48fd-80b4-4d271796748c");
     private static readonly Guid ClsidDxcCompiler = new("73e22d93-e6ce-47f3-b5bf-f0664f39c1b0");
     private static readonly Lock LoadLock = new();
-    private static delegate* unmanaged<Guid*, Guid*, void**, int> createInstance;
+    private static nint createInstancePtr;
     private static string? loadError;
 
     /// <summary>Compiles a single SM 6.5 HLSL stage (such as inline ray query or bindless compute) to DXIL.</summary>
@@ -55,13 +54,12 @@ internal static unsafe class DxcCompiler
     private static byte[]? CompileCore(string hlslSource, string? entryPoint, string targetProfile,
                                        EffectCompilerParameters effectParameters, string? sourceName, ILogger log)
     {
-        if (!EnsureLoaded(out var error))
+        if (!EnsureLoaded(out var createInstance, out var error))
         {
             log.Error(error);
             return null;
         }
 
-        IDxcUtils* utils = null;
         IDxcCompiler3* compiler = null;
         IDxcResult* result = null;
         IDxcBlobUtf8* errors = null;
@@ -69,7 +67,7 @@ internal static unsafe class DxcCompiler
         var utf8 = Encoding.UTF8.GetBytes(hlslSource);
 
         // The HLSL comes from SPIRV-Cross, so its literal shifts warn without anything a user could change
-        var args = new List<string>(11) { "-T", targetProfile, "-HV", "2021", "-Wno-ambig-lit-shift" };
+        var args = new List<string>(12) { "-T", targetProfile, "-HV", "2021", "-Wno-ambig-lit-shift" };
         if (!string.IsNullOrEmpty(entryPoint))
         {
             args.Add("-E");
@@ -82,6 +80,7 @@ internal static unsafe class DxcCompiler
         if (effectParameters.Debug)
         {
             args.Add("-Zi");
+            args.Add("-Qembed_debug");
             args.Add("-Od");
         }
         else
@@ -94,18 +93,9 @@ internal static unsafe class DxcCompiler
         var argPtrs = new nint[args.Count];
         try
         {
-            var clsidUtils = ClsidDxcUtils;
-            var iidUtils = IDxcUtils.Guid;
-            var hr = createInstance(&clsidUtils, &iidUtils, (void**)&utils);
-            if (hr < 0 || utils is null)
-            {
-                log.Error($"DxcCreateInstance(IDxcUtils) failed with HRESULT 0x{hr:X8}.");
-                return null;
-            }
-
             var clsidComp = ClsidDxcCompiler;
             var iidComp = IDxcCompiler3.Guid;
-            hr = createInstance(&clsidComp, &iidComp, (void**)&compiler);
+            var hr = createInstance(&clsidComp, &iidComp, (void**)&compiler);
             if (hr < 0 || compiler is null)
             {
                 log.Error($"DxcCreateInstance(IDxcCompiler3) failed with HRESULT 0x{hr:X8}.");
@@ -175,26 +165,30 @@ internal static unsafe class DxcCompiler
             if (errors is not null) errors->Release();
             if (result is not null) result->Release();
             if (compiler is not null) compiler->Release();
-            if (utils is not null) utils->Release();
         }
     }
 
-    private static bool EnsureLoaded(out string error)
+    private static bool EnsureLoaded(out delegate* unmanaged<Guid*, Guid*, void**, int> createInstance, out string error)
     {
-        if (createInstance != null)
+        var ptr = Volatile.Read(ref createInstancePtr);
+        if (ptr != 0)
         {
+            createInstance = (delegate* unmanaged<Guid*, Guid*, void**, int>)ptr;
             error = string.Empty;
             return true;
         }
         lock (LoadLock)
         {
-            if (createInstance != null)
+            ptr = Volatile.Read(ref createInstancePtr);
+            if (ptr != 0)
             {
+                createInstance = (delegate* unmanaged<Guid*, Guid*, void**, int>)ptr;
                 error = string.Empty;
                 return true;
             }
             if (loadError is not null)
             {
+                createInstance = null;
                 error = loadError;
                 return false;
             }
@@ -202,6 +196,7 @@ internal static unsafe class DxcCompiler
             if (!OperatingSystem.IsWindows())
             {
                 loadError = "Direct3D 12 ray tracing / bindless DXC compilation requires Windows (dxcompiler.dll and dxil.dll).";
+                createInstance = null;
                 error = loadError;
                 return false;
             }
@@ -210,22 +205,40 @@ internal static unsafe class DxcCompiler
             if (directory is null)
             {
                 loadError = "Could not find dxcompiler.dll and dxil.dll: set STRIDE_DXC_DIR to their folder, put them next to the application, or install the Windows SDK.";
+                createInstance = null;
                 error = loadError;
                 return false;
             }
 
-            // Load dxil.dll from the same directory first so dxcompiler.dll signs the emitted DXIL container
-            NativeLibrary.Load(Path.Combine(directory, "dxil.dll"));
-            var dxcompiler = NativeLibrary.Load(Path.Combine(directory, "dxcompiler.dll"));
-            createInstance = (delegate* unmanaged<Guid*, Guid*, void**, int>)NativeLibrary.GetExport(dxcompiler, "DxcCreateInstance");
-            error = string.Empty;
-            return true;
+            try
+            {
+                // Load dxil.dll from the same directory first so dxcompiler.dll signs the emitted DXIL container
+                NativeLibrary.Load(Path.Combine(directory, "dxil.dll"));
+                var dxcompiler = NativeLibrary.Load(Path.Combine(directory, "dxcompiler.dll"));
+                var export = NativeLibrary.GetExport(dxcompiler, "DxcCreateInstance");
+                Volatile.Write(ref createInstancePtr, export);
+                createInstance = (delegate* unmanaged<Guid*, Guid*, void**, int>)export;
+                error = string.Empty;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                loadError = $"Failed to load DXC from '{directory}': {ex.Message}";
+                createInstance = null;
+                error = loadError;
+                return false;
+            }
         }
     }
 
     private static string? FindDxcDirectory()
     {
-        var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+        var arch = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => "arm64",
+            Architecture.X86 => "x86",
+            _ => "x64",
+        };
         var rid = $"win-{arch}";
 
         var candidates = new List<string?>
