@@ -314,8 +314,11 @@ namespace Stride.Graphics
         private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
         {
             FlushResourceBarriers();
-            EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, BarrierMapping.ToEnhancedSync(syncBefore, accessBefore), BarrierMapping.ToEnhancedSync(syncAfter, accessAfter),
-                                           BarrierMapping.ToEnhancedAccess(accessBefore), BarrierMapping.ToEnhancedAccess(accessAfter));
+            var nativeSyncBefore = BarrierMapping.ToEnhancedSync(syncBefore, accessBefore);
+            var nativeSyncAfter = BarrierMapping.ToEnhancedSync(syncAfter, accessAfter);
+            var nativeAccessBefore = nativeSyncBefore == D3D12BarrierSync.None ? D3D12BarrierAccess.NoAccess : BarrierMapping.ToEnhancedAccess(accessBefore);
+            var nativeAccessAfter = nativeSyncAfter == D3D12BarrierSync.None ? D3D12BarrierAccess.NoAccess : BarrierMapping.ToEnhancedAccess(accessAfter);
+            EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, nativeSyncBefore, nativeSyncAfter, nativeAccessBefore, nativeAccessAfter);
         }
 
         // Orders an acceleration structure command after earlier builds, copies, scratch writes and shader reads

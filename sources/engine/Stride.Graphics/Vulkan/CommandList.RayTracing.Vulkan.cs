@@ -172,8 +172,9 @@ namespace Stride.Graphics
             var hasPipeline = (GraphicsDevice.GpuRayTracing.Support & RayTracingSupport.Pipeline) != 0;
             var srcStages = BarrierMapping.ToVkPipelineStageFlags(syncBefore, accessBefore, shaderStages, hasAs, hasPipeline);
             var dstStages = BarrierMapping.ToVkPipelineStageFlags(syncAfter, accessAfter, shaderStages, hasAs, hasPipeline);
-            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(srcStages, BarrierMapping.ToVkAccessFlags(accessBefore, hasAs),
-                                                                     dstStages, BarrierMapping.ToVkAccessFlags(accessAfter, hasAs)));
+            var srcAccess = srcStages == VkPipelineStageFlags.None ? VkAccessFlags.None : BarrierMapping.ToVkAccessFlags(accessBefore, hasAs);
+            var dstAccess = dstStages == VkPipelineStageFlags.None ? VkAccessFlags.None : BarrierMapping.ToVkAccessFlags(accessAfter, hasAs);
+            pendingMemoryBarriers.Add(PipelineBarriers.MemoryBarrier(srcStages, srcAccess, dstStages, dstAccess));
         }
 
         /// <summary>
