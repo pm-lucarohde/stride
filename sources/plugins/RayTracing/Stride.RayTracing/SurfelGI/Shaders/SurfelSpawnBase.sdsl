@@ -62,8 +62,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     {
                         uint2 header = GridHeaders[cell];
                         uint count = min(header.y, CellScanLimit);
-                        // A cell with 48 surfels gets no more, whatever its coverage
-                        cellFull = header.y >= 48u;
+                        // A cell the grid already thins gets no more surfels, whatever its coverage
+                        cellFull = header.y >= CellReadLimit;
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;

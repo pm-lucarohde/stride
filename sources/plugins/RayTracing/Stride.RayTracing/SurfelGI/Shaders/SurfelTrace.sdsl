@@ -33,13 +33,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (slot >= MaxGridEntries)
                     break;
                 uint sIdx = GridSurfels[slot];
-                if (SkipInFullCell(sIdx, header.y, 32u))
-                    continue;
                 uint sOff = sIdx * 4u;
+                float4 sw0 = SurfelStates[sOff];
+                float3 delta = hitPos - sw0.xyz;
+                if (dot(delta, delta) >= sw0.w * sw0.w * 2.25)
+                    continue;
                 float4 sw2 = SurfelStates[sOff + 2u];
                 if (sw2.w <= 0.0)
                     continue;
-                float4 sw0 = SurfelStates[sOff];
                 float4 sw1 = SurfelStates[sOff + 1u];
                 float w = EvaluateSurfelWeight(hitPos, hitNormal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
                 if (w > 0.0)
