@@ -20,6 +20,7 @@ public sealed partial class BindlessResources
     /// <summary>Throws when the backend can't describe the whole buffer in one table entry.</summary>
     partial void CheckBufferSize(Buffer buffer);
     private readonly Lock writeLock = new();
+    private bool destroyed;
 
     internal BindlessResources(GraphicsDevice device)
     {
@@ -50,6 +51,7 @@ public sealed partial class BindlessResources
 
         lock (writeLock)
         {
+            ObjectDisposedException.ThrowIf(destroyed, this);
             var index = textures.Allocate("texture");
             WriteTextureImpl(index, texture);
             return index;
@@ -74,6 +76,7 @@ public sealed partial class BindlessResources
 
         lock (writeLock)
         {
+            ObjectDisposedException.ThrowIf(destroyed, this);
             var index = buffers.Allocate("buffer");
             WriteBufferImpl(index, buffer);
             return index;
@@ -97,6 +100,8 @@ public sealed partial class BindlessResources
     {
         lock (writeLock)
         {
+            if (destroyed)
+                return;
             textures.Release(completedFrameFence);
             buffers.Release(completedFrameFence);
         }
@@ -106,13 +111,22 @@ public sealed partial class BindlessResources
     internal void Destroy()
     {
         lock (writeLock)
+        {
+            if (destroyed)
+                return;
+            destroyed = true;
             DestroyImpl();
+        }
     }
 
     private void Remove(Table table, int index, string paramName)
     {
         lock (writeLock)
+        {
+            if (destroyed)
+                return;
             table.Free(index, GetNextFrameFenceImpl(), paramName);
+        }
     }
 
     private void CheckDevice(GraphicsResource resource)

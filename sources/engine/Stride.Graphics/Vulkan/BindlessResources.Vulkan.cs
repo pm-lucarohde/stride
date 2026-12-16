@@ -144,6 +144,8 @@ public sealed unsafe partial class BindlessResources
 
     private partial void DestroyImpl()
     {
+        NativeTextureSet = VkDescriptorSet.Null;
+        NativeBufferSet = VkDescriptorSet.Null;
         if (nativePool != VkDescriptorPool.Null)
         {
             GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorPool(GraphicsDevice.NativeDevice, nativePool, null);
