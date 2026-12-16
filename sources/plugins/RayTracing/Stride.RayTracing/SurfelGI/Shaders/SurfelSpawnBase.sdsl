@@ -56,11 +56,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     radius = clamp(camDist * SurfelScreenRadius, 0.05, 4.0);
 
                     float coverage = 0.0;
+                    bool cellFull = false;
                     int cell = WorldToGridCell(worldPos);
                     if (cell >= 0)
                     {
                         uint2 header = GridHeaders[cell];
                         uint count = min(header.y, 48u);
+                        // Readers take the first 48 surfels of a cell: a full cell gets no more, whatever its coverage
+                        cellFull = header.y >= 48u;
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;
@@ -87,7 +90,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         }
                     }
 
-                    if (coverage < 0.35 && cell >= 0)
+                    if (coverage < 0.35 && cell >= 0 && !cellFull)
                     {
                         uint rng = HashUint((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
                         uint covQuant = (uint)clamp(coverage * 1023.0, 0.0, 1023.0);
