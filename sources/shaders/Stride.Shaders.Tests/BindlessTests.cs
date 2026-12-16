@@ -229,6 +229,28 @@ public class BindlessTests : IDisposable
         Assert.Contains("SDSL0327", log);
     }
 
+    [Fact]
+    public void NonUniformResourceIndexOfAFloatReportsSDSL0324()
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "BindlessFloatIndex.sdsl"), """
+            shader BindlessFloatIndex
+            {
+                Texture2D Textures[];
+                RWStructuredBuffer<float> Output;
+                [numthreads(1, 1, 1)]
+                void CSMain()
+                {
+                    Output[0] = NonUniformResourceIndex(1.5);
+                }
+            }
+            """);
+
+        var (ok, log, _, _) = MixCore("BindlessFloatIndex");
+        Assert.False(ok);
+        Assert.Contains("SDSL0324", log);
+        Assert.DoesNotContain("SDSL0327", log);
+    }
+
     private static List<string> VariablesInSet(string disassembly, int set)
         => Regex.Matches(disassembly, $@"OpDecorate %BindlessTables_(\w+?)(\[\d+\])? DescriptorSet {set}\b").Select(m => m.Groups[1].Value).ToList();
 

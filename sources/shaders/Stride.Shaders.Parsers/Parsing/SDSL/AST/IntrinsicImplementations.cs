@@ -620,7 +620,7 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     public override SpirvValue CompileNonUniformResourceIndex(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue index, TextLocation location = default)
     {
         if (functionType.ReturnType is not ScalarType { Type: Scalar.Int or Scalar.UInt })
-            table.AddError(new(location, string.Format(SDSLErrorMessages.SDSL0327, functionType.ReturnType, "NonUniformResourceIndex")));
+            table.AddError(new(location, string.Format(SDSLErrorMessages.SDSL0324, $"NonUniformResourceIndex({functionType.ReturnType})", "Its argument is the int or uint index of a resource in a bindless table.")));
         var copy = builder.Insert(new OpCopyObject(context.GetOrRegister(functionType.ReturnType), context.Bound++, index.Id));
         context.Add(new OpDecorate(copy.ResultId, Specification.Decoration.NonUniform, []));
         return new(copy.ResultId, copy.ResultType);
