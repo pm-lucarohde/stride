@@ -4,6 +4,7 @@
 #if STRIDE_GRAPHICS_API_DIRECT3D12
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -72,27 +73,43 @@ namespace Stride.Graphics
 
         private unsafe partial AccelerationStructureBuildSizes GetAccelerationStructureBuildSizesImpl(in AccelerationStructureInputs inputs)
         {
-            var geometries = inputs.Level == AccelerationStructureLevel.Bottom && inputs.Geometries is { Length: > 0 }
-                ? ConvertRayTracingGeometries(inputs.Geometries)
-                : null;
-            fixed (RaytracingGeometryDesc* pGeometries = geometries)
+            var geometryCount = NativeGeometryCount(in inputs);
+            RaytracingGeometryDesc[] rented = null;
+            Span<RaytracingGeometryDesc> geometries = geometryCount <= MaxStackGeometries
+                ? stackalloc RaytracingGeometryDesc[geometryCount]
+                : (rented = ArrayPool<RaytracingGeometryDesc>.Shared.Rent(geometryCount)).AsSpan(0, geometryCount);
+            try
             {
-                var nativeInputs = BuildRayTracingInputs(in inputs, pGeometries, geometries?.Length ?? 0);
-                RaytracingAccelerationStructurePrebuildInfo info;
-                nativeDevice5->GetRaytracingAccelerationStructurePrebuildInfo(&nativeInputs, &info);
-                return new AccelerationStructureBuildSizes
+                ConvertRayTracingGeometries(inputs.Geometries, geometries);
+                fixed (RaytracingGeometryDesc* pGeometries = geometries)
                 {
-                    AccelerationStructureSize = (long)info.ResultDataMaxSizeInBytes,
-                    BuildScratchSize = (long)info.ScratchDataSizeInBytes,
-                    UpdateScratchSize = (long)info.UpdateScratchDataSizeInBytes,
-                };
+                    var nativeInputs = BuildRayTracingInputs(in inputs, pGeometries, geometryCount);
+                    RaytracingAccelerationStructurePrebuildInfo info;
+                    nativeDevice5->GetRaytracingAccelerationStructurePrebuildInfo(&nativeInputs, &info);
+                    return new AccelerationStructureBuildSizes
+                    {
+                        AccelerationStructureSize = (long)info.ResultDataMaxSizeInBytes,
+                        BuildScratchSize = (long)info.ScratchDataSizeInBytes,
+                        UpdateScratchSize = (long)info.UpdateScratchDataSizeInBytes,
+                    };
+                }
+            }
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<RaytracingGeometryDesc>.Shared.Return(rented);
             }
         }
 
-        internal static RaytracingGeometryDesc[] ConvertRayTracingGeometries(RayTracingGeometryDescription[] geometries)
+        // Builds and size queries convert their geometries on the stack up to this count, and in a pooled array beyond it
+        internal const int MaxStackGeometries = 16;
+
+        internal static int NativeGeometryCount(in AccelerationStructureInputs inputs)
+            => inputs.Level == AccelerationStructureLevel.Bottom ? inputs.Geometries?.Length ?? 0 : 0;
+
+        internal static void ConvertRayTracingGeometries(RayTracingGeometryDescription[] geometries, Span<RaytracingGeometryDesc> native)
         {
-            var native = new RaytracingGeometryDesc[geometries.Length];
-            for (int i = 0; i < geometries.Length; i++)
+            for (int i = 0; i < native.Length; i++)
             {
                 ref readonly var src = ref geometries[i];
                 var flags = RaytracingGeometryFlags.None;
@@ -146,7 +163,6 @@ namespace Stride.Graphics
                     };
                 }
             }
-            return native;
         }
 
         internal static BuildRaytracingAccelerationStructureInputs BuildRayTracingInputs(
@@ -195,24 +211,40 @@ namespace Stride.Graphics
         private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds)
         {
             FlushResourceBarriers();
-            for (int i = 0; i < builds.Length; i++)
+            var maxGeometryCount = 0;
+            foreach (ref readonly var build in builds)
+                maxGeometryCount = Math.Max(maxGeometryCount, GraphicsDevice.NativeGeometryCount(in build.Inputs));
+
+            // One buffer for every build of the call, as large as the build with the most geometries
+            RaytracingGeometryDesc[] rented = null;
+            Span<RaytracingGeometryDesc> geometryBuffer = maxGeometryCount <= GraphicsDevice.MaxStackGeometries
+                ? stackalloc RaytracingGeometryDesc[maxGeometryCount]
+                : (rented = ArrayPool<RaytracingGeometryDesc>.Shared.Rent(maxGeometryCount)).AsSpan(0, maxGeometryCount);
+            try
             {
-                ref readonly var build = ref builds[i];
-                var isUpdate = build.UpdateSource is not null;
-                var geometries = build.Inputs.Level == AccelerationStructureLevel.Bottom && build.Inputs.Geometries is { Length: > 0 }
-                    ? GraphicsDevice.ConvertRayTracingGeometries(build.Inputs.Geometries)
-                    : null;
-                fixed (RaytracingGeometryDesc* pGeometries = geometries)
+                foreach (ref readonly var build in builds)
                 {
-                    var desc = new BuildRaytracingAccelerationStructureDesc
+                    var isUpdate = build.UpdateSource is not null;
+                    var geometryCount = GraphicsDevice.NativeGeometryCount(in build.Inputs);
+                    var geometries = geometryBuffer[..geometryCount];
+                    GraphicsDevice.ConvertRayTracingGeometries(build.Inputs.Geometries, geometries);
+                    fixed (RaytracingGeometryDesc* pGeometries = geometries)
                     {
-                        DestAccelerationStructureData = build.Destination.DeviceAddress,
-                        Inputs = GraphicsDevice.BuildRayTracingInputs(in build.Inputs, pGeometries, geometries?.Length ?? 0, isUpdate),
-                        SourceAccelerationStructureData = isUpdate ? build.UpdateSource.DeviceAddress : 0UL,
-                        ScratchAccelerationStructureData = build.ScratchBuffer.GPUVirtualAddress + (ulong)build.ScratchOffset,
-                    };
-                    NativeCommandList.BuildRaytracingAccelerationStructure(in desc, 0, (RaytracingAccelerationStructurePostbuildInfoDesc*)null);
+                        var desc = new BuildRaytracingAccelerationStructureDesc
+                        {
+                            DestAccelerationStructureData = build.Destination.DeviceAddress,
+                            Inputs = GraphicsDevice.BuildRayTracingInputs(in build.Inputs, pGeometries, geometryCount, isUpdate),
+                            SourceAccelerationStructureData = isUpdate ? build.UpdateSource.DeviceAddress : 0UL,
+                            ScratchAccelerationStructureData = build.ScratchBuffer.GPUVirtualAddress + (ulong)build.ScratchOffset,
+                        };
+                        NativeCommandList.BuildRaytracingAccelerationStructure(in desc, 0, (RaytracingAccelerationStructurePostbuildInfoDesc*)null);
+                    }
                 }
+            }
+            finally
+            {
+                if (rented is not null)
+                    ArrayPool<RaytracingGeometryDesc>.Shared.Return(rented);
             }
         }
 
