@@ -38,9 +38,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 rel = pos - SurfelGridOrigin;
             if (abs(rel.x) + r < halfExtent && abs(rel.y) + r < halfExtent && abs(rel.z) + r < halfExtent)
             {
-                int3 cMin = clamp(int3(floor((rel - r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
-                int3 cMax = clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1));
-                cMax = min(cMax, cMin + int3(2, 2, 2));
+                int3 cMin, cMax;
+                CenterGridRange(rel, r, cMin, cMax);
                 for (int z = cMin.z; z <= cMax.z; z++)
                 for (int y = cMin.y; y <= cMax.y; y++)
                 for (int x = cMin.x; x <= cMax.x; x++)

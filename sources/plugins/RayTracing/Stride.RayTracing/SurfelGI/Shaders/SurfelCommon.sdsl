@@ -77,6 +77,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return int2((int)(surfelIndex % (uint)SurfelsPerRow), (int)(surfelIndex / (uint)SurfelsPerRow)) * tileSize;
         }
 
+        // Center-grid cells a surfel of reach r covers: at most 3x3x3, always around its own cell
+        void CenterGridRange(float3 rel, float r, out int3 cMin, out int3 cMax)
+        {
+            int3 last = int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1);
+            int3 own = clamp(int3(floor(rel / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
+            cMin = max(clamp(int3(floor((rel - r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own - 1);
+            cMax = min(clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own + 1);
+        }
+
         // Maps a world position to its cell in the center uniform grid or one of the 6 outer trapezoid grids
         int WorldToGridCell(float3 worldPos)
         {
