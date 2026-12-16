@@ -22,6 +22,8 @@ namespace Stride.Graphics
 {
     public unsafe partial class AccelerationStructure
     {
+        private bool memoryUsageRegistered;
+
         private unsafe partial ulong InitializeImpl()
         {
             var heap = new HeapProperties { Type = HeapType.Default };
@@ -47,6 +49,8 @@ namespace Stride.Graphics
                 result.Throw();
 
             SetNativeDeviceChild(resource.AsDeviceChild());
+            GraphicsDevice.RegisterBufferMemoryUsage(SizeInBytes);
+            memoryUsageRegistered = true;
             var gpuAddress = resource.GetGPUVirtualAddress();
 
             // Top-level structures are bound as SRVs through DescriptorSet.SetShaderResourceView
@@ -64,6 +68,17 @@ namespace Stride.Graphics
                 NativeShaderResourceView = srv;
             }
             return gpuAddress;
+        }
+
+        /// <inheritdoc/>
+        protected internal override void OnDestroyed(bool immediately = false)
+        {
+            if (memoryUsageRegistered)
+            {
+                GraphicsDevice.RegisterBufferMemoryUsage(-SizeInBytes);
+                memoryUsageRegistered = false;
+            }
+            base.OnDestroyed(immediately);
         }
     }
 
