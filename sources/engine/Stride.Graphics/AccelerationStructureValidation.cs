@@ -83,6 +83,8 @@ internal static class AccelerationStructureValidation
             throw new ArgumentException($"The destination is a {build.Destination.Level}-level structure, the inputs are {build.Inputs.Level}-level.", "build.Destination");
 
         var sizes = device.GetAccelerationStructureBuildSizes(in build.Inputs);
+        if (build.Destination.SizeInBytes < sizes.AccelerationStructureSize)
+            throw new ArgumentException($"The destination has {build.Destination.SizeInBytes} bytes; these inputs need {sizes.AccelerationStructureSize}.", "build.Destination");
         long scratchSize;
         if (build.UpdateSource is { } source)
         {
@@ -95,8 +97,6 @@ internal static class AccelerationStructureValidation
         }
         else
         {
-            if (build.Destination.SizeInBytes < sizes.AccelerationStructureSize)
-                throw new ArgumentException($"The destination has {build.Destination.SizeInBytes} bytes; these inputs need {sizes.AccelerationStructureSize}.", "build.Destination");
             scratchSize = sizes.BuildScratchSize;
         }
 
@@ -105,7 +105,7 @@ internal static class AccelerationStructureValidation
             throw new ArgumentException($"The scratch Buffer must be a Default Buffer with {nameof(BufferFlags.UnorderedAccess)}.", "build.ScratchBuffer");
         if (build.ScratchOffset < 0 || build.ScratchOffset % AccelerationStructure.ScratchAlignment != 0)
             throw new ArgumentException($"The scratch offset must be a multiple of {AccelerationStructure.ScratchAlignment} (it is {build.ScratchOffset}).", "build.ScratchOffset");
-        if (build.ScratchOffset + scratchSize > build.ScratchBuffer.SizeInBytes)
+        if (build.ScratchOffset > build.ScratchBuffer.SizeInBytes || scratchSize > build.ScratchBuffer.SizeInBytes - build.ScratchOffset)
             throw new ArgumentOutOfRangeException("build.ScratchOffset", build.ScratchOffset, $"The build needs {scratchSize} scratch bytes at offset {build.ScratchOffset}, which exceeds the {build.ScratchBuffer.SizeInBytes}-byte Buffer.");
         return scratchSize;
     }

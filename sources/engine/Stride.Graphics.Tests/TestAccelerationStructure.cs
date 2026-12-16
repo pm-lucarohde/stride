@@ -164,6 +164,7 @@ namespace Stride.Graphics.Tests
                     commandList.BuildAccelerationStructure(in build);
                     Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(otherStructure, structure, AccelerationStructureCopyMode.Compact));
                     Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(smallStructure, structure, AccelerationStructureCopyMode.Clone));
+                    Assert.Throws<ArgumentException>(() => commandList.CopyAccelerationStructure(structure, structure, AccelerationStructureCopyMode.Clone));
                     using var sizesBuffer = Buffer.New(device, 8, BufferFlags.None, GraphicsResourceUsage.Default);
                     Assert.Throws<ArgumentException>(() => commandList.WriteAccelerationStructureCompactedSizes([structure], sizesBuffer));
                 });

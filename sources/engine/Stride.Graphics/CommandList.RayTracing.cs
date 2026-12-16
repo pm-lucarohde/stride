@@ -37,6 +37,8 @@ public partial class CommandList
         GraphicsDevice.CheckAccelerationStructureSupport();
         AccelerationStructureValidation.CheckStructure(destination, GraphicsDevice, nameof(destination));
         AccelerationStructureValidation.CheckStructure(source, GraphicsDevice, nameof(source));
+        if (destination == source)
+            throw new ArgumentException("The destination and source cannot be the same acceleration structure.", nameof(destination));
         if (destination.Level != source.Level)
             throw new ArgumentException($"The destination is a {destination.Level}-level structure, the source is {source.Level}-level.", nameof(destination));
         if (source.BuildFlags is not { } sourceFlags)
