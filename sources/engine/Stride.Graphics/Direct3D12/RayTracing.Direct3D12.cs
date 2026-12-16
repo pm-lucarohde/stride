@@ -576,11 +576,13 @@ namespace Stride.Graphics
 
         private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description)
         {
+            // The local root signature of the shader record applies to every shader: each record has room for its arguments
             var handleSize = RayTracingPipelineState.ShaderIdentifierSize;
-            var rayGenStride = MathUtil.AlignUp(handleSize + description.RayGeneration.InlineData.Length, RecordAlignment);
-            var missStride = SectionStride(handleSize, description.MissRecords);
-            var hitStride = SectionStride(handleSize, description.HitGroupRecords);
-            var callableStride = SectionStride(handleSize, description.CallableRecords);
+            var recordStride = MathUtil.AlignUp(handleSize + PipelineState.MaxShaderRecordSize, RecordAlignment);
+            var rayGenStride = recordStride;
+            var missStride = recordStride;
+            var hitStride = recordStride;
+            var callableStride = recordStride;
 
             var rayGenOffset = 0;
             var missOffset = MathUtil.AlignUp(rayGenOffset + rayGenStride, TableAlignment);
@@ -696,16 +698,6 @@ namespace Stride.Graphics
                 indirectDescBuffer = null;
             }
             base.OnDestroyed(immediately);
-        }
-
-        private static int SectionStride(int handleSize, ShaderBindingTableRecord[] records)
-        {
-            if (records is not { Length: > 0 })
-                return 0;
-            var maxData = 0;
-            for (int i = 0; i < records.Length; i++)
-                maxData = Math.Max(maxData, records[i].InlineData.Length);
-            return MathUtil.AlignUp(handleSize + maxData, RecordAlignment);
         }
 
         private static void WriteSection(Span<byte> dst, int offset, int stride, ShaderBindingTableRecord[] records, byte[] handles, int handleSize)
