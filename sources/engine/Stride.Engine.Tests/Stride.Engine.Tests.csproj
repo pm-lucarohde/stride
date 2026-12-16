@@ -28,6 +28,7 @@
     <Compile Include="ForwardRendererDepthFormatTest.cs" />
     <Compile Include="ForwardRendererGBufferMultisampleTest.cs" />
     <Compile Include="ForwardRendererGBufferExtensionTest.cs" />
+    <Compile Include="RenderOutputValidatorTest.cs" />
     <Compile Include="ModelDeformationRequestTest.cs" />
     <Compile Include="ForwardRendererMultisampleTest.cs" />
     <Compile Include="ForwardRendererSharedViewsMultisampleTest.cs" />

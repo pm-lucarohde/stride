@@ -245,6 +245,8 @@ namespace Stride.Rendering.Compositing
             validator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
             ValidateGBufferStageOutput(validator, context);
             validator.EndCustomValidation();
+            // A depth-only prepass, such as the light probe one, keeps the effect permutations it has without targets
+            validator.ClearExtensionsIfDepthOnly();
 
             var limit = MultisampleCount.X8;
             foreach (var target in validator.RenderTargets)
@@ -259,6 +261,7 @@ namespace Stride.Rendering.Compositing
             validator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
             ValidateGBufferStageOutput(validator, context);
             validator.EndCustomValidation();
+            validator.ClearExtensionsIfDepthOnly();
         }
 
         /// <summary>Declares the color targets <see cref="GBufferRenderStage"/> writes besides depth; it declares none by default.</summary>
