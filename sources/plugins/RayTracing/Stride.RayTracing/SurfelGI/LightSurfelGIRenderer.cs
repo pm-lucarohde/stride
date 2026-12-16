@@ -73,7 +73,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
     public override void ProcessLights(ProcessLightsParameters parameters)
     {
         var renderContext = parameters.Context.RenderContext;
-        if (SurfelGIViews.Find(renderContext) is { } surfelViews
+        if (RayTracingViews.Find(renderContext) is { } surfelViews
             && surfelViews.TryGet(parameters.View, renderContext.RenderSystem.FrameCounter, out var state) && state.Clipmap is not null)
         {
             foreach (var index in parameters.LightIndices)
@@ -125,8 +125,8 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             base.ApplyViewParameters(context, viewIndex, parameters);
             var renderContext = context.RenderContext;
             var view = (uint)viewIndex < (uint)renderer.views.Count ? renderer.views[viewIndex] : null;
-            SurfelGIViews.State state = default;
-            SurfelGIViews.Find(renderContext)?.TryGet(view, renderContext.RenderSystem.FrameCounter, out state);
+            RayTracingViews.State state = default;
+            RayTracingViews.Find(renderContext)?.TryGet(view, renderContext.RenderSystem.FrameCounter, out state);
             renderer.EnsureFallbackResources(context.GraphicsDevice);
             var clipmap = state.Clipmap;
             parameters.Set(intensityKey, clipmap is not null && ViewIndices.Contains(viewIndex) ? light.Intensity : 0);

@@ -24,7 +24,7 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
     public override void PrepareEffectPermutations(RenderDrawContext context)
     {
         // Every renderer tracks all models of the scene, so any table knows which meshes have bones
-        var table = SurfelGIViews.Find(context.RenderContext)?.AnyTransforms(RenderSystem.FrameCounter);
+        var table = RayTracingViews.Find(context.RenderContext)?.AnyTransforms(RenderSystem.FrameCounter);
         if (table is null)
             return;
 
@@ -51,7 +51,7 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
     /// <inheritdoc/>
     public override unsafe void Prepare(RenderDrawContext context)
     {
-        var views = SurfelGIViews.Find(context.RenderContext);
+        var views = RayTracingViews.Find(context.RenderContext);
         if (views is null)
             return;
 

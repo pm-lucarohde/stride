@@ -4,30 +4,33 @@
 using System.Collections.Generic;
 using Stride.Core;
 
-namespace Stride.Rendering.RayTracing.SurfelGI;
+using Stride.Rendering.RayTracing.SurfelGI;
 
-/// <summary>Maps each render view to the surfel GI state of the renderer that collected it this frame.</summary>
-internal sealed class SurfelGIViews
+namespace Stride.Rendering.RayTracing;
+
+/// <summary>Maps each render view to the ray tracing state of the renderer that collected it this frame.</summary>
+internal sealed class RayTracingViews
 {
-    private static readonly PropertyKey<SurfelGIViews> Key = new("SurfelGI.Views", typeof(SurfelGIViews));
+    private static readonly PropertyKey<RayTracingViews> Key = new("RayTracing.Views", typeof(RayTracingViews));
 
     private readonly Dictionary<RenderView, State> states = [];
     private readonly List<RenderView> removed = [];
 
-    /// <summary>The surfel GI state one renderer gives a view.</summary>
-    internal readonly record struct State(object Owner, int Frame, ProbeClipmap Clipmap, SurfelGIPipeline Surfels, SurfelTransformTable Transforms);
+    /// <summary>The ray tracing state one renderer gives a view; <see cref="Shadows"/> is null when its lights keep shadow maps.</summary>
+    internal readonly record struct State(object Owner, int Frame, RayTracingScene Scene, RayTracedShadowSettings Shadows,
+                                          ProbeClipmap Clipmap, SurfelGIPipeline Surfels, SurfelTransformTable Transforms);
 
     /// <summary>Gets the views of <paramref name="context"/>, created on first use.</summary>
-    public static SurfelGIViews Get(RenderContext context)
+    public static RayTracingViews Get(RenderContext context)
     {
         var views = context.Tags.Get(Key);
         if (views is null)
-            context.Tags.Set(Key, views = new SurfelGIViews());
+            context.Tags.Set(Key, views = new RayTracingViews());
         return views;
     }
 
     /// <summary>Gets the views of <paramref name="context"/>, or <c>null</c> when no renderer registered one.</summary>
-    public static SurfelGIViews Find(RenderContext context) => context.Tags.Get(Key);
+    public static RayTracingViews Find(RenderContext context) => context.Tags.Get(Key);
 
     public void Set(RenderView view, in State state) => states[view] = state;
 

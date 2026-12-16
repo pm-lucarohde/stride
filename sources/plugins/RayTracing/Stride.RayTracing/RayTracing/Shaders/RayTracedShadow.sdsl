@@ -1,0 +1,34 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>Shadows the lights of a group with one ray per light toward it, traced inline against the ray tracing scene.</summary>
+    /// <remarks>TLocalLights: the lights have a position (point lights); otherwise rays go along the light direction.</remarks>
+    shader RayTracedShadow<bool TLocalLights> : ShadowGroup, RayTracingSceneBase, NormalStream, LightStream, Transformation
+    {
+        cbuffer PerView.Lighting
+        {
+            float MaxDistance;
+            float NormalOffset;
+        }
+
+        override float3 ComputeShadow(float3 position, int lightIndex)
+        {
+            streams.thicknessWS = 0.0;
+            float3 toLight = streams.lightDirectionWS;
+            // No direct light reaches a surface turned away from the light
+            if (dot(streams.normalWS, toLight) <= 0.0)
+                return 0.0;
+
+            float distance = MaxDistance;
+            if (TLocalLights)
+                distance = length(streams.lightPositionWS - position);
+            // The offset grows with the distance to the camera, as the precision of the position drops
+            float offset = NormalOffset * (1.0 + 0.01 * length(Eye.xyz - position));
+            float3 normal = streams.meshNormalWS;
+            float3 origin = position + (dot(normal, toLight) < 0.0 ? -normal : normal) * offset;
+            return IsVisible(origin, toLight, max(distance - offset, 0.0)) ? 1.0 : 0.0;
+        }
+    };
+}

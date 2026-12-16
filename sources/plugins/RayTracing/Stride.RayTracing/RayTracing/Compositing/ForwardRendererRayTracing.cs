@@ -46,6 +46,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ImageScaler debugScaler;
     private ModelRenderProcessor lastModelProcessor;
     private MeshRenderFeature meshFeature;
+    private ForwardLightingRenderFeature lightingFeature;
     private MeshTransparentRenderStageSelector addedPrepassSelector;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
@@ -74,6 +75,11 @@ public class ForwardRendererRayTracing : ForwardRenderer
     [DataMember(110)]
     [Display("Surfel GI")]
     public SurfelGISettings GlobalIllumination { get; set; } = new();
+
+    /// <summary>Gets or sets the settings of ray-traced shadows, which replace the shadow maps of this renderer's views.</summary>
+    [DataMember(120)]
+    [Display("Ray-traced shadows")]
+    public RayTracedShadowSettings Shadows { get; set; } = new();
 
     /// <summary>Reports the GPU memory allocated for probes, surfels, grid, rays, prepass, indirect diffuse and AS.</summary>
     public SurfelGIMemoryReport GetMemoryReport()
@@ -115,7 +121,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
         debugScaler = ToLoadAndUnload(new ImageScaler());
 
         meshFeature = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault();
-        shadowMapRenderer = meshFeature?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault()?.ShadowMapRenderer;
+        lightingFeature = meshFeature?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault();
+        shadowMapRenderer = lightingFeature?.ShadowMapRenderer;
         // Ensure MeshRenderFeature stamps per-object transform IDs into the prepass PerDraw cbuffer
         if (meshFeature is not null && !meshFeature.RenderFeatures.OfType<SurfelTransformIdRenderFeature>().Any())
         {
@@ -138,6 +145,12 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void CollectCore(RenderContext context)
     {
         base.CollectCore(context);
+        var traceShadows = scene is not null && lightingFeature is not null && Shadows is { Enabled: true };
+        if (traceShadows)
+        {
+            shadowMapRenderer?.RenderViewsWithShadows.Remove(context.RenderView);
+            EnsureShadowLightRenderers();
+        }
         var sceneInstance = SceneInstance.GetCurrent(context);
         var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
         if (scene is not null)
@@ -186,10 +199,23 @@ public class ForwardRendererRayTracing : ForwardRenderer
         }
         // Lights and per-draw transform IDs find this renderer's state through the view, so several cameras stay apart
         var frame = context.RenderSystem.FrameCounter;
-        var views = SurfelGIViews.Get(context);
+        var views = RayTracingViews.Get(context);
         views.RemoveBefore(frame);
-        if (clipmap is not null)
-            views.Set(context.RenderView, new SurfelGIViews.State(this, frame, clipmap, surfelGI, surfelGI is not null ? transformTable : null));
+        if (scene is not null)
+        {
+            views.Set(context.RenderView, new RayTracingViews.State(this, frame, scene, traceShadows ? Shadows : null,
+                                                                   clipmap, surfelGI, surfelGI is not null ? transformTable : null));
+        }
+    }
+
+    // Ahead of the renderers that use shadow maps: they get the lights these pass on
+    private void EnsureShadowLightRenderers()
+    {
+        var renderers = lightingFeature.LightRenderers;
+        if (!renderers.OfType<LightDirectionalRayTracedShadowRenderer>().Any())
+            renderers.Insert(0, new LightDirectionalRayTracedShadowRenderer());
+        if (!renderers.OfType<LightPointRayTracedShadowRenderer>().Any())
+            renderers.Insert(0, new LightPointRayTracedShadowRenderer());
     }
 
     // Surfels spawn from the normal and transform ID that only the surfel prepass effect writes.
@@ -335,7 +361,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     {
         RemovePrepassSelector();
         if (Context is not null)
-            SurfelGIViews.Find(Context)?.Remove(this);
+            RayTracingViews.Find(Context)?.Remove(this);
         if (lastModelProcessor is not null)
         {
             foreach (var renderModel in requestedDeformations)
