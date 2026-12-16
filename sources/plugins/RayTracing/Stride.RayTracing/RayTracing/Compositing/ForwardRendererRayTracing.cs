@@ -46,8 +46,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ImageScaler debugScaler;
     private ModelRenderProcessor lastModelProcessor;
     private MeshRenderFeature meshFeature;
-    private RenderStage prepassSelectorStage;
-    private RenderStageSelector addedPrepassSelector;
+    private MeshTransparentRenderStageSelector addedPrepassSelector;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
     private int activeTimestampNext;
@@ -195,13 +194,14 @@ public class ForwardRendererRayTracing : ForwardRenderer
             views.Set(context.RenderView, new SurfelGIViews.State(this, frame, clipmap, surfelGI, surfelGI is not null ? transformTable : null));
     }
 
-    // Surfels spawn from the normal and transform ID that only the surfel prepass effect writes
+    // Surfels spawn from the normal and transform ID that only the surfel prepass effect writes.
+    // Checked every frame: a selector of another renderer that this one relies on can go away at any time.
     private void EnsurePrepassSelector()
     {
-        if (meshFeature is null || prepassSelectorStage == GBufferRenderStage)
+        if (meshFeature is null)
             return;
-        RemovePrepassSelector();
-        prepassSelectorStage = GBufferRenderStage;
+        if (addedPrepassSelector is not null && addedPrepassSelector.OpaqueRenderStage != GBufferRenderStage)
+            RemovePrepassSelector();
         foreach (var selector in meshFeature.RenderStageSelectors)
         {
             if (selector is TransparentRenderStageSelector { EffectName: PrepassEffectName } existing && existing.OpaqueRenderStage == GBufferRenderStage)
@@ -219,7 +219,6 @@ public class ForwardRendererRayTracing : ForwardRenderer
             meshFeature?.RenderStageSelectors.Remove(addedPrepassSelector);
             addedPrepassSelector = null;
         }
-        prepassSelectorStage = null;
     }
 
     protected override void DrawCore(RenderContext context, RenderDrawContext drawContext)

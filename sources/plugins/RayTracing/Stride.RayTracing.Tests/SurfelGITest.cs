@@ -31,6 +31,9 @@ public class SurfelGITest : RayTracingGameTestBase
     private int selectorsForStageAAfterSwitch;
     private int selectorsWhileDisabled;
     private int selectorsAfterReenable;
+    private int selectorsWithForeignSelector;
+    private int selectorsAfterForeignRemoval;
+    private RenderStageSelector foreignSelector;
 
     public SurfelGITest() : this(MultisampleCount.None, movePlane: false, checkSelectorLifecycle: false)
     {
@@ -43,7 +46,7 @@ public class SurfelGITest : RayTracingGameTestBase
         this.checkSelectorLifecycle = checkSelectorLifecycle;
     }
 
-    protected override int CheckedFrame => checkSelectorLifecycle ? 9 : 12;
+    protected override int CheckedFrame => checkSelectorLifecycle ? 11 : 12;
 
     protected override void SetUpScene()
     {
@@ -70,9 +73,11 @@ public class SurfelGITest : RayTracingGameTestBase
         }
     }
 
+    private static bool IsPrepassSelector(RenderStageSelector selector)
+        => selector is TransparentRenderStageSelector { EffectName: "SurfelPrepassEffect" };
+
     private int CountPrepassSelectors(RenderStage stage = null)
-        => meshFeature.RenderStageSelectors.Count(s => s is TransparentRenderStageSelector { EffectName: "SurfelPrepassEffect" } t
-            && (stage is null || t.OpaqueRenderStage == stage));
+        => meshFeature.RenderStageSelectors.Count(s => IsPrepassSelector(s) && (stage is null || ((TransparentRenderStageSelector)s).OpaqueRenderStage == stage));
 
     protected override void Draw(Games.GameTime gameTime)
     {
@@ -85,6 +90,14 @@ public class SurfelGITest : RayTracingGameTestBase
                 case 5: Renderer.GBufferRenderStage = stageB; break;
                 case 6: Renderer.GlobalIllumination.SurfelsEnabled = false; break;
                 case 7: Renderer.GlobalIllumination.SurfelsEnabled = true; break;
+                case 8:
+                    // Another renderer's selector takes the place of this one's, then goes away with that renderer
+                    foreach (var selector in meshFeature.RenderStageSelectors.Where(IsPrepassSelector).ToList())
+                        meshFeature.RenderStageSelectors.Remove(selector);
+                    foreignSelector = new MeshTransparentRenderStageSelector { OpaqueRenderStage = stageB, EffectName = "SurfelPrepassEffect" };
+                    meshFeature.RenderStageSelectors.Add(foreignSelector);
+                    break;
+                case 9: meshFeature.RenderStageSelectors.Remove(foreignSelector); break;
             }
         }
         base.Draw(gameTime);
@@ -99,6 +112,8 @@ public class SurfelGITest : RayTracingGameTestBase
                     break;
                 case 6: selectorsWhileDisabled = CountPrepassSelectors(); break;
                 case 7: selectorsAfterReenable = CountPrepassSelectors(stageB); break;
+                case 8: selectorsWithForeignSelector = CountPrepassSelectors(stageB); break;
+                case 9: selectorsAfterForeignRemoval = CountPrepassSelectors(stageB); break;
             }
         }
     }
@@ -153,7 +168,7 @@ public class SurfelGITest : RayTracingGameTestBase
     }
 
     [SkippableFact]
-    public void PrepassSelectorIsRemovedWhenStageChangesDisabledOrDisposed()
+    public void PrepassSelectorFollowsStageSettingsAndOtherRenderers()
     {
         var game = new SurfelGITest(MultisampleCount.None, movePlane: false, checkSelectorLifecycle: true);
         RunGameTest(game);
@@ -164,6 +179,8 @@ public class SurfelGITest : RayTracingGameTestBase
         Assert.Equal(0, game.selectorsForStageAAfterSwitch);
         Assert.Equal(0, game.selectorsWhileDisabled);
         Assert.Equal(1, game.selectorsAfterReenable);
+        Assert.Equal(1, game.selectorsWithForeignSelector);
+        Assert.Equal(1, game.selectorsAfterForeignRemoval);
         Assert.Equal(0, game.CountPrepassSelectors());
     }
 }
