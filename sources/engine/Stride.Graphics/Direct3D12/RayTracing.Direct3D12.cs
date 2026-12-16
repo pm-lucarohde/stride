@@ -318,13 +318,13 @@ namespace Stride.Graphics
                                            BarrierMapping.ToEnhancedAccess(accessBefore), BarrierMapping.ToEnhancedAccess(accessAfter));
         }
 
-        // Orders an acceleration structure command after earlier builds, copies and scratch writes
+        // Orders an acceleration structure command after earlier builds, copies, scratch writes and shader reads
         private void BeginAccelerationStructureCommand()
         {
             FlushResourceBarriers();
             EnhancedBarriers.GlobalBarrier(
                 NativeCommandList.Handle,
-                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure,
+                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.AllShading,
                 D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
                 D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess,
                 D3D12BarrierAccess.RaytracingAccelerationStructureRead | D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess);
