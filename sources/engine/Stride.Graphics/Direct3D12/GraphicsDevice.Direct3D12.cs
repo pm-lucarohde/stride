@@ -199,6 +199,7 @@ namespace Stride.Graphics
 
         internal int AcquireSharedSrvSlice()
         {
+            (ulong FenceValue, int SliceOffset) oldest;
             lock (sharedSrvSliceLock)
             {
                 var completed = CommandListFence.Fence.GetCompletedValue();
@@ -208,14 +209,14 @@ namespace Stride.Graphics
                 if (freeSharedSrvSlices.Count > 0)
                     return freeSharedSrvSlices.Pop();
 
-                if (pendingSharedSrvSlices.Count > 0)
-                {
-                    var oldest = pendingSharedSrvSlices.Dequeue();
-                    CommandListFence.WaitForFenceCPUInternal(oldest.FenceValue);
-                    return oldest.SliceOffset;
-                }
-                throw new InvalidOperationException($"The command lists being recorded hold all {sharedSrvSliceCount} slices of {SrvHeapSize} descriptors of the shared shader-visible heap: close some before recording more.");
+                if (pendingSharedSrvSlices.Count == 0)
+                    throw new InvalidOperationException($"The command lists being recorded hold all {sharedSrvSliceCount} slices of {SrvHeapSize} descriptors of the shared shader-visible heap: close some before recording more.");
+
+                oldest = pendingSharedSrvSlices.Dequeue();
             }
+
+            CommandListFence.WaitForFenceCPUInternal(oldest.FenceValue);
+            return oldest.SliceOffset;
         }
 
         internal void RecycleSharedSrvSlice(ulong fenceValue, int sliceOffset)
@@ -438,19 +439,21 @@ namespace Stride.Graphics
 
             var commandListToExecute = stackalloc ID3D12CommandList*[count];
 
+            ulong signaledFenceValue;
             lock (QueueLock)
             {
                 // No GPU wait on the Command List or copy fences: the copies go to this same queue
                 // (ExecuteAndWaitCopyQueueGPU), and a queue runs its ExecuteCommandLists calls in order.
                 // Waiting here on a value this queue signals drained the GPU before each submission.
                 var commandListFenceValue = CommandListFence.NextFenceValue++;
+                signaledFenceValue = commandListFenceValue + 1;
 
                 // A Command List whose assumed layouts need barriers runs after them, and after the ones before it
                 int pendingCount = 0;
                 for (int index = 0; index < count; index++)
                 {
                     var commandList = commandLists[index];
-                    if (RecordLayoutCorrections(commandList.RecordedTransitions, commandListFenceValue + 1))
+                    if (RecordLayoutCorrections(commandList.RecordedTransitions, signaledFenceValue))
                     {
                         if (pendingCount > 0)
                             nativeCommandQueue->ExecuteCommandLists((uint) pendingCount, commandListToExecute);
@@ -459,13 +462,17 @@ namespace Stride.Graphics
                         nativeCommandQueue->ExecuteCommandLists(NumCommandLists: 1, in correction);
                     }
                     commandListToExecute[pendingCount++] = commandList.NativeCommandList.AsComPtr<ID3D12GraphicsCommandList7, ID3D12CommandList>();
-                    RecycleCommandListResources(commandList, commandListFenceValue + 1);
                 }
 
-                nativeCommandQueue->ExecuteCommandLists((uint) pendingCount, commandListToExecute);
+                if (pendingCount > 0)
+                    nativeCommandQueue->ExecuteCommandLists((uint) pendingCount, commandListToExecute);
 
-                CommandListFence.Signal(NativeCommandQueue, commandListFenceValue + 1);
+                CommandListFence.Signal(NativeCommandQueue, signaledFenceValue);
             }
+
+            // Recycle only after Signal so waiters on shared SRV slices never block on an unsignaled fence
+            for (int index = 0; index < count; index++)
+                RecycleCommandListResources(commandLists[index], signaledFenceValue);
 
             if (IsDebugMode)
                 FlushDebugMessages();
