@@ -68,6 +68,8 @@ public sealed partial class RayTracingPipelineState : GraphicsResourceBase
             throw new ArgumentException("RayTracingPipelineStateDescription requires an EffectBytecode with at least one ray tracing stage.", nameof(description));
         if (description.RootSignature is null)
             throw new ArgumentException("RayTracingPipelineStateDescription requires a RootSignature.", nameof(description));
+        if (description.RootSignature.GraphicsDevice != device)
+            throw new ArgumentException("The RootSignature belongs to another GraphicsDevice.", nameof(description));
         if (description.ShaderGroups is not { Length: > 0 })
             throw new ArgumentException("RayTracingPipelineStateDescription requires at least one shader group.", nameof(description));
         if (description.MaxRayRecursionDepth < 1 || description.MaxRayRecursionDepth > device.Features.MaxRayRecursionDepth)
@@ -109,11 +111,16 @@ public sealed partial class RayTracingPipelineState : GraphicsResourceBase
                     };
                     break;
                 case RayTracingShaderGroupType.TrianglesHitGroup:
+                    CheckHitShader(stageByName, group.ClosestHitShader, ShaderStage.ClosestHit);
+                    CheckHitShader(stageByName, group.AnyHitShader, ShaderStage.AnyHit);
                     roles[i] = RayTracingGroupRole.HitGroup;
                     break;
                 case RayTracingShaderGroupType.ProceduralHitGroup:
                     if (string.IsNullOrEmpty(group.IntersectionShader))
                         throw new ArgumentException($"Shader group {i} is ProceduralHitGroup and requires IntersectionShader.", nameof(description));
+                    CheckHitShader(stageByName, group.IntersectionShader, ShaderStage.Intersection);
+                    CheckHitShader(stageByName, group.ClosestHitShader, ShaderStage.ClosestHit);
+                    CheckHitShader(stageByName, group.AnyHitShader, ShaderStage.AnyHit);
                     roles[i] = RayTracingGroupRole.HitGroup;
                     break;
                 default:
@@ -121,6 +128,17 @@ public sealed partial class RayTracingPipelineState : GraphicsResourceBase
             }
         }
         return roles;
+    }
+
+    // A hit group names its shaders optionally, but a named one must be in the library with that stage
+    private static void CheckHitShader(Dictionary<string, ShaderStage> stageByName, string name, ShaderStage expected)
+    {
+        if (string.IsNullOrEmpty(name))
+            return;
+        if (!stageByName.TryGetValue(name, out var stage))
+            throw new ArgumentException($"Ray tracing shader '{name}' ({expected}) was not found in the effect library.", "description");
+        if (stage != expected)
+            throw new ArgumentException($"Ray tracing shader '{name}' has stage {stage}; its hit group expects {expected}.", "description");
     }
 
     private unsafe partial void InitializeImpl(in RayTracingPipelineStateDescription description);

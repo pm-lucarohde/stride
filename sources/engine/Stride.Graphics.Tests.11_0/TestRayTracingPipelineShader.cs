@@ -87,6 +87,9 @@ public class TestRayTracingPipelineShader : GraphicTestGameBase
         };
         using var rtPipeline = RayTracingPipelineState.New(device, in pipelineDesc);
         Assert.Throws<ArgumentOutOfRangeException>(() => RayTracingPipelineState.New(device, pipelineDesc with { MaxShaderRecordSize = RayTracingPipelineState.ShaderRecordSizeLimit + 4 }));
+        // A hit group's shaders must be in the library, with the stage their role needs
+        Assert.Throws<ArgumentException>(() => RayTracingPipelineState.New(device, pipelineDesc with { ShaderGroups = [RayTracingShaderGroupDescription.General("RayGen"), RayTracingShaderGroupDescription.TrianglesHitGroup("Missing")] }));
+        Assert.Throws<ArgumentException>(() => RayTracingPipelineState.New(device, pipelineDesc with { ShaderGroups = [RayTracingShaderGroupDescription.General("RayGen"), RayTracingShaderGroupDescription.TrianglesHitGroup("Miss")] }));
 
         var redTint = new Vector4(1, 0, 0, 1);
         var greenTint = new Vector4(0, 1, 0, 1);
