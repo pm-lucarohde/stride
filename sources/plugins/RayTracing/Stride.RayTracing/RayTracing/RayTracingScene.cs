@@ -243,7 +243,7 @@ internal sealed class RayTracingScene : IDisposable
             }
 
             var material = GetMaterial(materialPass, alphaCutoff, frame);
-            var mask = (byte)(1 << Math.Min((int)renderMesh.RenderGroup, 7));
+            var mask = InstanceMask(renderMesh.RenderGroup);
             instances.Add(new RayTracingInstance(renderMesh.World, bottomLevel, (uint)instanceData.Count, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometrySlot, Material = (uint)material.Slot });
         }
@@ -270,7 +270,7 @@ internal sealed class RayTracingScene : IDisposable
         }
 
         var world = component.Entity?.Transform.WorldMatrix ?? Matrix.Identity;
-        var mask = (byte)(1 << Math.Min((int)component.RenderGroup, 7));
+        var mask = InstanceMask(component.RenderGroup);
         var nodeMatrices = proxyNodeMatrices.GetValue(proxyModel, NodeMatricesFromRoot);
         foreach (var mesh in proxyModel.Meshes)
         {
@@ -818,6 +818,9 @@ internal sealed class RayTracingScene : IDisposable
         }
         return default;
     }
+
+    // The instance mask has 8 bits: render groups 7 to 31 share the last one
+    private static byte InstanceMask(RenderGroup group) => (byte)(1 << Math.Min((int)group, 7));
 
     private static bool IsStatic(Buffer buffer) => buffer is { Usage: GraphicsResourceUsage.Default or GraphicsResourceUsage.Immutable };
 

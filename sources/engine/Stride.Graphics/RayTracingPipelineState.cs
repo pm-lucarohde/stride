@@ -37,7 +37,8 @@ public partial class RayTracingPipelineState : GraphicsResourceBase
     public int MaxShaderRecordSize { get; }
 
     /// <summary>Creates a ray tracing pipeline from a compiled ray tracing effect library and its shader groups.</summary>
-    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
+    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support, or on Direct3D 12 no bindless
+    /// support: a Direct3D 12 library always gets the bindless tables, since it has no binding list to read.</exception>
     public static RayTracingPipelineState New(GraphicsDevice graphicsDevice, in RayTracingPipelineStateDescription description)
     {
         ArgumentNullException.ThrowIfNull(graphicsDevice);
