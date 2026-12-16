@@ -17,7 +17,7 @@ internal enum RayTracingGroupRole
 }
 
 /// <summary>A compiled ray tracing pipeline with shader groups used by a <see cref="ShaderBindingTable"/>.</summary>
-public partial class RayTracingPipelineState : GraphicsResourceBase
+public sealed partial class RayTracingPipelineState : GraphicsResourceBase
 {
     internal RayTracingGroupRole[] GroupRoles { get; }
 

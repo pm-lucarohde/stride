@@ -717,7 +717,7 @@ internal static class EntryPointWrapperGenerator
         var loadSources = new Dictionary<int, int>();
         var copiedIn = new HashSet<int>();
         var copiedOut = new HashSet<int>();
-        var arguments = Array.Empty<int>();
+        int[] arguments = [];
         for (var idx = start; idx < end; idx++)
         {
             var instruction = buffer[idx];

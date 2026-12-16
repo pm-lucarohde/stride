@@ -8,7 +8,7 @@ namespace Stride.Graphics;
 /// <summary>
 ///   A GPU structure that rays traverse to find their hits: geometry (bottom level) or instances of it (top level).
 /// </summary>
-public partial class AccelerationStructure : GraphicsResource
+public sealed partial class AccelerationStructure : GraphicsResource
 {
     /// <summary>
     ///   The alignment of <see cref="AccelerationStructureBuildDescription.ScratchOffset"/>, in bytes.
@@ -50,7 +50,7 @@ public partial class AccelerationStructure : GraphicsResource
     /// <summary>
     ///   Initializes a new instance of the <see cref="AccelerationStructure"/> class.
     /// </summary>
-    protected AccelerationStructure(GraphicsDevice device, AccelerationStructureLevel level, long sizeInBytes) : base(device)
+    private AccelerationStructure(GraphicsDevice device, AccelerationStructureLevel level, long sizeInBytes) : base(device)
     {
         Level = level;
         SizeInBytes = sizeInBytes;

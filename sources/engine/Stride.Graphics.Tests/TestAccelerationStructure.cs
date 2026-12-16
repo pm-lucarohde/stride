@@ -2,7 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
-using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 
 using Xunit;
 
@@ -229,7 +229,7 @@ namespace Stride.Graphics.Tests
         [Fact]
         public void InstanceIsSixtyFourBytesWithPackedFields()
         {
-            Assert.Equal(64, Marshal.SizeOf<RayTracingInstance>());
+            Assert.Equal(64, Unsafe.SizeOf<RayTracingInstance>());
 
             var instance = new RayTracingInstance { InstanceId = 0x123456, Mask = 0xAB, HitGroupOffset = 0xFEDCBA, Flags = RayTracingInstanceFlags.ForceOpaque };
             Assert.Equal(0x123456u, instance.InstanceId);

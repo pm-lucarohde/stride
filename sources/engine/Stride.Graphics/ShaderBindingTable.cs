@@ -6,7 +6,7 @@ using System;
 namespace Stride.Graphics;
 
 /// <summary>A GPU shader binding table with aligned shader group handles and optional inline record data.</summary>
-public partial class ShaderBindingTable : GraphicsResource
+public sealed partial class ShaderBindingTable : GraphicsResource
 {
     /// <summary>The pipeline whose shader group handles this table holds.</summary>
     public RayTracingPipelineState PipelineState { get; }

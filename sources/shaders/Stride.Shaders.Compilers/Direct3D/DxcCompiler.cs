@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Silk.NET.Core.Native;
 using Silk.NET.Direct3D.Compilers;
 using Stride.Core.Diagnostics;
@@ -23,7 +24,7 @@ internal static unsafe class DxcCompiler
 {
     private static readonly Guid ClsidDxcUtils = new("6245d6af-66e0-48fd-80b4-4d271796748c");
     private static readonly Guid ClsidDxcCompiler = new("73e22d93-e6ce-47f3-b5bf-f0664f39c1b0");
-    private static readonly object LoadLock = new();
+    private static readonly Lock LoadLock = new();
     private static delegate* unmanaged<Guid*, Guid*, void**, int> createInstance;
     private static string? loadError;
 
