@@ -134,7 +134,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
                 clipmap.SetSamplingParameters(parameters, in probeKeys);
             else
                 ProbeClipmap.SetFallbackSamplingParameters(parameters, in probeKeys, renderer.fallbackTexture, renderer.fallbackProbeStates, context.GraphicsDevice.SamplerStates.LinearClamp);
-            var indirect = state.Surfels?.IndirectDiffuse;
+            var indirect = state.Surfels?.IndirectDiffuse(view);
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
             parameters.Set(surfelIndirectKey, indirect ?? renderer.fallbackTexture);
         }

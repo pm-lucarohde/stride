@@ -172,11 +172,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 }
                 surfelGI ??= new SurfelGIPipeline(context, settings);
                 EnsurePrepassSelector();
-                // The depth buffer can differ from the viewport (stereo eyes, a reused larger buffer): keep the size the last frame drew
+                // The depth buffer can differ from the viewport (stereo eyes, a reused larger buffer): the pipeline keeps the size the view drew
                 var viewport = context.ViewportState.Viewport0;
-                var targetW = surfelGI.ViewWidth > 0 ? surfelGI.ViewWidth : (int)viewport.Width;
-                var targetH = surfelGI.ViewHeight > 0 ? surfelGI.ViewHeight : (int)viewport.Height;
-                surfelGI.EnsureScreenTargets(targetW, targetH);
+                surfelGI.EnsureScreenTargets(context.RenderView, (int)viewport.Width, (int)viewport.Height, context.RenderSystem.FrameCounter);
                 transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter, Math.Max(settings.SurfelRecycleFrames, 4) + 2);
             }
             else
@@ -263,7 +261,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         base.OnGBufferRendered(context, drawContext);
         // Lights read the indirect texture of this view whenever it exists: an empty one sends them to the probes
         if (!TraceAndApply(context, drawContext))
-            surfelGI?.ClearIndirect(drawContext.CommandList);
+            surfelGI?.ClearIndirect(drawContext.CommandList, context.RenderView);
     }
 
     private bool TraceAndApply(RenderContext context, RenderDrawContext drawContext)
@@ -310,7 +308,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         var pool = ViewIndex == 0 ? activeTimestampPool : null;
         var updated = surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
                                       CurrentDepthStencil, normalTexture, transformIdTexture,
-                                      in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
+                                      context.RenderView, in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
                                       runWorldUpdate, pool, timestampBase: 5);
         if (updated)
             lastSurfelWorldFrame = frame;
@@ -461,7 +459,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
             var commandList = drawContext.CommandList;
             commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.ShaderResource);
             var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
-            surfelGI.DrawDebugView(drawContext, clipmap, CurrentDepthStencil, CurrentGBufferRenderTargets[normalIndex],
+            surfelGI.DrawDebugView(drawContext, context.RenderView, clipmap, CurrentDepthStencil, CurrentGBufferRenderTargets[normalIndex],
                                    in invViewProj, DebugView, DebugMissColor, output);
             commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
 

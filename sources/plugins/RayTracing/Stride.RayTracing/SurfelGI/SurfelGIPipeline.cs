@@ -2,6 +2,8 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Stride.Core.Mathematics;
 using Stride.Graphics;
 using Stride.Rendering.ComputeEffect;
@@ -58,13 +60,11 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly Texture radialDepth;
     private readonly Texture rayGuiding;
 
-    private Texture quarterIndirect;
-    private Texture fullIndirect;
+    // Views of one size share their screen textures: each view writes them just before its own opaque pass
+    private readonly Dictionary<Int2, ScreenTargets> screenTargets = [];
+    private readonly Dictionary<RenderView, Int2> viewSizes = [];
+    private readonly List<Int2> releasedSizes = [];
     private bool initialized;
-    private int screenWidth;
-    private int screenHeight;
-    private int viewWidth;
-    private int viewHeight;
     private Vector3 lastGridOrigin;
     private float lastCellSize = 0.5f;
     private int lastFrameIndex;
@@ -123,14 +123,8 @@ internal sealed class SurfelGIPipeline : IDisposable
 
     public int MaxGridEntries { get; }
 
-    /// <summary>Gets the full-resolution indirect diffuse texture (.rgb = irradiance, .a = linear depth).</summary>
-    public Texture IndirectDiffuse => fullIndirect;
-
-    /// <summary>Gets the view width the last <see cref="Update"/> saw, or 0 before the first one.</summary>
-    internal int ViewWidth => viewWidth;
-
-    /// <summary>Gets the view height the last <see cref="Update"/> saw, or 0 before the first one.</summary>
-    internal int ViewHeight => viewHeight;
+    /// <summary>Gets the full-resolution indirect diffuse texture of a view (.rgb = irradiance, .a = linear depth), or null before its first frame.</summary>
+    public Texture IndirectDiffuse(RenderView view) => Targets(view)?.Full;
 
     internal Buffer Counters => surfelCounters;
 
@@ -144,7 +138,9 @@ internal sealed class SurfelGIPipeline : IDisposable
             + TextureBytes(radialDepth) + TextureBytes(rayGuiding);
         long gridBytes = gridHeaders.SizeInBytes + gridSurfels.SizeInBytes;
         long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
-        long indirectBytes = TextureBytes(quarterIndirect) + TextureBytes(fullIndirect);
+        long indirectBytes = 0;
+        foreach (var targets in screenTargets.Values)
+            indirectBytes += TextureBytes(targets.Quarter) + TextureBytes(targets.Full);
         return (surfelsBytes, gridBytes, raysBytes, indirectBytes);
     }
 
@@ -155,52 +151,70 @@ internal sealed class SurfelGIPipeline : IDisposable
         => Math.Clamp(settings.MaxSurfels, 256, 262144) == MaxSurfels
            && Math.Clamp(settings.SurfelRayBudget, 256, 524288) == RayBudget;
 
-    /// <summary>Clears the indirect diffuse texture, so lights take the probes in a frame where surfels do not apply.</summary>
-    public void ClearIndirect(CommandList commandList)
+    /// <summary>Clears the indirect diffuse texture of a view, so its lights take the probes in a frame where surfels do not apply.</summary>
+    public void ClearIndirect(CommandList commandList, RenderView view)
     {
-        if (fullIndirect is null)
+        if (Targets(view)?.Full is not { } full)
             return;
-        commandList.Clear(fullIndirect, default);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        commandList.Clear(full, default);
+        commandList.ResourceBarrierTransition(full, BarrierLayout.ShaderResource);
     }
 
-    /// <summary>Ensures quarter-rate and full-resolution indirect diffuse textures match the active view dimensions.</summary>
-    public void EnsureScreenTargets(int width, int height)
+    /// <summary>Ensures a view has quarter-rate and full-resolution indirect diffuse textures of the size its last frame drew.</summary>
+    /// <remarks>Before its first frame the view takes <paramref name="fallbackWidth"/> by <paramref name="fallbackHeight"/>;
+    /// textures that no view used for a few frames are released.</remarks>
+    public void EnsureScreenTargets(RenderView view, int fallbackWidth, int fallbackHeight, int frame)
     {
-        width = Math.Max(width, 1);
-        height = Math.Max(height, 1);
-        if (fullIndirect is not null && screenWidth == width && screenHeight == height)
-            return;
+        if (!viewSizes.TryGetValue(view, out var size))
+            viewSizes[view] = size = new Int2(Math.Max(fallbackWidth, 1), Math.Max(fallbackHeight, 1));
+        if (!screenTargets.TryGetValue(size, out var targets))
+        {
+            var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess | TextureFlags.RenderTarget;
+            targets = new ScreenTargets(
+                Texture.New2D(device, (size.X + 1) / 2, (size.Y + 1) / 2, PixelFormat.R16G16B16A16_Float, flags),
+                Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags));
+            screenTargets.Add(size, targets);
+        }
+        targets.LastUsedFrame = frame;
 
-        quarterIndirect?.Dispose();
-        fullIndirect?.Dispose();
-        screenWidth = width;
-        screenHeight = height;
-
-        var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess | TextureFlags.RenderTarget;
-        quarterIndirect = Texture.New2D(device, (width + 1) / 2, (height + 1) / 2, PixelFormat.R16G16B16A16_Float, flags);
-        fullIndirect = Texture.New2D(device, width, height, PixelFormat.R16G16B16A16_Float, flags);
+        foreach (var (otherSize, other) in screenTargets)
+        {
+            if (frame - other.LastUsedFrame > 2)
+                releasedSizes.Add(otherSize);
+        }
+        foreach (var released in releasedSizes)
+        {
+            screenTargets[released].Dispose();
+            screenTargets.Remove(released);
+            foreach (var gone in viewSizes.Where(x => x.Value == released).Select(x => x.Key).ToList())
+                viewSizes.Remove(gone);
+        }
+        releasedSizes.Clear();
     }
+
+    private ScreenTargets Targets(RenderView view)
+        => view is not null && viewSizes.TryGetValue(view, out var size) && screenTargets.TryGetValue(size, out var targets) ? targets : null;
 
     /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then view apply and upsample.</summary>
     /// <returns><c>false</c> when the screen textures do not match the view yet; the next collect resizes them.</returns>
     public bool Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
                        SurfelTransformTable transforms, SurfelGISettings settings,
                        Texture depthTexture, Texture normalTexture, Texture transformIdTexture,
-                       in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex,
+                       RenderView renderView, in Matrix view, in Matrix inverseViewProjection, Vector3 cameraPosition, int frameIndex,
                        bool runWorldUpdate = true, QueryPool timestampPool = null, int timestampBase = 0)
     {
         var commandList = context.CommandList;
         var width = depthTexture.ViewWidth;
         var height = depthTexture.ViewHeight;
-        viewWidth = width;
-        viewHeight = height;
-        // Never dispose fullIndirect during draw after Prepare already bound it; defer resize to next CollectCore
-        if (fullIndirect is null || screenWidth != width || screenHeight != height)
+        // Lights already bound the textures of the size the view had: a new size gets its textures at the next collect
+        if (Targets(renderView) is not { } targets || targets.Full.Width != width || targets.Full.Height != height)
         {
-            ClearIndirect(commandList);
+            ClearIndirect(commandList, renderView);
+            viewSizes[renderView] = new Int2(width, height);
             return false;
         }
+        var quarterIndirect = targets.Quarter;
+        var fullIndirect = targets.Full;
 
         // A view that only applies (the second stereo eye) reads the grid where the world update placed it
         var cellSize = runWorldUpdate ? Math.Max(settings.SurfelGridCellSize, 0.1f) : lastCellSize;
@@ -533,9 +547,11 @@ internal sealed class SurfelGIPipeline : IDisposable
     }
 
     /// <summary>Renders a surfel or probe debug visualization into <paramref name="output"/>.</summary>
-    public void DrawDebugView(RenderDrawContext context, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
+    public void DrawDebugView(RenderDrawContext context, RenderView renderView, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
                               in Matrix inverseViewProjection, RayTracingDebugView mode, Color4 missColor, Texture output)
     {
+        if (Targets(renderView)?.Full is not { } fullIndirect)
+            return;
         var isMsaa = depthTexture.IsMultiSampled;
         var effect = isMsaa
             ? (debugViewMSEffect ??= NewCompute(renderContext, "SurfelGIDebugViewMS", 8, 8))
@@ -615,8 +631,10 @@ internal sealed class SurfelGIPipeline : IDisposable
         rayHits.Dispose();
         radialDepth.Dispose();
         rayGuiding.Dispose();
-        quarterIndirect?.Dispose();
-        fullIndirect?.Dispose();
+        foreach (var targets in screenTargets.Values)
+            targets.Dispose();
+        screenTargets.Clear();
+        viewSizes.Clear();
     }
 
     private void SetCommon(ParameterCollection parameters, Vector3 gridOrigin, float cellSize, int frameIndex)
@@ -638,4 +656,19 @@ internal sealed class SurfelGIPipeline : IDisposable
     private static void ComputeIndirectBarrier(CommandList commandList)
         => commandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
                                      BarrierSync.ComputeShader, BarrierAccess.ShaderRead | BarrierAccess.ShaderWrite | BarrierAccess.IndirectArgument);
+
+    private sealed class ScreenTargets(Texture quarter, Texture full) : IDisposable
+    {
+        public Texture Quarter { get; } = quarter;
+
+        public Texture Full { get; } = full;
+
+        public int LastUsedFrame;
+
+        public void Dispose()
+        {
+            Quarter.Dispose();
+            Full.Dispose();
+        }
+    }
 }
