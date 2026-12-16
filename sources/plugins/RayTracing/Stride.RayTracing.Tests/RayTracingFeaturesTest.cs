@@ -82,12 +82,12 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         AddPlane(new Vector3(-1.0f, 0, 1.0f), 2.2f, new ComputeColor(new Color4(1, 0, 0, 1)), NormalDirection.UpX);
         TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1 } });
 
-        // Spot light pointing -X directly at the red wall (receiver at z=0 is outside the cone)
+        // Spot light pointing -X directly at the red wall; full cone angles, the receiver at z=0 stays outside
         var spot = new Entity(position: new Vector3(0.2f, 0, 1.0f))
         {
             new LightComponent
             {
-                Type = new LightSpot { Color = new ColorRgbProvider(new Color3(1, 1, 1)), Range = 3.0f, AngleInner = 25, AngleOuter = 40 },
+                Type = new LightSpot { Color = new ColorRgbProvider(new Color3(1, 1, 1)), Range = 3.0f, AngleInner = 50, AngleOuter = 80 },
                 Intensity = 25.0f,
             },
         };
