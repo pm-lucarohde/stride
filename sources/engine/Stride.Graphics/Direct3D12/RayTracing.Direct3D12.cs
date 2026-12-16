@@ -340,12 +340,25 @@ namespace Stride.Graphics
             boundDescriptorSets = null;
             NativeCommandList.SetPipelineState1(pipelineState.NativeStateObject);
             NativeCommandList.SetComputeRootSignature(pipelineState.RootSignature);
+            BindBindlessTables(pipelineState.BindlessTexturesRootParam, pipelineState.BindlessBuffersRootParam, isCompute: true);
+        }
+
+        private void PrepareDispatchRays(ShaderBindingTable shaderBindingTable)
+        {
+            if (boundRayTracingPipelineState is null)
+                throw new InvalidOperationException("DispatchRays requires a bound RayTracingPipelineState.");
+            ObjectDisposedException.ThrowIf(boundRayTracingPipelineState.LifetimeState == GraphicsResourceLifetimeState.Destroyed
+                                            || boundRayTracingPipelineState.NativeStateObject.IsNull(), boundRayTracingPipelineState);
+            if (shaderBindingTable.PipelineState != boundRayTracingPipelineState)
+                throw new ArgumentException("The ShaderBindingTable was created for a different RayTracingPipelineState.", nameof(shaderBindingTable));
+
+            RestoreVoidedDescriptorTables();
+            FlushResourceBarriers();
         }
 
         private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth)
         {
-            RestoreVoidedDescriptorTables();
-            FlushResourceBarriers();
+            PrepareDispatchRays(shaderBindingTable);
             var desc = new DispatchRaysDesc
             {
                 RayGenerationShaderRecord = shaderBindingTable.RayGenerationRecord,
@@ -364,17 +377,17 @@ namespace Stride.Graphics
             if (GraphicsDevice.DispatchRaysCommandSignature.IsNull())
                 throw new NotSupportedException("Indirect DispatchRays requires DXR Tier 1.1 on this device.");
 
-            RestoreVoidedDescriptorTables();
-            FlushResourceBarriers();
+            PrepareDispatchRays(shaderBindingTable);
             // Each command list fills its own DispatchRaysDesc: the table addresses from the table's template, the size from the caller
+            var firstUse = dispatchRaysArguments is null;
             dispatchRaysArguments ??= Buffer.New(GraphicsDevice, 256, BufferFlags.RawBuffer | BufferFlags.UnorderedAccess, GraphicsResourceUsage.Default);
             var desc = dispatchRaysArguments.NativeResource;
             var arguments = indirectArgumentsBuffer.NativeResource;
             var dimensionsOffset = (ulong)ShaderBindingTable.IndirectDimensionsOffset;
 
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, desc.Handle,
-                                           D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
-                                           D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopyDest);
+                                           firstUse ? D3D12BarrierSync.None : D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
+                                           firstUse ? D3D12BarrierAccess.NoAccess : D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopyDest);
             // The caller left its buffer as an indirect argument, which the copy reads as a source in between
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, arguments.Handle,
                                            D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,

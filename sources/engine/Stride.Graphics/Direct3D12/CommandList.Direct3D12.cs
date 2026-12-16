@@ -556,6 +556,7 @@ namespace Stride.Graphics
                 boundRayTracingPipelineState = null;
                 boundDescriptorSets = null;
                 NativeCommandList.IASetPrimitiveTopology(pipelineState.PrimitiveTopology);
+                BindBindlessTables(pipelineState.BindlessTexturesRootParam, pipelineState.BindlessBuffersRootParam, pipelineState.IsCompute);
             }
         }
 
@@ -1088,19 +1089,25 @@ namespace Stride.Graphics
                 }
             }
 
-            if (bindlessTexturesRootParam >= 0)
+            BindBindlessTables(bindlessTexturesRootParam, bindlessBuffersRootParam, IsComputePipelineStateBound);
+        }
+
+        private void BindBindlessTables(int texturesRootParam, int buffersRootParam, bool isCompute)
+        {
+            if (texturesRootParam < 0)
+                return;
+            if (!usesSharedSrvHeap)
+                SwitchToSharedSrvHeap();
+            var bindless = GraphicsDevice.BindlessResources;
+            if (isCompute)
             {
-                var bindless = GraphicsDevice.BindlessResources;
-                if (IsComputePipelineStateBound)
-                {
-                    NativeCommandList.SetComputeRootDescriptorTable((uint)bindlessTexturesRootParam, bindless.TextureGpuHandle);
-                    NativeCommandList.SetComputeRootDescriptorTable((uint)bindlessBuffersRootParam, bindless.BufferGpuHandle);
-                }
-                else
-                {
-                    NativeCommandList.SetGraphicsRootDescriptorTable((uint)bindlessTexturesRootParam, bindless.TextureGpuHandle);
-                    NativeCommandList.SetGraphicsRootDescriptorTable((uint)bindlessBuffersRootParam, bindless.BufferGpuHandle);
-                }
+                NativeCommandList.SetComputeRootDescriptorTable((uint)texturesRootParam, bindless.TextureGpuHandle);
+                NativeCommandList.SetComputeRootDescriptorTable((uint)buffersRootParam, bindless.BufferGpuHandle);
+            }
+            else
+            {
+                NativeCommandList.SetGraphicsRootDescriptorTable((uint)texturesRootParam, bindless.TextureGpuHandle);
+                NativeCommandList.SetGraphicsRootDescriptorTable((uint)buffersRootParam, bindless.BufferGpuHandle);
             }
         }
 
