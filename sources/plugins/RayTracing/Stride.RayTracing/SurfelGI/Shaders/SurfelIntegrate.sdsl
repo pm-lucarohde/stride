@@ -55,6 +55,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 batchIrradiance = 0;
             float maxLuma = SurfelMoments[idx * 2u + 1u].w;
             float maxDepth = radius * 1.5;
+            // One bright ray counts at most sixteen times the mean of a settled surfel, so rare hits do not pop
+            float clampLuma = fresh || w2.w < 32.0 ? 1e30 : max(16.0 * dot(w2.rgb, float3(0.2126, 0.7152, 0.0722)), 0.01);
 
             for (uint r = 0u; r < rayCount; r++)
             {
@@ -64,6 +66,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 dir = UnpackOct16(rayInfo.y);
                 float sampleWeight = asfloat(rayInfo.z);
                 float3 contrib = hit.rgb * sampleWeight;
+                float contribLuma = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                contrib *= contribLuma > clampLuma ? clampLuma / contribLuma : 1.0;
                 batchIrradiance += contrib;
 
                 float3 localDir = float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, normal), 0.0));
@@ -114,10 +118,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 dev = abs(shortMean - mean) / max(stdDev, 0.05);
                 float maxDev = max(dev.r, max(dev.g, dev.b));
                 inconsistency = saturate(lerp(inconsistency, saturate((maxDev - 0.5) * 0.5), 0.25));
-                float minBlend = 1.0 / min(sampleCount + (float)rayCount, 64.0);
-                float blend = clamp(max(minBlend, inconsistency * 0.25), 0.02, 0.35);
+                // The history spans up to 512 rays, so the weight of one frame shrinks as its ray count does
+                float minBlend = (float)rayCount / min(sampleCount + (float)rayCount, 512.0);
+                float blend = clamp(max(minBlend, inconsistency * 0.25), 0.0, 0.35);
                 mean = lerp(mean, batchIrradiance, blend);
-                sampleCount = min(sampleCount + (float)rayCount, 256.0);
+                sampleCount = min(sampleCount + (float)rayCount, 512.0);
             }
 
             SurfelStates[s + 2u] = float4(mean, sampleCount);
