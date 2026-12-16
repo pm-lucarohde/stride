@@ -325,25 +325,28 @@ namespace Stride.Graphics
         private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes)
         {
             FlushResourceBarriers();
-            var scratch = shaderBindingTable.IndirectDescBuffer;
+            // Each command list fills its own DispatchRaysDesc: the table addresses from the table's template, the size from the caller
+            dispatchRaysArguments ??= Buffer.New(GraphicsDevice, 256, BufferFlags.RawBuffer | BufferFlags.UnorderedAccess, GraphicsResourceUsage.Default);
+            var desc = dispatchRaysArguments.NativeResource;
             var arguments = indirectArgumentsBuffer.NativeResource;
-            // Copy 12-byte (Width, Height, Depth) from caller's indirect buffer into DispatchRaysDesc tail.
-            // The caller left its buffer as an indirect argument, which the copy reads as a source in between.
-            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+            var dimensionsOffset = (ulong)ShaderBindingTable.IndirectDimensionsOffset;
+
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, desc.Handle,
                                            D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
                                            D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopyDest);
+            // The caller left its buffer as an indirect argument, which the copy reads as a source in between
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, arguments.Handle,
                                            D3D12BarrierSync.ExecuteIndirect, D3D12BarrierSync.Copy,
                                            D3D12BarrierAccess.IndirectArgument, D3D12BarrierAccess.CopySource);
-            NativeCommandList.CopyBufferRegion(scratch, (ulong)ShaderBindingTable.IndirectDimensionsOffset,
-                                               arguments, (ulong)offsetInBytes, 12);
-            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
+            NativeCommandList.CopyBufferRegion(desc, 0, shaderBindingTable.IndirectTemplate, 0, dimensionsOffset);
+            NativeCommandList.CopyBufferRegion(desc, dimensionsOffset, arguments, (ulong)offsetInBytes, 12);
+            EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, desc.Handle,
                                            D3D12BarrierSync.Copy, D3D12BarrierSync.ExecuteIndirect,
                                            D3D12BarrierAccess.CopyDest, D3D12BarrierAccess.IndirectArgument);
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, arguments.Handle,
                                            D3D12BarrierSync.Copy, D3D12BarrierSync.ExecuteIndirect,
                                            D3D12BarrierAccess.CopySource, D3D12BarrierAccess.IndirectArgument);
-            NativeCommandList.ExecuteIndirect(GraphicsDevice.DispatchRaysCommandSignature, 1, scratch, 0, (ID3D12Resource*)null, 0);
+            NativeCommandList.ExecuteIndirect(GraphicsDevice.DispatchRaysCommandSignature, 1, desc, 0, (ID3D12Resource*)null, 0);
         }
     }
 
@@ -598,13 +601,14 @@ namespace Stride.Graphics
         private const int TableAlignment = 64;
         internal static readonly int IndirectDimensionsOffset = (int)Marshal.OffsetOf<DispatchRaysDesc>(nameof(DispatchRaysDesc.Width));
 
-        private ID3D12Resource* indirectDescBuffer;
+        private ID3D12Resource* indirectTemplate;
 
         internal GpuVirtualAddressRange RayGenerationRecord { get; private set; }
         internal GpuVirtualAddressRangeAndStride MissTable { get; private set; }
         internal GpuVirtualAddressRangeAndStride HitGroupTable { get; private set; }
         internal GpuVirtualAddressRangeAndStride CallableTable { get; private set; }
-        internal ID3D12Resource* IndirectDescBuffer => indirectDescBuffer;
+        /// <summary>A DispatchRaysDesc with the addresses of the table, which command lists only read.</summary>
+        internal ID3D12Resource* IndirectTemplate => indirectTemplate;
 
         private unsafe partial void InitializeImpl(in ShaderBindingTableDescription description)
         {
@@ -667,11 +671,10 @@ namespace Stride.Graphics
             HitGroupTable = hitSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)hitOffset, SizeInBytes = (ulong)hitSize, StrideInBytes = (ulong)hitStride } : default;
             CallableTable = callableSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)callableOffset, SizeInBytes = (ulong)callableSize, StrideInBytes = (ulong)callableStride } : default;
 
-            // Default-heap DispatchRaysDesc pre-filled with SBT addresses so DispatchRaysIndirect only copies 12 bytes
-            CreateIndirectDescBuffer();
+            CreateIndirectTemplate();
         }
 
-        private void CreateIndirectDescBuffer()
+        private void CreateIndirectTemplate()
         {
             var defaultHeap = new HeapProperties { Type = HeapType.Default };
             var desc = new ResourceDesc
@@ -715,19 +718,19 @@ namespace Stride.Graphics
                 GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
             }
             GraphicsDevice.ReleaseUploadBuffer(lease);
-            indirectDescBuffer = buffer;
+            indirectTemplate = buffer;
         }
 
         protected internal override void OnDestroyed(bool immediately = false)
         {
             if (immediately)
             {
-                SafeRelease(ref indirectDescBuffer);
+                SafeRelease(ref indirectTemplate);
             }
-            else if (indirectDescBuffer is not null)
+            else if (indirectTemplate is not null)
             {
-                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)indirectDescBuffer));
-                indirectDescBuffer = null;
+                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)indirectTemplate));
+                indirectTemplate = null;
             }
             base.OnDestroyed(immediately);
         }

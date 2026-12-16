@@ -39,6 +39,7 @@ namespace Stride.Graphics
         private PipelineState boundPipelineState;
         private RayTracingPipelineState boundRayTracingPipelineState;
         private Buffer postbuildInfoBuffer;
+        private Buffer dispatchRaysArguments;
         private DescriptorSet[] boundDescriptorSets;
         // Set on the native Command List since its last reset, for a flush to set them again on the next one
         private int? boundStencilReference;
@@ -180,6 +181,8 @@ namespace Stride.Graphics
 
             postbuildInfoBuffer?.Dispose();
             postbuildInfoBuffer = null;
+            dispatchRaysArguments?.Dispose();
+            dispatchRaysArguments = null;
 
             base.OnDestroyed(immediately);
         }
