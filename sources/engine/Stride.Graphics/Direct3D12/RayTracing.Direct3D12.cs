@@ -432,10 +432,6 @@ namespace Stride.Graphics
             BindlessTexturesRootParam = bindlessTexParam;
             BindlessBuffersRootParam = bindlessBufParam;
 
-            var shaderRecordSize = description.MaxShaderRecordSize;
-            if (shaderRecordSize > 0)
-                nativeLocalRootSignature = CreateShaderRecordLocalRootSignature(GraphicsDevice, shaderRecordSize);
-
             var nativeAllocations = new List<nint>();
             nint AllocWide(string text)
             {
@@ -446,32 +442,35 @@ namespace Stride.Graphics
                 return ptr;
             }
 
-            // The effect compiler writes one DXIL library per ray tracing shader, each exporting that shader only
-            var libraries = new List<byte[]>();
-            var libraryIds = new HashSet<ObjectId>();
-            foreach (var stage in description.EffectBytecode.Stages)
-            {
-                if (libraryIds.Add(stage.Id))
-                    libraries.Add(stage.Data);
-            }
-            var hitGroupIndices = new List<int>();
-            var groupExportNames = new string[description.ShaderGroups.Length];
-            for (int i = 0; i < description.ShaderGroups.Length; i++)
-            {
-                ref readonly var g = ref description.ShaderGroups[i];
-                if (g.Type == RayTracingShaderGroupType.General)
-                {
-                    groupExportNames[i] = g.GeneralShader;
-                }
-                else
-                {
-                    groupExportNames[i] = $"__stride_hitgroup_{i}";
-                    hitGroupIndices.Add(i);
-                }
-            }
-
             try
             {
+                var shaderRecordSize = description.MaxShaderRecordSize;
+                if (shaderRecordSize > 0)
+                    nativeLocalRootSignature = CreateShaderRecordLocalRootSignature(GraphicsDevice, shaderRecordSize);
+
+                // The effect compiler writes one DXIL library per ray tracing shader, each exporting that shader only
+                var libraries = new List<byte[]>();
+                var libraryIds = new HashSet<ObjectId>();
+                foreach (var stage in description.EffectBytecode.Stages)
+                {
+                    if (libraryIds.Add(stage.Id))
+                        libraries.Add(stage.Data);
+                }
+                var hitGroupIndices = new List<int>();
+                var groupExportNames = new string[description.ShaderGroups.Length];
+                for (int i = 0; i < description.ShaderGroups.Length; i++)
+                {
+                    ref readonly var g = ref description.ShaderGroups[i];
+                    if (g.Type == RayTracingShaderGroupType.General)
+                    {
+                        groupExportNames[i] = g.GeneralShader;
+                    }
+                    else
+                    {
+                        groupExportNames[i] = $"__stride_hitgroup_{i}";
+                        hitGroupIndices.Add(i);
+                    }
+                }
                 var hitGroupDescs = new HitGroupDesc[hitGroupIndices.Count];
                 for (int h = 0; h < hitGroupIndices.Count; h++)
                 {
@@ -633,8 +632,8 @@ namespace Stride.Graphics
             HResult hr = device.NativeDevice.QueryInterface(out ComPtr<ID3D12DeviceConfiguration> config);
             if (hr.IsSuccess)
             {
-                hr = config.SerializeVersionedRootSignature(in versioned, ref bytes.GetPinnableReference(), ref errors.GetPinnableReference());
-                config.Dispose();
+                using (config)
+                    hr = config.SerializeVersionedRootSignature(in versioned, ref bytes.GetPinnableReference(), ref errors.GetPinnableReference());
             }
             else
             {
@@ -751,29 +750,43 @@ namespace Stride.Graphics
             if (hr.IsFailure)
                 hr.Throw();
 
-            var template = new DispatchRaysDesc
+            try
             {
-                RayGenerationShaderRecord = RayGenerationRecord,
-                MissShaderTable = MissTable,
-                HitGroupTable = HitGroupTable,
-                CallableShaderTable = CallableTable,
-                Width = 1,
-                Height = 1,
-                Depth = 1,
-            };
-            var uploadPtr = GraphicsDevice.AllocateUploadBuffer(sizeof(DispatchRaysDesc), out var uploadRes, out var uploadOff, out var lease);
-            *(DispatchRaysDesc*)uploadPtr = template;
-            lock (GraphicsDevice.NativeCopyCommandListLock)
-            {
-                GraphicsDevice.ResetCopyCommandList();
-                GraphicsDevice.NativeCopyCommandList.CopyBufferRegion(buffer, 0, uploadRes, (ulong)uploadOff, (ulong)sizeof(DispatchRaysDesc));
-                hr = GraphicsDevice.NativeCopyCommandList.Close();
-                if (hr.IsFailure)
-                    hr.Throw();
-                GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+                var template = new DispatchRaysDesc
+                {
+                    RayGenerationShaderRecord = RayGenerationRecord,
+                    MissShaderTable = MissTable,
+                    HitGroupTable = HitGroupTable,
+                    CallableShaderTable = CallableTable,
+                    Width = 1,
+                    Height = 1,
+                    Depth = 1,
+                };
+                var uploadPtr = GraphicsDevice.AllocateUploadBuffer(sizeof(DispatchRaysDesc), out var uploadRes, out var uploadOff, out var lease);
+                try
+                {
+                    *(DispatchRaysDesc*)uploadPtr = template;
+                    lock (GraphicsDevice.NativeCopyCommandListLock)
+                    {
+                        GraphicsDevice.ResetCopyCommandList();
+                        GraphicsDevice.NativeCopyCommandList.CopyBufferRegion(buffer, 0, uploadRes, (ulong)uploadOff, (ulong)sizeof(DispatchRaysDesc));
+                        hr = GraphicsDevice.NativeCopyCommandList.Close();
+                        if (hr.IsFailure)
+                            hr.Throw();
+                        GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+                    }
+                }
+                finally
+                {
+                    GraphicsDevice.ReleaseUploadBuffer(lease);
+                }
+                indirectTemplate = buffer;
             }
-            GraphicsDevice.ReleaseUploadBuffer(lease);
-            indirectTemplate = buffer;
+            catch
+            {
+                buffer.Dispose();
+                throw;
+            }
         }
 
         protected internal override void OnDestroyed(bool immediately = false)
