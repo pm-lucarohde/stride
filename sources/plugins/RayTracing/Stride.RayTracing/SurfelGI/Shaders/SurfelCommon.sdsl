@@ -86,6 +86,38 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             cMax = min(clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own + 1);
         }
 
+        // Largest reach of a surfel: half the smallest edge of the cells around it, so its box spans at most 2 cells
+        // per axis and it enters at most 8 cells, the cells of the corners of that box
+        float SurfelReachLimit(float3 pos)
+        {
+            float3 absRel = abs(pos - SurfelGridOrigin);
+            float major = max(absRel.x, max(absRel.y, absRel.z));
+            float edge = major / (float)(OuterGridDim / 2);
+            return 0.5 * (major - edge < (float)CenterGridHalf * SurfelGridCellSize ? SurfelGridCellSize : edge);
+        }
+
+        // Grid cell of a surfel's center (corner 0) or of one of the 8 corners of the box of its reach (corners 1 to 8)
+        int SurfelReachCell(float3 pos, float r, uint corner)
+        {
+            if (corner == 0u)
+                return WorldToGridCell(pos);
+            uint c = corner - 1u;
+            return WorldToGridCell(pos + r * float3((c & 1u) != 0u ? 1.0 : -1.0, (c & 2u) != 0u ? 1.0 : -1.0, (c & 4u) != 0u ? 1.0 : -1.0));
+        }
+
+        // Whether a corner's cell is a new one, that no corner before it is in
+        bool IsNewReachCell(float3 pos, float r, uint corner, int cell)
+        {
+            if (cell < 0)
+                return false;
+            for (uint j = 0u; j < corner; j++)
+            {
+                if (SurfelReachCell(pos, r, j) == cell)
+                    return false;
+            }
+            return true;
+        }
+
         // Maps a world position to its cell in the center uniform grid or one of the 6 outer trapezoid grids
         int WorldToGridCell(float3 worldPos)
         {

@@ -48,6 +48,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 normal = nlen2 > 1e-8 ? tn * rsqrt(nlen2) : normal;
             }
 
+            // A surfel reaches half a grid cell at most, so the cells it enters hold all of it; spawning fills the gaps
+            radius = min(radius, SurfelReachLimit(pos) / 1.5);
+
             uint lastSeen = asuint(w3.x);
             uint age = SurfelFrameIndex >= lastSeen ? (SurfelFrameIndex - lastSeen) : 0u;
             int centerCell = WorldToGridCell(pos);
@@ -80,7 +83,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 SurfelAliveList[aliveSlot] = idx;
             InterlockedAdd(SurfelCounters[CounterRequestedRays], requested);
 
-            // Count touched cells in the center uniform grid or primary outer cell
+            // Count the grid cells the surfel touches
             float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
             float3 rel = pos - SurfelGridOrigin;
             float r = radius * 1.5;
@@ -96,9 +99,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     InterlockedAdd(GridHeaders[cell].y, 1u);
                 }
             }
-            else if (centerCell >= 0)
+            else
             {
-                InterlockedAdd(GridHeaders[centerCell].y, 1u);
+                for (uint corner = 0u; corner < 9u; corner++)
+                {
+                    int cell = SurfelReachCell(pos, r, corner);
+                    if (IsNewReachCell(pos, r, corner, cell))
+                        InterlockedAdd(GridHeaders[cell].y, 1u);
+                }
             }
         }
     };

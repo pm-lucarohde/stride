@@ -75,7 +75,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         device = context.GraphicsDevice;
         MaxSurfels = Math.Clamp(settings.MaxSurfels, 256, 262144);
         RayBudget = Math.Clamp(settings.SurfelRayBudget, 256, 524288);
-        MaxGridEntries = MaxSurfels * 4;
+        // A surfel enters at most 8 grid cells (SurfelReachLimit)
+        MaxGridEntries = MaxSurfels * 8;
 
         var rows = Math.Max((MaxSurfels + SurfelsPerRow - 1) / SurfelsPerRow, 1);
         var texFlags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess;

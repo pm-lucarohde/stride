@@ -47,9 +47,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             else
             {
-                int cell = WorldToGridCell(pos);
-                if (cell >= 0)
-                    InsertCell(cell, idx);
+                // The same cells as SurfelUpdate counted: the outer grids' cells grow with distance
+                for (uint corner = 0u; corner < 9u; corner++)
+                {
+                    int cell = SurfelReachCell(pos, r, corner);
+                    if (IsNewReachCell(pos, r, corner, cell))
+                        InsertCell(cell, idx);
+                }
             }
         }
     };
