@@ -368,11 +368,10 @@ internal sealed class RayTracingScene : IDisposable
         if (texcoord.Format != PixelFormat.R32G32_Float || !IsStatic(texcoord.Buffer))
             texcoord = default;
 
-        var geometry = new Geometry(draw) { Slot = geometrySlots.Allocate() };
+        var geometry = new Geometry(draw) { Slot = geometrySlots.Allocate(), Buffers = new Buffer[4] };
         try
         {
-            var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
-            geometry.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+            var data = BuildGeometryData(position, normal, texcoord, draw, geometry.Buffers, out var triangles);
             SetTableEntry(ref geometryTable, geometry.Slot, data);
 
             var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
@@ -433,11 +432,10 @@ internal sealed class RayTracingScene : IDisposable
         if (texcoord.Format != PixelFormat.R32G32_Float || !IsStatic(texcoord.Buffer))
             texcoord = default;
 
-        var deformed = new DeformedGeometry(in deformedBinding, draw, alphaTested) { Slot = geometrySlots.Allocate() };
+        var deformed = new DeformedGeometry(in deformedBinding, draw, alphaTested) { Slot = geometrySlots.Allocate(), Buffers = new Buffer[4] };
         try
         {
-            var data = BuildGeometryData(position, normal, texcoord, draw, out var triangles);
-            deformed.Buffers = [position.Buffer, normal.Buffer, texcoord.Buffer, draw.IndexBuffer?.Buffer];
+            var data = BuildGeometryData(position, normal, texcoord, draw, deformed.Buffers, out var triangles);
             SetTableEntry(ref geometryTable, deformed.Slot, data);
 
             var geomFlags = alphaTested ? RayTracingGeometryFlags.None : RayTracingGeometryFlags.Opaque;
@@ -469,24 +467,33 @@ internal sealed class RayTracingScene : IDisposable
         }
     }
 
-    private RayTracingGeometryData BuildGeometryData(VertexStream position, VertexStream normal, VertexStream texcoord, MeshDraw draw, out RayTracingTriangles triangles)
+    private RayTracingGeometryData BuildGeometryData(VertexStream position, VertexStream normal, VertexStream texcoord, MeshDraw draw, Buffer[] acquiredBuffers, out RayTracingTriangles triangles)
     {
         var indexBinding = draw.IndexBuffer;
         var indexSize = indexBinding is null ? 0 : indexBinding.Is32Bit ? 4 : 2;
         // A non-indexed draw starts at a vertex, an indexed one at an index
         var firstVertex = indexBinding is null ? draw.StartLocation : 0;
+        // Record each buffer right after acquiring its bindless handle so failure rolls back partial acquisitions
+        var positionIndex = AcquireBuffer(position.Buffer);
+        acquiredBuffers[0] = position.Buffer;
+        var normalIndex = AcquireBuffer(normal.Buffer);
+        acquiredBuffers[1] = normal.Buffer;
+        var texcoordIndex = AcquireBuffer(texcoord.Buffer);
+        acquiredBuffers[2] = texcoord.Buffer;
+        var indexBufferIndex = AcquireBuffer(indexBinding?.Buffer);
+        acquiredBuffers[3] = indexBinding?.Buffer;
         var data = new RayTracingGeometryData
         {
-            PositionBuffer = AcquireBuffer(position.Buffer),
+            PositionBuffer = positionIndex,
             PositionBase = (uint)(position.Offset + firstVertex * position.Stride),
             PositionStride = (uint)position.Stride,
-            NormalBuffer = AcquireBuffer(normal.Buffer),
+            NormalBuffer = normalIndex,
             NormalBase = (uint)(normal.Offset + firstVertex * normal.Stride),
             NormalStride = (uint)normal.Stride,
-            TexcoordBuffer = AcquireBuffer(texcoord.Buffer),
+            TexcoordBuffer = texcoordIndex,
             TexcoordBase = (uint)(texcoord.Offset + firstVertex * texcoord.Stride),
             TexcoordStride = (uint)texcoord.Stride,
-            IndexBuffer = AcquireBuffer(indexBinding?.Buffer),
+            IndexBuffer = indexBufferIndex,
             IndexBase = indexBinding is null ? 0 : (uint)(indexBinding.Offset + draw.StartLocation * indexSize),
             IndexSize = (uint)indexSize,
         };
@@ -511,41 +518,54 @@ internal sealed class RayTracingScene : IDisposable
     private SceneMaterial GetMaterial(MaterialPass pass, float alphaCutoff, int frame)
     {
         var key = new MaterialKey(pass, alphaCutoff);
-        if (!materials.TryGetValue(key, out var material))
-        {
+        var created = !materials.TryGetValue(key, out var material);
+        if (created)
             material = new SceneMaterial { Slot = materialSlots.Allocate() };
-            materials.Add(key, material);
-        }
-        material.LastUsedFrame = frame;
 
-        // Parameters can change at run time, so they are read each frame
-        var parameters = pass.Parameters;
-        var albedoTexture = parameters.Get(MaterialKeys.DiffuseMap);
-        if (!CanSample(albedoTexture))
-            albedoTexture = null;
-        var baseColor = parameters.ContainsKey(MaterialKeys.DiffuseValue) ? parameters.Get(MaterialKeys.DiffuseValue)
-            : albedoTexture is not null ? Color4.White
-            : FallbackAlbedo;
-        if (albedoTexture != material.AlbedoTexture)
+        try
         {
-            ReleaseTexture(material.AlbedoTexture);
-            material.AlbedoTexture = albedoTexture;
-            material.AlbedoIndex = albedoTexture is null ? RayTracingGeometryData.None : Acquire(albedoTexture);
+            // Parameters can change at run time, so they are read each frame
+            var parameters = pass.Parameters;
+            var albedoTexture = parameters.Get(MaterialKeys.DiffuseMap);
+            if (!CanSample(albedoTexture))
+                albedoTexture = null;
+            var baseColor = parameters.ContainsKey(MaterialKeys.DiffuseValue) ? parameters.Get(MaterialKeys.DiffuseValue)
+                : albedoTexture is not null ? Color4.White
+                : FallbackAlbedo;
+            if (albedoTexture != material.AlbedoTexture)
+            {
+                var newIndex = albedoTexture is null ? RayTracingGeometryData.None : Acquire(albedoTexture);
+                ReleaseTexture(material.AlbedoTexture);
+                material.AlbedoTexture = albedoTexture;
+                material.AlbedoIndex = newIndex;
+            }
+
+            var emissive = parameters.ContainsKey(MaterialKeys.EmissiveValue) ? parameters.Get(MaterialKeys.EmissiveValue).ToVector3() : Vector3.Zero;
+            if (parameters.ContainsKey(MaterialKeys.EmissiveIntensity))
+                emissive *= parameters.Get(MaterialKeys.EmissiveIntensity);
+
+            SetTableEntry(ref materialTable, material.Slot, new RayTracingMaterialData
+            {
+                BaseColor = baseColor,
+                Emissive = emissive,
+                AlbedoTexture = material.AlbedoIndex,
+                EmissiveTexture = RayTracingGeometryData.None,
+                AlphaCutoff = alphaCutoff,
+            });
+            if (created)
+                materials.Add(key, material);
+            material.LastUsedFrame = frame;
+            return material;
         }
-
-        var emissive = parameters.ContainsKey(MaterialKeys.EmissiveValue) ? parameters.Get(MaterialKeys.EmissiveValue).ToVector3() : Vector3.Zero;
-        if (parameters.ContainsKey(MaterialKeys.EmissiveIntensity))
-            emissive *= parameters.Get(MaterialKeys.EmissiveIntensity);
-
-        SetTableEntry(ref materialTable, material.Slot, new RayTracingMaterialData
+        catch
         {
-            BaseColor = baseColor,
-            Emissive = emissive,
-            AlbedoTexture = material.AlbedoIndex,
-            EmissiveTexture = RayTracingGeometryData.None,
-            AlphaCutoff = alphaCutoff,
-        });
-        return material;
+            if (created)
+            {
+                ReleaseTexture(material.AlbedoTexture);
+                materialSlots.Free(material.Slot);
+            }
+            throw;
+        }
     }
 
     private void ReleaseUnused(int frame)
