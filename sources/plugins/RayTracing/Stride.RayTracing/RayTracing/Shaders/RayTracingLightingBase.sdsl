@@ -43,26 +43,6 @@ namespace Stride.Rendering.RayTracing
             return max(color, 0);
         }
 
-        bool IsVisible(float3 origin, float3 direction, float distance)
-        {
-            RayDesc ray;
-            ray.Origin = origin;
-            ray.Direction = direction;
-            ray.TMin = 0.001;
-            ray.TMax = distance;
-            RayQuery<RAY_FLAG_NONE> query;
-            query.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, ray);
-            while (query.Proceed())
-            {
-                if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
-                {
-                    if (TestAlphaHit(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
-                        query.CommitNonOpaqueTriangleHit();
-                }
-            }
-            return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-        }
-
         // Uses the rendered directional shadow atlas where covered; returns false if outside all cascades
         bool TrySunShadowMap(float3 position, float3 normal, out bool lit)
         {

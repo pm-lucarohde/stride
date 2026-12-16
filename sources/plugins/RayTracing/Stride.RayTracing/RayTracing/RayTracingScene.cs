@@ -140,8 +140,8 @@ internal sealed class RayTracingScene : IDisposable
         }
         ReleaseUnused(frame);
 
-        // The previous frame traced the top level and built into the same scratch memory
-        commandList.GlobalBarrier(BarrierSync.ComputeShader | BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
+        // The previous frame traced the top level (in compute and in light shaders) and built into the same scratch memory
+        commandList.GlobalBarrier(BarrierSync.ComputeShader | BarrierSync.PixelShader | BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
                                   BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureRead | BarrierAccess.AccelerationStructureWrite);
         bottomLevelsChanged |= BuildBottomLevels(commandList);
         if (bottomLevelsChanged)
@@ -152,17 +152,45 @@ internal sealed class RayTracingScene : IDisposable
         UploadTables(commandList);
         BuildTopLevel(commandList, frame);
         commandList.GlobalBarrier(BarrierSync.AccelerationStructureBuild, BarrierAccess.AccelerationStructureWrite,
-                                  BarrierSync.ComputeShader, BarrierAccess.AccelerationStructureRead);
+                                  BarrierSync.ComputeShader | BarrierSync.PixelShader, BarrierAccess.AccelerationStructureRead);
     }
 
-    /// <summary>Sets the structure, tables and sampler that <c>RayTracingSceneBase</c> reads.</summary>
-    public void SetParameters(ParameterCollection parameters)
+    /// <summary>The keys of what <c>RayTracingSceneBase</c> reads, in one shader composition.</summary>
+    public readonly struct SceneKeys
     {
-        parameters.Set(RayTracingSceneBaseKeys.Scene, topLevel);
-        parameters.Set(RayTracingSceneBaseKeys.SceneInstances, instanceTableBuffer);
-        parameters.Set(RayTracingSceneBaseKeys.SceneGeometries, geometryTableBuffer);
-        parameters.Set(RayTracingSceneBaseKeys.SceneMaterials, materialTableBuffer);
-        parameters.Set(RayTracingSceneBaseKeys.SceneSampler, device.SamplerStates.LinearWrap);
+        public ObjectParameterKey<AccelerationStructure> Scene { get; init; }
+        public ObjectParameterKey<Buffer> Instances { get; init; }
+        public ObjectParameterKey<Buffer> Geometries { get; init; }
+        public ObjectParameterKey<Buffer> Materials { get; init; }
+        public ObjectParameterKey<SamplerState> Sampler { get; init; }
+    }
+
+    /// <summary>Gets the keys of <c>RayTracingSceneBase</c> composed with a composition name, or the plain keys for null.</summary>
+    public static SceneKeys CreateSceneKeys(string compositionName) => new()
+    {
+        Scene = Compose(RayTracingSceneBaseKeys.Scene, compositionName),
+        Instances = Compose(RayTracingSceneBaseKeys.SceneInstances, compositionName),
+        Geometries = Compose(RayTracingSceneBaseKeys.SceneGeometries, compositionName),
+        Materials = Compose(RayTracingSceneBaseKeys.SceneMaterials, compositionName),
+        Sampler = Compose(RayTracingSceneBaseKeys.SceneSampler, compositionName),
+    };
+
+    private static readonly SceneKeys DefaultSceneKeys = CreateSceneKeys(null);
+
+    private static ObjectParameterKey<T> Compose<T>(ObjectParameterKey<T> key, string compositionName)
+        => compositionName is null ? key : key.ComposeWith(compositionName);
+
+    /// <summary>Sets the structure, tables and sampler that <c>RayTracingSceneBase</c> reads.</summary>
+    public void SetParameters(ParameterCollection parameters) => SetParameters(parameters, in DefaultSceneKeys);
+
+    /// <summary>Sets the structure, tables and sampler that <c>RayTracingSceneBase</c> reads, under the given keys.</summary>
+    public void SetParameters(ParameterCollection parameters, in SceneKeys keys)
+    {
+        parameters.Set(keys.Scene, topLevel);
+        parameters.Set(keys.Instances, instanceTableBuffer);
+        parameters.Set(keys.Geometries, geometryTableBuffer);
+        parameters.Set(keys.Materials, materialTableBuffer);
+        parameters.Set(keys.Sampler, device.SamplerStates.LinearWrap);
     }
 
     public void Dispose()

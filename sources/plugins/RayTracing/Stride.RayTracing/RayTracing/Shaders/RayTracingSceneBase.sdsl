@@ -9,13 +9,17 @@ namespace Stride.Rendering.RayTracing
     {
         static const uint NoIndex = 0xFFFFFFFF;
 
-        RaytracingAccelerationStructure Scene;
-        StructuredBuffer<uint2> SceneInstances;
-        StructuredBuffer<uint4> SceneGeometries;
-        StructuredBuffer<float4> SceneMaterials;
-        SamplerState SceneSampler;
-        Texture2D<float4> SceneTextures[];
-        ByteAddressBuffer SceneBuffers[];
+        // Light shaders read the scene per view; every light group shares the one set of bindless tables
+        rgroup PerView.Lighting
+        {
+            RaytracingAccelerationStructure Scene;
+            StructuredBuffer<uint2> SceneInstances;
+            StructuredBuffer<uint4> SceneGeometries;
+            StructuredBuffer<float4> SceneMaterials;
+            SamplerState SceneSampler;
+        }
+        stage Texture2D<float4> SceneTextures[];
+        stage ByteAddressBuffer SceneBuffers[];
 
         uint3 TriangleVertices(uint4 geometry2, uint primitive)
         {
@@ -119,6 +123,27 @@ namespace Stride.Rendering.RayTracing
             if (cutoff <= 0.0)
                 return true;
             return HitAlbedoMip(instanceId, primitive, barycentrics, 0).a >= cutoff;
+        }
+
+        /// <summary>Tests whether a ray reaches its distance without hitting the scene; alpha-tested hits count where they pass the cutoff.</summary>
+        bool IsVisible(float3 origin, float3 direction, float distance)
+        {
+            RayDesc ray;
+            ray.Origin = origin;
+            ray.Direction = direction;
+            ray.TMin = 0.001;
+            ray.TMax = distance;
+            RayQuery<RAY_FLAG_NONE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFF, ray);
+            while (query.Proceed())
+            {
+                if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                {
+                    if (TestAlphaHit(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+                        query.CommitNonOpaqueTriangleHit();
+                }
+            }
+            return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
         }
     };
 }
