@@ -3,8 +3,11 @@
 
 using System;
 using System.Collections.Generic;
+using Stride.Core.Mathematics;
+using Stride.Graphics;
 using Stride.Rendering.Lights;
 using Stride.Shaders;
+using Buffer = Stride.Graphics.Buffer;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
@@ -14,6 +17,9 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
     private readonly Dictionary<RenderLight, LightSurfelGIShaderGroup> groups = [];
     private readonly List<RenderLight> unusedLights = [];
     private List<RenderView> views = [];
+    private GraphicsDevice fallbackDevice;
+    private Texture fallbackTexture;
+    private Buffer fallbackProbeStates;
 
     public LightSurfelGIRenderer()
     {
@@ -21,6 +27,27 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
     }
 
     public override Type[] LightTypes { get; } = [typeof(LightSurfelGI)];
+
+    public override void Unload()
+    {
+        fallbackTexture?.Dispose();
+        fallbackTexture = null;
+        fallbackProbeStates?.Dispose();
+        fallbackProbeStates = null;
+        fallbackDevice = null;
+        base.Unload();
+    }
+
+    private void EnsureFallbackResources(GraphicsDevice device)
+    {
+        if (ReferenceEquals(fallbackDevice, device) && fallbackTexture is not null && fallbackProbeStates is not null)
+            return;
+        fallbackTexture?.Dispose();
+        fallbackProbeStates?.Dispose();
+        fallbackDevice = device;
+        fallbackTexture = Texture.New2D(device, 1, 1, PixelFormat.R16G16B16A16_Float, [Half4.Zero], TextureFlags.ShaderResource);
+        fallbackProbeStates = Buffer.Structured.New(device, [Int4.Zero]);
+    }
 
     public override void Reset()
     {
@@ -100,12 +127,16 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             var view = (uint)viewIndex < (uint)renderer.views.Count ? renderer.views[viewIndex] : null;
             SurfelGIViews.State state = default;
             SurfelGIViews.Find(renderContext)?.TryGet(view, renderContext.RenderSystem.FrameCounter, out state);
+            renderer.EnsureFallbackResources(context.GraphicsDevice);
             var clipmap = state.Clipmap;
             parameters.Set(intensityKey, clipmap is not null && ViewIndices.Contains(viewIndex) ? light.Intensity : 0);
-            clipmap?.SetSamplingParameters(parameters, in probeKeys);
+            if (clipmap is not null)
+                clipmap.SetSamplingParameters(parameters, in probeKeys);
+            else
+                ProbeClipmap.SetFallbackSamplingParameters(parameters, in probeKeys, renderer.fallbackTexture, renderer.fallbackProbeStates, context.GraphicsDevice.SamplerStates.LinearClamp);
             var indirect = state.Surfels?.IndirectDiffuse;
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
-            parameters.Set(surfelIndirectKey, indirect);
+            parameters.Set(surfelIndirectKey, indirect ?? renderer.fallbackTexture);
         }
     }
 }

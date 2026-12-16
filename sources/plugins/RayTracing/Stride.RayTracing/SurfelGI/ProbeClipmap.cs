@@ -122,6 +122,16 @@ internal sealed class ProbeClipmap : IDisposable
         parameters.Set(keys.ProbeSampler, device.SamplerStates.LinearClamp);
     }
 
+    /// <summary>Binds reusable dummy probe resources and zeroes <c>ProbeGrid</c> when a view has no clipmap.</summary>
+    public static void SetFallbackSamplingParameters(ParameterCollection parameters, in SamplingKeys keys, Texture fallbackTexture, Buffer fallbackStates, SamplerState sampler)
+    {
+        parameters.Set(keys.ProbeGrid, Int4.Zero);
+        parameters.Set(keys.ProbeIrradiance, fallbackTexture);
+        parameters.Set(keys.ProbeDepth, fallbackTexture);
+        parameters.Set(keys.ProbeStates, fallbackStates);
+        parameters.Set(keys.ProbeSampler, sampler);
+    }
+
     /// <summary>Sets what <c>ProbeClipmapSampling</c> reads, in the composition of a light or in a compute effect.</summary>
     public void SetSamplingParameters(ParameterCollection parameters, string compositionName = null)
     {

@@ -21,6 +21,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         override void PrepareEnvironmentLight()
         {
             base.PrepareEnvironmentLight();
+            if (Intensity <= 0.0)
+            {
+                streams.envLightDiffuseColor = 0;
+                streams.envLightSpecularColor = 0;
+                return;
+            }
             float3 irradiance;
             if (UseSurfelIndirect != 0)
             {
