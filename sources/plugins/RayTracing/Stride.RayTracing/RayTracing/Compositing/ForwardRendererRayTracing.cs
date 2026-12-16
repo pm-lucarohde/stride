@@ -55,6 +55,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private int timestampWriteIndex;
     private long lastPrepassBytes;
     private int lastClipmapFrame = -1;
+    private bool tracesShadows;
     private int lastSurfelWorldFrame = -1;
 
     /// <summary>Gets or sets what is drawn over the view to inspect the ray tracing scene.</summary>
@@ -151,6 +152,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         // Lights bind the scene while the frame prepares, before Draw updates it
         scene?.Reserve(modelProcessor);
         var traceShadows = scene is not null && lightingFeature is not null && Shadows is { Enabled: true };
+        tracesShadows = traceShadows;
         if (traceShadows)
         {
             EnsureShadowLightRenderers();
@@ -326,7 +328,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 RecordTimestamp(drawContext.CommandList, 3);
             var sceneInstance = SceneInstance.GetCurrent(context);
             // Stereo eyes share the shadow maps of their lighting view
-            lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, shadowMapRenderer, context.RenderView.LightingView ?? context.RenderView);
+            // With traced shadows the sun's shadow map is not drawn this frame, so ray hits trace the sun too
+            lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, tracesShadows ? null : shadowMapRenderer, context.RenderView.LightingView ?? context.RenderView);
             lighting.Upload(GraphicsDevice, drawContext.CommandList);
             clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
             if (ViewIndex == 0)

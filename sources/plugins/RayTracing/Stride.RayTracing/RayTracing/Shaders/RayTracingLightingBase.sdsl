@@ -25,6 +25,10 @@ namespace Stride.Rendering.RayTracing
         int SunShadowCascadeCount;
         float4x4 SunShadowMatrices[MaxShadowCascades];
         float4 SunShadowTexCoords[MaxShadowCascades];
+        // View depth where each cascade ends, and the view the cascades were fit to
+        float4 SunShadowSplits;
+        float4x4 SunShadowCameraView;
+        float4x4 SunShadowCameraViewProjection;
         float SunShadowDepthBias;
         float SunShadowNormalOffset;
         Texture2D<float> SunShadowMap;
@@ -43,29 +47,38 @@ namespace Stride.Rendering.RayTracing
             return max(color, 0);
         }
 
-        // Uses the rendered directional shadow atlas where covered; returns false if outside all cascades
+        // Uses the directional shadow atlas for a point the view sees, in the cascade of its view depth as the
+        // receivers of the view do; returns false elsewhere, where the atlas may lack the casters
         bool TrySunShadowMap(float3 position, float3 normal, out bool lit)
         {
             lit = true;
             if (SunShadowCascadeCount <= 0)
                 return false;
-
-            float3 biasedPos = position + normal * SunShadowNormalOffset;
-            for (int c = 0; c < SunShadowCascadeCount; c++)
+            float4 clip = mul(float4(position, 1.0), SunShadowCameraViewProjection);
+            if (clip.w <= 0.0 || any(abs(clip.xy) > clip.w))
+                return false;
+            float viewDepth = -mul(float4(position, 1.0), SunShadowCameraView).z;
+            if (viewDepth > SunShadowSplits[SunShadowCascadeCount - 1])
+                return false;
+            int c = 0;
+            for (int i = 0; i < SunShadowCascadeCount - 1; i++)
             {
-                float4 projected = mul(float4(biasedPos, 1.0), SunShadowMatrices[c]);
-                if (projected.w <= 0.0)
-                    continue;
-                float3 coords = projected.xyz / projected.w;
-                float4 bounds = SunShadowTexCoords[c];
-                if (coords.x > bounds.x && coords.x < bounds.z && coords.y > bounds.y && coords.y < bounds.w && coords.z >= 0.0 && coords.z <= 1.0)
-                {
-                    float mapDepth = SunShadowMap.SampleLevel(SunShadowSampler, coords.xy, 0);
-                    lit = (coords.z - SunShadowDepthBias) <= mapDepth;
-                    return true;
-                }
+                if (viewDepth > SunShadowSplits[i])
+                    c = i + 1;
             }
-            return false;
+
+            float cosine = saturate(dot(normal, -DirectionalLightDirections[0].xyz));
+            float3 biasedPos = position + normal * (SunShadowNormalOffset * (1.0 - cosine));
+            float4 projected = mul(float4(biasedPos, 1.0), SunShadowMatrices[c]);
+            if (projected.w <= 0.0)
+                return false;
+            float3 coords = projected.xyz / projected.w;
+            float4 bounds = SunShadowTexCoords[c];
+            if (coords.x <= bounds.x || coords.x >= bounds.z || coords.y <= bounds.y || coords.y >= bounds.w || coords.z < 0.0 || coords.z > 1.0)
+                return false;
+            float mapDepth = SunShadowMap.SampleLevel(SunShadowSampler, coords.xy, 0);
+            lit = (coords.z - SunShadowDepthBias) <= mapDepth;
+            return true;
         }
 
         uint LightHash(uint seed)

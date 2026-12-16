@@ -26,6 +26,9 @@ internal sealed class RayTracingLighting : IDisposable
     private readonly Vector4[] localLightRows = new Vector4[MaxLocalLights * RowsPerLocalLight];
     private readonly Matrix[] sunShadowMatrices = new Matrix[MaxShadowCascades];
     private readonly Vector4[] sunShadowTexCoords = new Vector4[MaxShadowCascades];
+    private Vector4 sunShadowSplits;
+    private Matrix sunShadowCameraView = Matrix.Identity;
+    private Matrix sunShadowCameraViewProjection = Matrix.Identity;
     private Matrix skyMatrix = Matrix.Identity;
     private int directionalCount;
     private int localLightCount;
@@ -49,7 +52,7 @@ internal sealed class RayTracingLighting : IDisposable
         sunShadowCascadeCount = 0;
         sunShadowMap = null;
         sunShadowDepthBias = 0.002f;
-        sunShadowNormalOffset = 0.02f;
+        sunShadowNormalOffset = 0;
         Array.Clear(sky);
         skyMatrix = Matrix.Identity;
         var hasSkybox = false;
@@ -64,7 +67,7 @@ internal sealed class RayTracingLighting : IDisposable
                     colors[directionalCount] = new Vector4(light.Color.R, light.Color.G, light.Color.B, 0);
                     directions[directionalCount] = new Vector4(light.Direction, 0);
                     if (directionalCount == 0 && shadowMapRenderer is not null && renderView is not null)
-                        CaptureSunShadow(shadowMapRenderer.FindShadowMap(renderView, light));
+                        CaptureSunShadow(shadowMapRenderer.FindShadowMap(renderView, light), renderView);
                     directionalCount++;
                     break;
                 case LightPoint point when localLightCount < MaxLocalLights:
@@ -140,6 +143,9 @@ internal sealed class RayTracingLighting : IDisposable
         parameters.Set(RayTracingLightingBaseKeys.SunShadowCascadeCount, sunShadowCascadeCount);
         parameters.Set(RayTracingLightingBaseKeys.SunShadowMatrices, sunShadowMatrices);
         parameters.Set(RayTracingLightingBaseKeys.SunShadowTexCoords, sunShadowTexCoords);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowSplits, sunShadowSplits);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowCameraView, sunShadowCameraView);
+        parameters.Set(RayTracingLightingBaseKeys.SunShadowCameraViewProjection, sunShadowCameraViewProjection);
         parameters.Set(RayTracingLightingBaseKeys.SunShadowDepthBias, sunShadowDepthBias);
         parameters.Set(RayTracingLightingBaseKeys.SunShadowNormalOffset, sunShadowNormalOffset);
         parameters.Set(RayTracingLightingBaseKeys.SunShadowMap, sunShadowMap ?? device.GetSharedDepthTexture());
@@ -152,7 +158,8 @@ internal sealed class RayTracingLighting : IDisposable
         localLightBuffer = null;
     }
 
-    private void CaptureSunShadow(LightShadowMapTexture shadowMapTexture)
+    // The cascades hold the casters of what the view sees: a point is looked up only inside the view, in the cascade of its depth
+    private void CaptureSunShadow(LightShadowMapTexture shadowMapTexture, RenderView renderView)
     {
         if (shadowMapTexture?.ShaderData is not LightDirectionalShadowMapRenderer.ShaderData data || data.Texture is null)
             return;
@@ -162,11 +169,15 @@ internal sealed class RayTracingLighting : IDisposable
         sunShadowMap = data.Texture;
         sunShadowCascadeCount = count;
         sunShadowDepthBias = MathF.Max(data.DepthBias, 0.001f);
-        sunShadowNormalOffset = MathF.Max(data.OffsetScale, 0.01f);
+        // Same normal offset as the receivers of the view: the scale counts atlas texels, not world units
+        sunShadowNormalOffset = 2.0f * data.OffsetScale / data.Texture.Width;
+        sunShadowCameraView = renderView.View;
+        sunShadowCameraViewProjection = renderView.ViewProjection;
         for (int i = 0; i < count; i++)
         {
             sunShadowMatrices[i] = data.WorldToShadowCascadeUV[i];
             sunShadowTexCoords[i] = data.TextureCoords[i];
+            sunShadowSplits[i] = data.CascadeSplits[i];
         }
     }
 }
