@@ -77,12 +77,23 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 moments /= depthWeight;
                 ProbeDepthOutput[depthTexel] = fresh ? moments : lerp(moments, ProbeDepthOutput[depthTexel], ProbeHysteresis);
             }
-            if (writesIrradiance && irradianceWeight > 0)
+            else if (fresh)
+            {
+                ProbeDepthOutput[depthTexel] = float2(maxDistance, maxDistance * maxDistance);
+            }
+            if (writesIrradiance)
             {
                 int2 irradianceTexel = ProbeTile(index, ProbeIrradianceTexels + 2) + texel;
-                irradiance /= irradianceWeight;
-                float3 blended = fresh ? irradiance : lerp(irradiance, ProbeIrradianceOutput[irradianceTexel].rgb, ProbeHysteresis);
-                ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
+                if (irradianceWeight > 0)
+                {
+                    irradiance /= irradianceWeight;
+                    float3 blended = fresh ? irradiance : lerp(irradiance, ProbeIrradianceOutput[irradianceTexel].rgb, ProbeHysteresis);
+                    ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
+                }
+                else if (fresh)
+                {
+                    ProbeIrradianceOutput[irradianceTexel] = float4(0, 0, 0, 1);
+                }
             }
             if (texel.x == 0 && texel.y == 0)
                 ProbeStatesOutput[index] = int4(cell, 1);
