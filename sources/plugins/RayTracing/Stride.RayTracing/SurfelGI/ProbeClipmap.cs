@@ -162,7 +162,8 @@ internal sealed class ProbeClipmap : IDisposable
     /// <remarks>The scene must be updated for the frame; the tiles are shader resources again when it returns.</remarks>
     public void Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, SurfelGISettings settings)
     {
-        var count = Math.Clamp(settings.ProbesPerFrame, 1, ProbeCount);
+        // One thread group per probe, and a dispatch has at most 65535 groups along x
+        var count = Math.Clamp(settings.ProbesPerFrame, 1, Math.Min(ProbeCount, 65535));
         if (rays is null || rays.ElementCount < count * RaysPerProbe)
         {
             rays?.Dispose();
