@@ -141,6 +141,11 @@ namespace Stride.Graphics
                     if (bufferDesc.BindFlags == 0)
                         bufferDesc.BindFlags = (uint) BindFlag.ConstantBuffer;
                 }
+                else if (bufferDescription.BufferFlags.HasFlag(BufferFlags.AccelerationStructureInput)
+                         && bufferDesc.BindFlags == 0 && bufferDesc.Usage != Silk.NET.Direct3D11.Usage.Staging)
+                {
+                    throw new NotSupportedException($"BufferFlags.{nameof(BufferFlags.AccelerationStructureInput)} is not supported on Direct3D 11.");
+                }
 
                 return bufferDesc;
             }
