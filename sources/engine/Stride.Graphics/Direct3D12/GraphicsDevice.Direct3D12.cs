@@ -484,7 +484,12 @@ namespace Stride.Graphics
         /// <summary>
         ///   Initializes the platform-specific features of the Graphics Device once it has been fully initialized.
         /// </summary>
-        private unsafe partial void InitializePostFeatures() { }
+        private unsafe partial void InitializePostFeatures()
+        {
+            // Indirect ray dispatches require DXR Tier 1.1, which exposes both Inline and Pipeline support
+            if (nativeDevice5 != null && (Features.RayTracing & (RayTracingSupport.Inline | RayTracingSupport.Pipeline)) == (RayTracingSupport.Inline | RayTracingSupport.Pipeline))
+                dispatchRaysCommandSignature = CreateCommandSignature(IndirectArgumentType.DispatchRays, (uint) sizeof(DispatchRaysDesc));
+        }
 
         /// <summary>Creates the shader-visible heap that holds the bindless tables and the slices of new command list recordings.</summary>
         internal void EnsureSharedSrvHeap()
@@ -759,8 +764,6 @@ namespace Stride.Graphics
             drawCommandSignature = CreateCommandSignature(IndirectArgumentType.Draw, (uint) sizeof(DrawArguments));
             drawIndexedCommandSignature = CreateCommandSignature(IndirectArgumentType.DrawIndexed, (uint) sizeof(DrawIndexedArguments));
             dispatchCommandSignature = CreateCommandSignature(IndirectArgumentType.Dispatch, (uint) sizeof(DispatchArguments));
-            if (nativeDevice5 != null)
-                dispatchRaysCommandSignature = CreateCommandSignature(IndirectArgumentType.DispatchRays, (uint) sizeof(DispatchRaysDesc));
 
             // Fences for next frame and resource cleaning
             FrameFence = new FenceHelper(this);

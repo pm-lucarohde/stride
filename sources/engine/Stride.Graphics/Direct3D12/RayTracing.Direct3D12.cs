@@ -325,6 +325,9 @@ namespace Stride.Graphics
 
         private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes)
         {
+            if (GraphicsDevice.DispatchRaysCommandSignature.IsNull())
+                throw new NotSupportedException("Indirect DispatchRays requires DXR Tier 1.1 on this device.");
+
             RestoreVoidedDescriptorTables();
             FlushResourceBarriers();
             // Each command list fills its own DispatchRaysDesc: the table addresses from the table's template, the size from the caller
@@ -673,7 +676,8 @@ namespace Stride.Graphics
             HitGroupTable = hitSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)hitOffset, SizeInBytes = (ulong)hitSize, StrideInBytes = (ulong)hitStride } : default;
             CallableTable = callableSize > 0 ? new GpuVirtualAddressRangeAndStride { StartAddress = baseAddr + (ulong)callableOffset, SizeInBytes = (ulong)callableSize, StrideInBytes = (ulong)callableStride } : default;
 
-            CreateIndirectTemplate();
+            if (GraphicsDevice.DispatchRaysCommandSignature.IsNotNull())
+                CreateIndirectTemplate();
         }
 
         private void CreateIndirectTemplate()
