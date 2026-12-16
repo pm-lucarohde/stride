@@ -29,6 +29,8 @@ namespace Stride.Graphics
     {
         // Descriptor heap for Shader Resource Views (SRV), Constant Buffers (CBV), and Unordered Access Views (UAV)
         private DescriptorHeapWrapper srvHeap;
+        // Whether this recording takes its SRV slices from the shared heap of the bindless tables
+        private bool usesSharedSrvHeap;
         private int srvSliceBase = -1;
         private int srvHeapOffset = GraphicsDevice.SrvHeapSize;
 
@@ -119,7 +121,7 @@ namespace Stride.Graphics
             // Release current active heaps
             if (srvHeap.Heap.IsNotNull())
             {
-                if (GraphicsDevice.HasSharedSrvHeap)
+                if (usesSharedSrvHeap)
                 {
                     if (srvSliceBase >= 0)
                     {
@@ -199,6 +201,7 @@ namespace Stride.Graphics
             DebugScopeResetForNewRecording();
 
             FlushResourceBarriers();
+            usesSharedSrvHeap = GraphicsDevice.HasSharedSrvHeap;
             ResetSrvHeap(createNewHeap: true);
             ResetSamplerHeap(createNewHeap: true);
 
@@ -956,6 +959,8 @@ namespace Stride.Graphics
             var samplerBindCounts = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.SamplerBindCountPerLayout : boundPipelineState.SamplerBindCountPerLayout;
             var bindlessTexturesRootParam = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.BindlessTexturesRootParam : boundPipelineState.BindlessTexturesRootParam;
             var bindlessBuffersRootParam = boundRayTracingPipelineState is not null ? boundRayTracingPipelineState.BindlessBuffersRootParam : boundPipelineState.BindlessBuffersRootParam;
+            if (bindlessTexturesRootParam >= 0 && !usesSharedSrvHeap)
+                SwitchToSharedSrvHeap();
 
         RestartWithNewHeap:
             var descriptorTableIndex = 0;
@@ -981,7 +986,7 @@ namespace Stride.Graphics
                         {
                             ResetSrvHeap(createNewHeap: true);
 
-                            if (!GraphicsDevice.HasSharedSrvHeap)
+                            if (!usesSharedSrvHeap)
                                 NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
                             goto RestartWithNewHeap;
                         }
@@ -1117,7 +1122,7 @@ namespace Stride.Graphics
         /// </remarks>
         private void ResetSrvHeap(bool createNewHeap)
         {
-            if (GraphicsDevice.HasSharedSrvHeap)
+            if (usesSharedSrvHeap)
             {
                 if (srvSliceBase >= 0)
                 {
@@ -1156,6 +1161,17 @@ namespace Stride.Graphics
 
             // Update the Descriptor heap array to reference the new active SRV heap
             descriptorHeaps[0] = srvHeap.Heap;
+        }
+
+        /// <summary>Moves a recording that started before the bindless tables existed to the shared heap that holds them.</summary>
+        /// <remarks>Descriptors already copied to the old heap stay valid for the commands recorded before.</remarks>
+        private void SwitchToSharedSrvHeap()
+        {
+            _ = GraphicsDevice.BindlessResources;
+            ResetSrvHeap(createNewHeap: false);
+            usesSharedSrvHeap = true;
+            ResetSrvHeap(createNewHeap: true);
+            NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
         }
 
         /// <summary>
@@ -1685,7 +1701,7 @@ namespace Stride.Graphics
                 {
                     ResetSrvHeap(createNewHeap: true);
 
-                    if (!GraphicsDevice.HasSharedSrvHeap)
+                    if (!usesSharedSrvHeap)
                         NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
                 }
 

@@ -23,8 +23,7 @@ public sealed unsafe partial class BindlessResources
 
     private partial void InitializeImpl()
     {
-        if (!GraphicsDevice.HasSharedSrvHeap)
-            throw new NotSupportedException("Bindless resource tables require a shared shader-visible CBV/SRV/UAV descriptor heap.");
+        GraphicsDevice.EnsureSharedSrvHeap();
 
         textureCpuStart = GraphicsDevice.BindlessTextureCpuStart;
         bufferCpuStart = GraphicsDevice.BindlessBufferCpuStart;

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 using Silk.NET.Core.Native;
 using Silk.NET.DXGI;
@@ -182,8 +183,9 @@ namespace Stride.Graphics
         // Resource binding tiers 1 and 2 allow a shader-visible heap of 1,000,000 descriptors: the slices take what the bindless tables leave
         private const int MaxShaderVisibleDescriptors = 1_000_000;
 
-        private ID3D12DescriptorHeap* sharedSrvHeap;
-        private readonly object sharedSrvSliceLock = new();
+        // Created by the first use of the bindless tables, which only the shared heap can hold beside the per-frame descriptors
+        private volatile ID3D12DescriptorHeap* sharedSrvHeap;
+        private readonly Lock sharedSrvSliceLock = new();
         private readonly Stack<int> freeSharedSrvSlices = new();
         private int sharedSrvSliceCount;
         private readonly Queue<(ulong FenceValue, int SliceOffset)> pendingSharedSrvSlices = new();
@@ -482,11 +484,22 @@ namespace Stride.Graphics
         /// <summary>
         ///   Initializes the platform-specific features of the Graphics Device once it has been fully initialized.
         /// </summary>
-        private unsafe partial void InitializePostFeatures()
-        {
-            if (Features.BindlessTier == BindlessTier.None)
-                return;
+        private unsafe partial void InitializePostFeatures() { }
 
+        /// <summary>Creates the shader-visible heap that holds the bindless tables and the slices of new command list recordings.</summary>
+        internal void EnsureSharedSrvHeap()
+        {
+            if (sharedSrvHeap != null)
+                return;
+            lock (sharedSrvSliceLock)
+            {
+                if (sharedSrvHeap == null)
+                    CreateSharedSrvHeap();
+            }
+        }
+
+        private void CreateSharedSrvHeap()
+        {
             var textureCount = Features.MaxBindlessSampledTextureCount;
             var bufferCount = BindlessResources.GetTableCapacity(Features.GpuBindless.MaxBufferCount);
             var dynamicBase = textureCount + bufferCount;
@@ -503,7 +516,6 @@ namespace Stride.Graphics
             if (result.IsFailure)
                 result.Throw();
 
-            sharedSrvHeap = heap;
             sharedSrvSliceCount = sliceCount;
             var cpuStart = heap.GetCPUDescriptorHandleForHeapStart();
             var gpuStart = heap.GetGPUDescriptorHandleForHeapStart();
@@ -514,6 +526,8 @@ namespace Stride.Graphics
 
             for (int i = sliceCount - 1; i >= 0; i--)
                 freeSharedSrvSlices.Push(dynamicBase + i * SrvHeapSize);
+            // Last: command lists see the heap only once its slices are ready
+            sharedSrvHeap = heap;
         }
 
         private partial string GetRendererName() => rendererName;
@@ -1102,7 +1116,9 @@ namespace Stride.Graphics
             SafeRelease(ref dispatchRaysCommandSignature);
 
             DestroyBindlessResources();
-            SafeRelease(ref sharedSrvHeap);
+            var heapToRelease = sharedSrvHeap;
+            sharedSrvHeap = null;
+            SafeRelease(ref heapToRelease);
             freeSharedSrvSlices.Clear();
             pendingSharedSrvSlices.Clear();
             SafeRelease(ref nativeDevice5);
