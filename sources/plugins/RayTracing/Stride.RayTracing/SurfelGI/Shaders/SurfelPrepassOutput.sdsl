@@ -27,7 +27,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             else
             {
-                float3 geometric = cross(ddx(streams.PositionWS.xyz), ddy(streams.PositionWS.xyz));
+                // Right-handed world space with top-down screen Y puts outward face normals along cross(ddy, ddx)
+                float3 geometric = cross(ddy(streams.PositionWS.xyz), ddx(streams.PositionWS.xyz));
                 float glen2 = dot(geometric, geometric);
                 n = glen2 > 1e-12 ? geometric * rsqrt(glen2) : float3(0, 1, 0);
             }
