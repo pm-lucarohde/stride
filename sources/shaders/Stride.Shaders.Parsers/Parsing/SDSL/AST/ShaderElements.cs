@@ -385,6 +385,8 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
                 table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0195, cbMember.Name, integerMatrix, new VectorType(integerMatrix.BaseType, integerMatrix.Rows))));
             if (cbMember.Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true)
                 table.AddError(new(cbMember.Name.Info, string.Format(SDSLErrorMessages.SDSL0328, cbMember.Name, "[shaderrecord] cannot be declared inside a cbuffer.")));
+            if (ShaderMember.HoldsRayQuery(cbMember.Type))
+                table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0329, cbMember.TypeName.Info.Text, cbMember.Name)));
             if (IsResource(cbMember.Type))
                 table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0316, cbMember.Name, cbMember.TypeName.Info.Text, LogicalGroup != null ? $"{Name}.{LogicalGroup}" : Name)));
         }

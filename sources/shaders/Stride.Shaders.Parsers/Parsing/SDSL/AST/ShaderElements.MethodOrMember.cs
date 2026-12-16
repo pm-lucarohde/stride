@@ -232,9 +232,9 @@ public sealed partial class ShaderMember(
             return;
         }
 
-        if (memberType is RayQueryType && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None))
+        if (HoldsRayQuery(memberType) && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None))
         {
-            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0326, TypeName.Info.Text)));
+            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0329, TypeName.Info.Text, Name)));
             return;
         }
 

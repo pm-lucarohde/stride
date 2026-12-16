@@ -151,7 +151,11 @@ public class RayQueryTests : IDisposable
     [Theory]
     [InlineData("RayQuery<RAY_FLAG_NONE> BadMember;")]
     [InlineData("groupshared RayQuery<RAY_FLAG_NONE> BadShared;")]
-    public void NonStaticRayQueryMemberReportsSDSL0326(string declaration)
+    [InlineData("RayQuery<RAY_FLAG_NONE> BadArray[2];")]
+    [InlineData("stream RayQuery<RAY_FLAG_NONE> BadStream;")]
+    [InlineData("cbuffer BadBuffer { RayQuery<RAY_FLAG_NONE> BadInBuffer; };")]
+    [InlineData("struct Holder { RayQuery<RAY_FLAG_NONE> Query; }; Holder BadHolder;")]
+    public void RayQueryOutsideLocalsAndStaticsReportsSDSL0329(string declaration)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, "RayQueryMember.sdsl"), $$"""
             shader RayQueryMember
@@ -164,7 +168,7 @@ public class RayQueryTests : IDisposable
 
         var (ok, log) = TryMix("RayQueryMember");
         Assert.False(ok);
-        Assert.Contains("SDSL0326", log);
+        Assert.Contains("SDSL0329", log);
     }
 
     [Fact]
