@@ -221,8 +221,14 @@ namespace Stride.Graphics
 
         internal void RecycleSharedSrvSlice(ulong fenceValue, int sliceOffset)
         {
+            // Fence 0: a slice of a recording never submitted is free at once, without waiting behind submitted ones
             lock (sharedSrvSliceLock)
-                pendingSharedSrvSlices.Enqueue((fenceValue, sliceOffset));
+            {
+                if (fenceValue == 0)
+                    freeSharedSrvSlices.Push(sliceOffset);
+                else
+                    pendingSharedSrvSlices.Enqueue((fenceValue, sliceOffset));
+            }
         }
         /// <summary>
         ///   Represents the size, in bytes, of the resource heap dedicated to Samplers.
