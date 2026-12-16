@@ -50,12 +50,16 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     private static int RayTracedShadowsCapture => Views.Length + 2;
     private static int CaptureCount => Views.Length + 3;
 
+    protected override bool UsesPostEffects => true;
+
     protected override int CheckedFrame => FirstCaptureFrame + CaptureCount * FramesPerCapture;
 
     protected override void SetUpScene()
     {
         Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
         Renderer.ProfilingEnabled = true;
+        Renderer.MSAALevel = MultisampleCount.X4;
+        Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
         content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
         TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
 

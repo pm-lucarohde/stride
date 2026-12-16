@@ -82,7 +82,7 @@ public sealed class RealisticScene
         var bronzeMat = CreateColorMaterial(new Color4(0.72f, 0.56f, 0.34f, 1));
         var emissiveWarmMat = CreateColorMaterial(new Color4(1, 0.92f, 0.78f, 1), new Color4(5.0f, 3.8f, 2.2f, 1));
         var emissiveCyanMat = CreateColorMaterial(new Color4(0.6f, 0.95f, 1, 1), new Color4(1.4f, 3.8f, 4.5f, 1));
-        var foliageMat = CreateTexturedMaterial(foliageTex);
+        var foliageMat = CreateTexturedMaterial(foliageTex, alphaCutoff: true);
 
         // Shared procedural models so BLAS cache deduplicates instanced architecture and props
         var columnModel = BuildModel(new CylinderProceduralModel { Radius = 0.45f, Height = 7.0f, Tessellation = 24, MaterialInstance = { Material = plasterMat } });
@@ -178,7 +178,7 @@ public sealed class RealisticScene
         {
             new LightComponent
             {
-                Type = new LightDirectional { Color = new ColorRgbProvider(new Color3(1.0f, 0.94f, 0.84f)), Shadow = { Enabled = true, Size = LightShadowMapSize.Large } },
+                Type = new LightDirectional { Color = new ColorRgbProvider(new Color3(1.0f, 0.94f, 0.84f)), Shadow = { Enabled = true, Size = LightShadowMapSize.XLarge, Filter = new LightShadowMapFilterTypePcf { FilterSize = LightShadowMapFilterTypePcfSize.Filter5x5 } } },
                 Intensity = 3.5f,
             },
         };
@@ -245,11 +245,16 @@ public sealed class RealisticScene
         return Material.New(device, descriptor);
     }
 
-    private Material CreateTexturedMaterial(Texture texture)
+    private Material CreateTexturedMaterial(Texture texture, bool alphaCutoff = false)
     {
         return Material.New(device, new MaterialDescriptor
         {
-            Attributes = { Diffuse = new MaterialDiffuseMapFeature(new ComputeTextureColor(texture)), DiffuseModel = new MaterialDiffuseLambertModelFeature() },
+            Attributes =
+            {
+                Diffuse = new MaterialDiffuseMapFeature(new ComputeTextureColor(texture)),
+                DiffuseModel = new MaterialDiffuseLambertModelFeature(),
+                Transparency = alphaCutoff ? new MaterialTransparencyCutoffFeature() : null,
+            },
         });
     }
 

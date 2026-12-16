@@ -47,6 +47,9 @@ public abstract class RayTracingGameTestBase : GameTestBase
     /// <summary>Gets the back buffer of <see cref="CheckedFrame"/>, in linear colors.</summary>
     protected Color4[] Pixels { get; private set; }
 
+    /// <summary>Gets whether the view tone maps and smooths edges as a game does; tests that read pixel values leave it off.</summary>
+    protected virtual bool UsesPostEffects => false;
+
     protected override async Task LoadContent()
     {
         await base.LoadContent();
@@ -54,7 +57,7 @@ public abstract class RayTracingGameTestBase : GameTestBase
             return;
 
         var camera = new CameraComponent { Projection = CameraProjectionMode.Orthographic, OrthographicSize = 2, NearClipPlane = 0.1f, FarClipPlane = 10 };
-        var compositor = GraphicsCompositorHelper.CreateDefault(false, camera: camera, clearColor: Color.Black);
+        var compositor = GraphicsCompositorHelper.CreateDefault(UsesPostEffects, camera: camera, clearColor: Color.Black);
         var original = (ForwardRenderer)compositor.SingleView;
         var gBufferStage = new RenderStage("GBuffer", "GBuffer");
         compositor.RenderStages.Add(gBufferStage);
@@ -63,6 +66,7 @@ public abstract class RayTracingGameTestBase : GameTestBase
         Renderer = new ForwardRendererRayTracing
         {
             Clear = original.Clear,
+            PostEffects = original.PostEffects,
             OpaqueRenderStage = original.OpaqueRenderStage,
             TransparentRenderStage = original.TransparentRenderStage,
             GBufferRenderStage = gBufferStage,
