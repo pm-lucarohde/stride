@@ -201,11 +201,11 @@ internal sealed class SurfelGIPipeline : IDisposable
             return false;
         }
 
-        var cellSize = Math.Max(settings.SurfelGridCellSize, 0.1f);
-        var gridOrigin = new Vector3(
-            MathF.Floor(cameraPosition.X / cellSize) * cellSize,
-            MathF.Floor(cameraPosition.Y / cellSize) * cellSize,
-            MathF.Floor(cameraPosition.Z / cellSize) * cellSize);
+        // A view that only applies (the second stereo eye) reads the grid where the world update placed it
+        var cellSize = runWorldUpdate ? Math.Max(settings.SurfelGridCellSize, 0.1f) : lastCellSize;
+        var gridOrigin = runWorldUpdate
+            ? new Vector3(MathF.Floor(cameraPosition.X / cellSize) * cellSize, MathF.Floor(cameraPosition.Y / cellSize) * cellSize, MathF.Floor(cameraPosition.Z / cellSize) * cellSize)
+            : lastGridOrigin;
         lastGridOrigin = gridOrigin;
         lastCellSize = cellSize;
         lastFrameIndex = frameIndex;

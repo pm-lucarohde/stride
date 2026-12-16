@@ -282,7 +282,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
             if (ViewIndex == 0)
                 RecordTimestamp(drawContext.CommandList, 3);
             var sceneInstance = SceneInstance.GetCurrent(context);
-            lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, shadowMapRenderer, context.RenderView);
+            // Stereo eyes share the shadow maps of their lighting view
+            lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, shadowMapRenderer, context.RenderView.LightingView ?? context.RenderView);
             lighting.Upload(GraphicsDevice, drawContext.CommandList);
             clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
             if (ViewIndex == 0)
