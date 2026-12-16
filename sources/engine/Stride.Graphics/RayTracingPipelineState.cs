@@ -36,6 +36,9 @@ public sealed partial class RayTracingPipelineState : GraphicsResourceBase
     /// <summary>Largest inline data in bytes that a shader binding table record may give its shader.</summary>
     public int MaxShaderRecordSize { get; }
 
+    /// <summary>The most inline data in bytes a record can hold on every backend: the 64 root constants of a Direct3D 12 local root signature.</summary>
+    public const int ShaderRecordSizeLimit = 256;
+
     /// <summary>Creates a ray tracing pipeline from a compiled ray tracing effect library and its shader groups.</summary>
     /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support, or on Direct3D 12 no bindless
     /// support: a Direct3D 12 library always gets the bindless tables, since it has no binding list to read.</exception>
@@ -73,8 +76,8 @@ public sealed partial class RayTracingPipelineState : GraphicsResourceBase
             throw new ArgumentOutOfRangeException(nameof(description), "MaxPayloadSize cannot be negative.");
         if (description.MaxAttributeSize < 0)
             throw new ArgumentOutOfRangeException(nameof(description), "MaxAttributeSize cannot be negative.");
-        if (description.MaxShaderRecordSize < 0)
-            throw new ArgumentOutOfRangeException(nameof(description), "MaxShaderRecordSize cannot be negative.");
+        if (description.MaxShaderRecordSize is < 0 or > ShaderRecordSizeLimit)
+            throw new ArgumentOutOfRangeException(nameof(description), $"MaxShaderRecordSize ({description.MaxShaderRecordSize}) must be between 0 and {ShaderRecordSizeLimit}.");
 
         var stageByName = new Dictionary<string, ShaderStage>(stages.Length);
         for (int i = 0; i < stages.Length; i++)

@@ -86,6 +86,7 @@ public class TestRayTracingPipelineShader : GraphicTestGameBase
             ],
         };
         using var rtPipeline = RayTracingPipelineState.New(device, in pipelineDesc);
+        Assert.Throws<ArgumentOutOfRangeException>(() => RayTracingPipelineState.New(device, pipelineDesc with { MaxShaderRecordSize = RayTracingPipelineState.ShaderRecordSizeLimit + 4 }));
 
         var redTint = new Vector4(1, 0, 0, 1);
         var greenTint = new Vector4(0, 1, 0, 1);
