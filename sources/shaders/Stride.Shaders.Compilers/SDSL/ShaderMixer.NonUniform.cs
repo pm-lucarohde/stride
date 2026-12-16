@@ -10,7 +10,7 @@ namespace Stride.Shaders.Compilers.SDSL;
 
 public partial class ShaderMixer
 {
-    /// <summary>Decorates NonUniform what a NonUniformResourceIndex reaches, including locals, branches, arithmetic and method parameters.</summary>
+    /// <summary>Decorates NonUniform what a NonUniformResourceIndex reaches: locals and their members, branches, arithmetic, parameters and returns.</summary>
     private static void DecorateNonUniformResources(SpirvContext context, SpirvBuffer temp)
     {
         var nonUniform = new HashSet<int>();
@@ -35,10 +35,19 @@ public partial class ShaderMixer
             if (i.Op == Op.OpFunction)
                 parameters[((OpFunction)i).ResultId] = currentParameters = [];
             else if (i.Op == Op.OpFunctionParameter)
+            {
+                // A pointer parameter is an out or inout argument: it is tracked like a local
                 currentParameters!.Add(((OpFunctionParameter)i).ResultId);
+                localVars.Add(((OpFunctionParameter)i).ResultId);
+            }
             else if (i.Op == Op.OpVariable && (OpVariable)i is { StorageClass: StorageClass.Function or StorageClass.Private } localVar)
                 localVars.Add(localVar.ResultId);
         }
+
+        // The local an access chain points into: a store of a non-uniform value to a member marks the whole local
+        var chainRoots = new Dictionary<int, int>();
+        var nonUniformReturns = new HashSet<int>();
+        int currentFunction = 0;
 
         // A method can come before its callers: repeat until nothing is added
         var added = new List<int>();
@@ -50,17 +59,28 @@ public partial class ShaderMixer
             {
                 switch (i.Op)
                 {
-                    case Op.OpStore when nonUniform.Contains(i.Words[2]) && localVars.Contains(i.Words[1]):
-                        if (nonUniformVars.Add(i.Words[1]))
+                    case Op.OpFunction:
+                        currentFunction = ((OpFunction)i).ResultId;
+                        break;
+                    case Op.OpReturnValue when nonUniform.Contains(i.Words[1]):
+                        if (nonUniformReturns.Add(currentFunction))
                             changed = true;
                         break;
-                    case Op.OpAccessChain when (OpAccessChain)i is { } chain && (nonUniform.Contains(chain.BaseId) || AnyNonUniform(chain.Indexes.Elements.Span)):
-                        Add(chain.ResultId);
+                    case Op.OpStore when nonUniform.Contains(i.Words[2]) && Root(i.Words[1]) is var root && localVars.Contains(root):
+                        if (nonUniformVars.Add(root))
+                            changed = true;
                         break;
-                    case Op.OpInBoundsAccessChain when (OpInBoundsAccessChain)i is { } chain && (nonUniform.Contains(chain.BaseId) || AnyNonUniform(chain.Indexes.Elements.Span)):
-                        Add(chain.ResultId);
+                    case Op.OpAccessChain when (OpAccessChain)i is { } chain:
+                        chainRoots.TryAdd(chain.ResultId, Root(chain.BaseId));
+                        if (nonUniform.Contains(chain.BaseId) || AnyNonUniform(chain.Indexes.Elements.Span))
+                            Add(chain.ResultId);
                         break;
-                    case Op.OpLoad when (OpLoad)i is { } load && (nonUniformVars.Contains(load.Pointer) || (opaqueTypes.Contains(load.ResultType) && nonUniform.Contains(load.Pointer))):
+                    case Op.OpInBoundsAccessChain when (OpInBoundsAccessChain)i is { } chain:
+                        chainRoots.TryAdd(chain.ResultId, Root(chain.BaseId));
+                        if (nonUniform.Contains(chain.BaseId) || AnyNonUniform(chain.Indexes.Elements.Span))
+                            Add(chain.ResultId);
+                        break;
+                    case Op.OpLoad when (OpLoad)i is { } load && (nonUniformVars.Contains(Root(load.Pointer)) || (opaqueTypes.Contains(load.ResultType) && nonUniform.Contains(load.Pointer))):
                         Add(load.ResultId);
                         break;
                     case Op.OpSampledImage when (OpSampledImage)i is { } sampledImage && (nonUniform.Contains(sampledImage.Image) || nonUniform.Contains(sampledImage.Sampler)):
@@ -98,13 +118,24 @@ public partial class ShaderMixer
                         if (nonUniform.Contains(i.Words[3]))
                             Add(i.Words[2]);
                         break;
+                    case Op.OpCompositeConstruct or Op.OpCompositeInsert or Op.OpVectorShuffle:
+                        // Constituents, or the object and composite of an insert, or the two vectors of a shuffle
+                        if (AnyNonUniform(i.Op == Op.OpCompositeConstruct ? i.Words[3..] : i.Words[3..5]))
+                            Add(i.Words[2]);
+                        break;
                     case Op.OpFunctionCall when (OpFunctionCall)i is { } call && parameters.TryGetValue(call.Function, out var calleeParameters):
+                        if (nonUniformReturns.Contains(call.Function))
+                            Add(call.ResultId);
                         var arguments = call.Arguments.Elements.Span;
                         for (var k = 0; k < arguments.Length && k < calleeParameters.Count; k++)
                         {
                             if (nonUniform.Contains(arguments[k]))
                                 Add(calleeParameters[k]);
-                            if (nonUniformVars.Contains(arguments[k]) && nonUniformVars.Add(calleeParameters[k]))
+                            var argumentRoot = Root(arguments[k]);
+                            if (nonUniformVars.Contains(argumentRoot) && nonUniformVars.Add(calleeParameters[k]))
+                                changed = true;
+                            // An out or inout parameter written with a non-uniform value hands it back to the argument
+                            if (nonUniformVars.Contains(calleeParameters[k]) && localVars.Contains(argumentRoot) && nonUniformVars.Add(argumentRoot))
                                 changed = true;
                         }
                         break;
@@ -114,6 +145,8 @@ public partial class ShaderMixer
 
         foreach (var id in added)
             context.Add(new OpDecorate(id, Decoration.NonUniform, []));
+
+        int Root(int pointer) => chainRoots.TryGetValue(pointer, out var root) ? root : pointer;
 
         bool AnyNonUniform(ReadOnlySpan<int> ids)
         {

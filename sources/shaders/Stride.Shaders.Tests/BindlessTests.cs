@@ -126,6 +126,51 @@ public class BindlessTests : IDisposable
     }
 
     [Fact]
+    public void NonUniformPropagatesThroughReturnsOutParamsStructMembersAndVectors()
+    {
+        const string code = """
+            shader BindlessNonUniformReach
+            {
+                struct Material { uint TexIdx; uint BufIdx; };
+
+                Texture2D Textures[];
+                ByteAddressBuffer Buffers[];
+                Texture2D Normals[];
+                Texture2D Masks[];
+                SamplerState Linear;
+                RWStructuredBuffer<float4> Out;
+
+                uint PickIndex(uint i) { return NonUniformResourceIndex(i); }
+                void PickOut(uint i, out uint index) { index = NonUniformResourceIndex(i); }
+
+                [numthreads(1, 1, 1)]
+                void CSMain(uint3 id : SV_DispatchThreadID)
+                {
+                    float4 c = Textures[PickIndex(id.x)].SampleLevel(Linear, float2(0.5, 0.5), 0);
+                    uint outIdx;
+                    PickOut(id.y, outIdx);
+                    c.x += asfloat(Buffers[outIdx].Load(0));
+                    Material m;
+                    m.TexIdx = NonUniformResourceIndex(id.z);
+                    m.BufIdx = 0;
+                    c += Normals[m.TexIdx].SampleLevel(Linear, float2(0.5, 0.5), 0);
+                    uint2 pair = uint2(NonUniformResourceIndex(id.x + 1u), 0u);
+                    c += Masks[pair.x].SampleLevel(Linear, float2(0.5, 0.5), 0);
+                    Out[id.x] = c;
+                }
+            }
+            """;
+
+        var (_, disassembly) = Mix("BindlessNonUniformReach", code);
+        var nonUniform = Regex.Matches(disassembly, @"OpDecorate %(\S+) NonUniform\b").Select(m => m.Groups[1].Value).ToHashSet();
+        foreach (var table in new[] { "Textures", "Buffers", "Normals", "Masks" })
+        {
+            var chain = Regex.Match(disassembly, $@"%(\S+) = OpAccessChain %\S+ %BindlessNonUniformReach_{table}\S* %(\S+)");
+            Assert.True(chain.Success && nonUniform.Contains(chain.Groups[1].Value), $"The access to {table} is not NonUniform.");
+        }
+    }
+
+    [Fact]
     public void BindlessTablesUsedViaHelperOrGetDimensionsAndDynamicUniformIndex()
     {
         const string code = """
