@@ -45,7 +45,7 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
     }
 
-    // GI off, GI on with every debug view, then the indirect light of the probes alone
+    // GI off, GI on with every debug view, then GI from the probes alone
     private static int CaptureCount => 2 + Views.Length;
 
     protected override int CheckedFrame => FirstCaptureFrame + CaptureCount * FramesPerCapture;
@@ -148,11 +148,11 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         var probesOnly = index == CaptureCount - 1;
         Renderer.GlobalIllumination.Enabled = FrameGameSystem.CurrentFrame >= FirstCaptureFrame && index > 0;
         Renderer.GlobalIllumination.SurfelsEnabled = !probesOnly;
-        Renderer.DebugView = probesOnly ? RayTracingDebugView.IndirectDiffuse : index > 0 ? Views[index - 1] : RayTracingDebugView.None;
+        Renderer.DebugView = !probesOnly && index > 0 ? Views[index - 1] : RayTracingDebugView.None;
     }
 
     private static string CaptureName(int index)
-        => index == 0 ? "GIOff" : index == 1 ? "GIOn" : index == CaptureCount - 1 ? "ProbesOnlyIndirectDiffuse" : Views[index - 1].ToString();
+        => index == 0 ? "GIOff" : index == 1 ? "GIOn" : index == CaptureCount - 1 ? "ProbesOnly" : Views[index - 1].ToString();
 
     private void ShowStatus()
     {
