@@ -47,10 +47,10 @@ public class ProbeClipmapTest : RayTracingGameTestBase
         settings.ProbesPerFrame = 64;
         settings.ProbeHysteresis = 0;
         AddAmbientLight(Sky);
-        // A black floor below every probe, which sits between y = -2 and 1
+        // A black floor below every probe, which sits between y = -1.5 and 1.5
         if (withFloor)
             AddPlane(new Vector3(0, -2.5f, 0), 1000, new ComputeColor(new Color4(0, 0, 0, 1)), Graphics.GeometricPrimitives.NormalDirection.UpY);
-        // A closed cube around the probe at (0, 0, 5) in front of the camera, and no other
+        // A closed cube around the probe of cell (0, 0, 5), at (0.5, 0.5, 5.5) in front of the camera, and no other
         if (withCube)
         {
             var material = Material.New(GraphicsDevice, new MaterialDescriptor
@@ -58,7 +58,7 @@ public class ProbeClipmapTest : RayTracingGameTestBase
                 Attributes = { Diffuse = new MaterialDiffuseMapFeature(new ComputeColor(Color4.White)), DiffuseModel = new MaterialDiffuseLambertModelFeature() },
             });
             var cube = new CubeProceduralModel { Size = new Vector3(0.6f), MaterialInstance = { Material = material } };
-            TestScene.Entities.Add(new Entity(position: new Vector3(0, 0, 5)) { new ModelComponent(new ProceduralModelDescriptor(cube).GenerateModel(Services)) });
+            TestScene.Entities.Add(new Entity(position: new Vector3(0.5f, 0.5f, 5.5f)) { new ModelComponent(new ProceduralModelDescriptor(cube).GenerateModel(Services)) });
         }
     }
 

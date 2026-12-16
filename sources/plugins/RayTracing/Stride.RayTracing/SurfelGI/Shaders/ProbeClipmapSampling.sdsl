@@ -28,7 +28,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             edge = 0;
             float spacing = LevelSpacing(level);
             float3 biased = position + normal * (0.25 * spacing);
-            float3 local = biased / spacing - float3(ProbeOrigins[level].xyz);
+            float3 local = biased / spacing - 0.5 - float3(ProbeOrigins[level].xyz);
             float3 far = float3(ProbeGrid.xyz - 1) - local;
             if (any(local < 0) || any(far <= 0))
                 return false;

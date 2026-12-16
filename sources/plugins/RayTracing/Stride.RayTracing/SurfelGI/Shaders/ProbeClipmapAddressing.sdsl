@@ -56,9 +56,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return origin + PositiveModulo(slot - origin, ProbeGrid.xyz);
         }
 
+        // Probes sit at cell centers, off the whole-unit planes that floors and walls of a scene often lie on
         float3 ProbePosition(int level, int3 cell)
         {
-            return float3(cell) * LevelSpacing(level);
+            return (float3(cell) + 0.5) * LevelSpacing(level);
         }
 
         int2 ProbeTile(int index, int tileSize)

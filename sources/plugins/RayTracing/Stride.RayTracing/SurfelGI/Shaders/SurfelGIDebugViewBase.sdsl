@@ -53,7 +53,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             for (int level = 0; level < levels; level++)
             {
                 float spacing = LevelSpacing(level);
-                float3 local = worldPos / spacing - (float3)ProbeOrigins[level].xyz;
+                float3 local = worldPos / spacing - 0.5 - (float3)ProbeOrigins[level].xyz;
                 if (all(local >= 0.0) && all(local <= (float3)(ProbeGrid.xyz - 1)))
                     return level;
             }
