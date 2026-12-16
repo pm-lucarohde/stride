@@ -107,7 +107,7 @@ public partial class CommandList
     }
 
     /// <summary>Launches ray generation threads whose (width, height, depth) uint3 dimensions are read from <paramref name="indirectArgumentsBuffer"/>.</summary>
-    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline support.</exception>
+    /// <exception cref="NotSupportedException">The device has no ray tracing pipeline or indirect dispatch support.</exception>
     public void DispatchRays(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes = 0)
     {
         GraphicsDevice.CheckRayTracingPipelineSupport();
