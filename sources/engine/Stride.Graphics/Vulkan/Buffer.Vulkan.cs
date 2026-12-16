@@ -315,6 +315,13 @@ namespace Stride.Graphics
                         NativePipelineStageMask |= VkPipelineStageFlags.AccelerationStructureBuildKHR;
                     }
                 }
+
+                // Buffers without usage flags are still transfer sources and destinations; None would skip transfer barriers
+                if (NativePipelineStageMask == VkPipelineStageFlags.None)
+                {
+                    NativePipelineStageMask = VkPipelineStageFlags.Transfer;
+                    NativeAccessMask = VkAccessFlags.TransferRead | VkAccessFlags.TransferWrite;
+                }
             }
 
             NativeAllocationCount++;
