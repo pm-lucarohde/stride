@@ -121,7 +121,8 @@ namespace Stride.Graphics
                 if (src.Type == RayTracingGeometryType.Triangles)
                 {
                     ref readonly var tri = ref src.Triangles;
-                    var indexFormat = tri.IndexBuffer is null
+                    var hasIndices = tri.IndexCount > 0;
+                    var indexFormat = !hasIndices
                         ? Format.FormatUnknown
                         : tri.IndexFormat == IndexElementSize.Int32 ? Format.FormatR32Uint : Format.FormatR16Uint;
                     native[i] = new RaytracingGeometryDesc
@@ -133,12 +134,12 @@ namespace Stride.Graphics
                             Transform3x4 = tri.TransformBuffer is not null ? tri.TransformBuffer.GPUVirtualAddress + (ulong)tri.TransformOffset : 0UL,
                             IndexFormat = indexFormat,
                             VertexFormat = (Format)tri.VertexFormat,
-                            IndexCount = (uint)(tri.IndexBuffer is not null ? tri.IndexCount : 0),
+                            IndexCount = (uint)(hasIndices ? tri.IndexCount : 0),
                             VertexCount = (uint)tri.VertexCount,
-                            IndexBuffer = tri.IndexBuffer is not null ? tri.IndexBuffer.GPUVirtualAddress + (ulong)tri.IndexOffset : 0UL,
+                            IndexBuffer = hasIndices && tri.IndexBuffer is not null ? tri.IndexBuffer.GPUVirtualAddress + (ulong)tri.IndexOffset : 0UL,
                             VertexBuffer = new GpuVirtualAddressAndStride
                             {
-                                StartAddress = tri.VertexBuffer.GPUVirtualAddress + (ulong)tri.VertexOffset,
+                                StartAddress = tri.VertexBuffer is not null ? tri.VertexBuffer.GPUVirtualAddress + (ulong)tri.VertexOffset : 0UL,
                                 StrideInBytes = (ulong)tri.VertexStride,
                             },
                         },
@@ -156,7 +157,7 @@ namespace Stride.Graphics
                             AABBCount = (ulong)aabbs.Count,
                             AABBs = new GpuVirtualAddressAndStride
                             {
-                                StartAddress = aabbs.Buffer.GPUVirtualAddress + (ulong)aabbs.Offset,
+                                StartAddress = aabbs.Buffer is not null ? aabbs.Buffer.GPUVirtualAddress + (ulong)aabbs.Offset : 0UL,
                                 StrideInBytes = (ulong)aabbs.Stride,
                             },
                         },
