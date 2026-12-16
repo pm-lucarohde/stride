@@ -43,7 +43,7 @@ index 4a837f8d..867859b4 100644
  		std::string constant_null_initializer = "";
  		SPIRType::BaseType boolean_in_struct_remapped_type = SPIRType::Boolean;
 diff --git a/spirv_hlsl.cpp b/spirv_hlsl.cpp
-index 05fdcd9e..9e6f1487 100644
+index 05fdcd9e..9f1b667a 100644
 --- a/spirv_hlsl.cpp
 +++ b/spirv_hlsl.cpp
 @@ -1230,8 +1230,80 @@ void CompilerHLSL::emit_interface_block_in_struct(const SPIRVariable &var, unord
@@ -241,7 +241,7 @@ index 05fdcd9e..9e6f1487 100644
  
  		if (hlsl_options.shader_model >= 51)
  			return join(" : register(", space, binding, ", space", space_set, ")");
-@@ -7396,6 +7498,29 @@ void CompilerHLSL::emit_instruction(const Instruction &instruction)
+@@ -7396,6 +7498,30 @@ void CompilerHLSL::emit_instruction(const Instruction &instruction)
  			SPIRV_CROSS_THROW("Rasterizer order views require Shader Model 5.1.");
  		break; // Nothing to do in the body
  
@@ -253,6 +253,7 @@ index 05fdcd9e..9e6f1487 100644
 +		flush_variable_declaration(ops[1]);
 +		statement("CallShader(", to_expression(ops[0]), ", ", to_expression(ops[1]), ");");
 +		register_write(ops[1]);
++		flush_control_dependent_expressions(current_emitting_block->self);
 +		break;
 +
 +	case OpReportIntersectionKHR:
@@ -271,7 +272,7 @@ index 05fdcd9e..9e6f1487 100644
  	case OpRayQueryInitializeKHR:
  	{
  		flush_variable_declaration(ops[0]);
-@@ -7815,6 +7940,8 @@ string CompilerHLSL::compile()
+@@ -7815,6 +7941,8 @@ string CompilerHLSL::compile()
  	backend.force_merged_mesh_block = get_execution_model() == ExecutionModelMeshEXT;
  	backend.force_gl_in_out_block = backend.force_merged_mesh_block;
  	backend.supports_empty_struct = hlsl_options.shader_model <= 30;
@@ -280,7 +281,7 @@ index 05fdcd9e..9e6f1487 100644
  
  	// SM 4.1 does not support precise for some reason.
  	backend.support_precise_qualifier = hlsl_options.shader_model >= 50 || hlsl_options.shader_model == 40;
-@@ -7826,6 +7953,8 @@ string CompilerHLSL::compile()
+@@ -7826,6 +7954,8 @@ string CompilerHLSL::compile()
  	build_function_control_flow_graphs_and_analyze();
  	validate_shader_model();
  	update_active_builtins();
@@ -289,7 +290,7 @@ index 05fdcd9e..9e6f1487 100644
  	analyze_image_and_sampler_usage();
  	analyze_interlocked_resource_usage();
  	if (get_execution_model() == ExecutionModelMeshEXT)
-@@ -7869,9 +7998,10 @@ string CompilerHLSL::compile()
+@@ -7869,9 +7999,10 @@ string CompilerHLSL::compile()
  		else
  		{
  			emit_function(get<SPIRFunction>(ir.default_entry_point), Bitset());
@@ -301,7 +302,7 @@ index 05fdcd9e..9e6f1487 100644
  				emit_hlsl_entry_point();
  		}
  
-@@ -7880,7 +8010,7 @@ string CompilerHLSL::compile()
+@@ -7880,7 +8011,7 @@ string CompilerHLSL::compile()
  
  	// Entry point in HLSL is always main() for the time being.
  	// Skip the rename for library modules; their exports keep their declared names.
@@ -310,7 +311,7 @@ index 05fdcd9e..9e6f1487 100644
  		get_entry_point().name = "main";
  
  	return buffer.str();
-@@ -8044,3 +8174,211 @@ void CompilerHLSL::cast_to_variable_store(uint32_t target_id, std::string &expr,
+@@ -8044,3 +8175,215 @@ void CompilerHLSL::cast_to_variable_store(uint32_t target_id, std::string &expr,
  	unrolled_expr += ")";
  	expr = std::move(unrolled_expr);
  }
@@ -353,10 +354,15 @@ index 05fdcd9e..9e6f1487 100644
 +	if (hlsl_options.shader_model < 63)
 +		SPIRV_CROSS_THROW("Ray tracing shaders need shader model 6.3 or higher.");
 +
-+	// compile() may run again on the same compiler: the functions keep the parameters added the first time.
-+	if (ray_tracing_prepared)
++	// compile() may run again on the same compiler: the functions keep the parameters added the first time,
++	// which belong to that entry point.
++	if (ray_tracing_prepared_entry_point != 0)
++	{
++		if (ray_tracing_prepared_entry_point != ir.default_entry_point)
++			SPIRV_CROSS_THROW("A compiler writes one ray tracing entry point: create another compiler for the next one.");
 +		return;
-+	ray_tracing_prepared = true;
++	}
++	ray_tracing_prepared_entry_point = ir.default_entry_point;
 +
 +	auto model = get_execution_model();
 +	uint32_t payload = 0;
@@ -483,14 +489,13 @@ index 05fdcd9e..9e6f1487 100644
 +
 +void CompilerHLSL::add_ray_tracing_parameter(SPIRFunction &func, uint32_t var_id)
 +{
-+	// The body keeps using the variable: the parameter gets its name, as the call sites do.
-+	if (get_name(var_id).empty())
-+	{
-+		auto storage = get<SPIRVariable>(var_id).storage;
-+		set_name(var_id, storage == StorageClassHitAttributeKHR      ? "hitAttributes" :
-+		                 storage == StorageClassIncomingCallableDataKHR ? "callableData" :
-+		                                                                  "rayPayload");
-+	}
++	// The body keeps using the variable, so the parameter takes its name: a reserved one, which no local or
++	// parameter of the function can take first and rename the added parameter away from the body.
++	auto storage = get<SPIRVariable>(var_id).storage;
++	set_name(var_id, join(storage == StorageClassHitAttributeKHR      ? "_rt_hitAttributes_" :
++	                      storage == StorageClassIncomingCallableDataKHR ? "_rt_callableData_" :
++	                                                                       "_rt_rayPayload_",
++	                      var_id));
 +
 +	// A Function pointer type, so the parameter is declared inout like any written pointer parameter.
 +	SPIRType ptr_type = get<SPIRType>(get<SPIRVariable>(var_id).basetype);
@@ -523,7 +528,7 @@ index 05fdcd9e..9e6f1487 100644
 +	flush_control_dependent_expressions(current_emitting_block->self);
 +}
 diff --git a/spirv_hlsl.hpp b/spirv_hlsl.hpp
-index 4eb70ea6..03e3fdd9 100644
+index 4eb70ea6..1ad8ffb1 100644
 --- a/spirv_hlsl.hpp
 +++ b/spirv_hlsl.hpp
 @@ -25,6 +25,7 @@
@@ -560,7 +565,7 @@ index 4eb70ea6..03e3fdd9 100644
 +	void add_ray_tracing_parameter(SPIRFunction &func, uint32_t var_id);
 +	void emit_trace_ray(const uint32_t *ops);
 +	uint32_t ray_tracing_hit_attribute_variable() const;
-+	bool ray_tracing_prepared = false;
++	uint32_t ray_tracing_prepared_entry_point = 0;
  };
  } // namespace SPIRV_CROSS_NAMESPACE
  

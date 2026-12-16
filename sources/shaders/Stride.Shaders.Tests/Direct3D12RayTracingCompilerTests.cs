@@ -297,6 +297,43 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         Assert.Contains($"register(b0, space{SpirvTranslator.ShaderRecordRegisterSpace})", hlsl);
     }
 
+    [Fact]
+    public void HelperParameterNamedLikeThePayloadKeepsThePayloadParameter()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        const string code = """
+            shader RtHelperNamesD3D12
+            {
+                struct Payload { float4 Color; };
+                struct CallData { float Value; };
+
+                void Shade(float4 rayPayload, inout Payload p)
+                {
+                    CallData data;
+                    data.Value = rayPayload.x;
+                    CallShader(0, data);
+                    p.Color = rayPayload * data.Value;
+                }
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    Shade(float4(a.barycentrics, 0, 1), p);
+                }
+            }
+            """;
+        var (bytecode, _) = Mix("RtHelperNamesD3D12", code);
+        var legalized = SpirvTools.Optimize(MemoryMarshal.Cast<byte, uint>(bytecode), ["--eliminate-dead-code-aggressive"], preserveInterface: true);
+        var translator = new SpirvTranslator(legalized.AsMemory());
+        var hlsl = translator.Translate(Backend.Hlsl, translator.GetEntryPoints().Single(), hlslShaderModel: 65, preserveStructuredBuffers: false);
+        // The added parameter has a reserved name, so the helper's own parameter can't take it away from the body
+        Assert.Contains("void RtHelperNamesD3D12_Shade(float4 rayPayload, inout Payload p)", hlsl);
+        var parameter = System.Text.RegularExpressions.Regex.Match(hlsl, @"void ClosestHit\(inout Payload (_rt_rayPayload_\d+), ");
+        Assert.True(parameter.Success, hlsl);
+        Assert.Contains($"{parameter.Groups[1].Value} = ", hlsl);
+        Assert.Contains("CallShader(", hlsl);
+    }
+
     private (byte[] Bytecode, List<InterfaceProcessor.EntryPointInfo> EntryPoints) Mix(string name, string code)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, $"{name}.sdsl"), code);
