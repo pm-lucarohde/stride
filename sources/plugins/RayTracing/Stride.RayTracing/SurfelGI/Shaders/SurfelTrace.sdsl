@@ -113,10 +113,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             else
             {
-                // Short-ray miss: reuse distant probe clipmap if covered, otherwise sky radiance
+                // Short-ray miss: reuse distant probe clipmap along the ray direction, otherwise sky radiance
                 float3 rayEnd = origin + dir * SurfelRayLength;
                 float3 probeFallback;
-                radiance = TrySampleProbeIrradiance(rayEnd, -dir, probeFallback) ? probeFallback : SkyRadiance(dir);
+                radiance = TrySampleProbeIrradiance(rayEnd, dir, probeFallback) ? probeFallback : SkyRadiance(dir);
             }
 
             RayHits[originalIdx] = float4(max(radiance, 0.0), hitDist);
