@@ -109,7 +109,7 @@ internal static class BarrierMapping
         if ((sync & BarrierSync.PixelShader) != 0)
             stages |= VkPipelineStageFlags.FragmentShader;
         if ((sync & BarrierSync.NonPixelShader) != 0)
-            stages |= shaderStages & ~(VkPipelineStageFlags.FragmentShader | VkPipelineStageFlags.ComputeShader);
+            stages |= shaderStages & ~(VkPipelineStageFlags.FragmentShader | VkPipelineStageFlags.ComputeShader | VkPipelineStageFlags.RayTracingShaderKHR);
         if ((sync & BarrierSync.ComputeShader) != 0)
             stages |= VkPipelineStageFlags.ComputeShader;
         if ((sync & BarrierSync.DepthStencil) != 0)
