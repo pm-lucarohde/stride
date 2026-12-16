@@ -715,7 +715,6 @@ internal static class EntryPointWrapperGenerator
     {
         var (start, end) = SpirvBuilder.FindMethodBounds(buffer, caller);
         var loadSources = new Dictionary<int, int>();
-        var copiedIn = new HashSet<int>();
         var copiedOut = new HashSet<int>();
         int[] arguments = [];
         for (var idx = start; idx < end; idx++)
@@ -723,19 +722,14 @@ internal static class EntryPointWrapperGenerator
             var instruction = buffer[idx];
             if (instruction.Op == Op.OpLoad)
                 loadSources[instruction.Words[2]] = instruction.Words[3];
-            else if (instruction.Op == Op.OpStore && loadSources.TryGetValue(instruction.Words[2], out var source))
-            {
-                if (source == payload)
-                    copiedIn.Add(instruction.Words[1]);
-                if (instruction.Words[1] == payload)
-                    copiedOut.Add(source);
-            }
+            else if (instruction.Op == Op.OpStore && loadSources.TryGetValue(instruction.Words[2], out var source) && instruction.Words[1] == payload)
+                copiedOut.Add(source);
             else if (instruction.Op == Op.OpFunctionCall && instruction.Words[2] == callId)
                 arguments = instruction.Words[4..].ToArray();
         }
         for (var index = 0; index < arguments.Length; index++)
         {
-            if (arguments[index] == payload || (copiedIn.Contains(arguments[index]) && copiedOut.Contains(arguments[index])))
+            if (arguments[index] == payload || copiedOut.Contains(arguments[index]))
                 return index;
         }
         return -1;

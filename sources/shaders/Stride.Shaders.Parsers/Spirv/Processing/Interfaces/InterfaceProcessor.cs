@@ -568,6 +568,7 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
 
             var result = new List<(ExecutionModel, Symbol)>();
             var seen = new HashSet<int>();
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (funcId, model) in stageByFunc)
             {
                 if (!context.Names.TryGetValue(funcId, out var methodName) || !table.TryResolveSymbol(methodName, out var symbol))
@@ -609,7 +610,11 @@ namespace Stride.Shaders.Spirv.Processing.Interfaces
                 }
 
                 if (seen.Add(resolved.IdRef))
+                {
+                    if (!seenNames.Add(methodName))
+                        throw new InvalidOperationException($"Duplicate ray tracing entry point name '{methodName}': each [shader(\"...\")] entry point must have a unique name.");
                     result.Add((model, resolved));
+                }
             }
             return result;
         }

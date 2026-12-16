@@ -415,6 +415,56 @@ public class RayTracingPipelineTests : IDisposable
         Assert.Contains("SDSL0328", log);
     }
 
+    [Fact]
+    public void AnyHitOutPayloadHelperCopiesPayloadBeforeTerminating()
+    {
+        const string code = """
+            shader RtAnyHitOutHelper
+            {
+                struct Payload { float4 Color; };
+
+                void Reject(out Payload q)
+                {
+                    q.Color = float4(0, 1, 0, 1);
+                    IgnoreHit();
+                }
+
+                [shader("anyhit")]
+                void AnyHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    Reject(p);
+                }
+            }
+            """;
+
+        var (_, _, disassembly) = Mix("RtAnyHitOutHelper", code);
+        var incoming = System.Text.RegularExpressions.Regex.Match(disassembly, @"(%\S+) = OpVariable %\S+ IncomingRayPayloadKHR").Groups[1].Value;
+        var body = System.Text.RegularExpressions.Regex.Match(disassembly, @"%[^\s]*Reject[^\s]* = OpFunction .*?OpFunctionEnd", System.Text.RegularExpressions.RegexOptions.Singleline).Value;
+        Assert.Contains($"OpStore {incoming} ", body);
+    }
+
+    [Fact]
+    public void DuplicateRayTracingEntryPointNamesFailCleanly()
+    {
+        File.WriteAllText(Path.Combine(sourceDir.FullName, "DupRtNames.sdsl"), """
+            shader DupRtNames
+            {
+                struct PayloadA { float4 Color; };
+                struct PayloadB { float Value; };
+
+                [shader("miss")]
+                void OnMiss(inout PayloadA p) { p.Color = 0; }
+
+                [shader("miss")]
+                void OnMiss(inout PayloadB p) { p.Value = 0; }
+            }
+            """);
+
+        var (ok, log, _, _, _) = MixCore("DupRtNames");
+        Assert.False(ok);
+        Assert.Contains("Duplicate ray tracing entry point name 'OnMiss'", log);
+    }
+
     private (EffectReflection Reflection, List<InterfaceProcessor.EntryPointInfo> EntryPoints, string Disassembly) Mix(string name, string code)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, $"{name}.sdsl"), code);
