@@ -24,11 +24,13 @@ namespace Stride.Rendering.RayTracing.Tests;
 /// <summary>Realistic indoor/outdoor 1440p test scene measuring A/B frame times, GPU timestamps, memory and per-frame allocations.</summary>
 public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
 {
+    // Phase B replays the frames of phase A with GI on, so both time the same stretch of the tour
     private const int PhaseAWarmupStart = 25;
     private const int PhaseAWarmupEnd = 45;
     private const int PhaseAEnd = 75;
-    private const int PhaseBWarmupEnd = 90;
-    private const int PhaseBEnd = 121;
+    private const int PhaseBStart = PhaseAEnd + 1;
+    private const int PhaseBWarmupEnd = PhaseBStart + (PhaseAWarmupEnd - PhaseAWarmupStart);
+    private const int PhaseBEnd = PhaseBStart + (PhaseAEnd - PhaseAWarmupStart);
 
     private readonly ITestOutputHelper output;
     private readonly MultisampleCount msaa;
@@ -66,7 +68,8 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
         GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
     }
 
-    protected override int CheckedFrame => runAbBenchmark ? PhaseBEnd : 32;
+    // The back buffer read-back of the checked frame stays out of the timed frames
+    protected override int CheckedFrame => runAbBenchmark ? PhaseBEnd + 1 : 32;
 
     protected override void SetUpScene()
     {
@@ -237,13 +240,13 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
         {
             if (f == PhaseAWarmupStart)
                 Renderer.GlobalIllumination.Enabled = false;
-            else if (f == PhaseAEnd + 1)
+            else if (f == PhaseBStart)
                 Renderer.GlobalIllumination.Enabled = true;
         }
 
         // Deterministic camera tour and animation repeated identically across both measured A/B phases
         var phaseFrame = runAbBenchmark
-            ? (f <= PhaseAEnd ? Math.Max(0, f - PhaseAWarmupStart) : f - (PhaseAEnd + 1))
+            ? (f < PhaseBStart ? Math.Max(0, f - PhaseAWarmupStart) : f - PhaseBStart)
             : f;
         var t = phaseFrame * 0.04f;
         if (cameraEntity is not null)
@@ -282,7 +285,7 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
                 sumAllocOff += allocBytes;
                 countFrameOff++;
             }
-            else if (f > PhaseBWarmupEnd && f < PhaseBEnd)
+            else if (f > PhaseBWarmupEnd && f <= PhaseBEnd)
             {
                 sumFrameMsOn += elapsedMs;
                 sumAllocOn += allocBytes;
