@@ -21,6 +21,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int RayBinCount = 256;
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;
+    // Blur steps in quarter pixels: an even count ends in the quarter texture, the full one holds the passes between
+    private static readonly int[] DenoiseSteps = [1, 2, 4, 8];
 
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader initEffect;
@@ -41,6 +43,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly ComputeEffectShader applyQuarterMSEffect;
     private readonly ComputeEffectShader upsampleEffect;
     private readonly ComputeEffectShader upsampleMSEffect;
+    private readonly ComputeEffectShader[] denoiseEffects = new ComputeEffectShader[DenoiseSteps.Length];
     private readonly RenderContext renderContext;
     private ComputeEffectShader debugViewEffect;
     private ComputeEffectShader debugViewMSEffect;
@@ -117,6 +120,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         applyQuarterMSEffect = NewCompute(context, "SurfelApplyQuarterMS", 8, 8);
         upsampleEffect = NewCompute(context, "SurfelUpsample", 8, 8);
         upsampleMSEffect = NewCompute(context, "SurfelUpsampleMS", 8, 8);
+        for (int i = 0; i < denoiseEffects.Length; i++)
+            denoiseEffects[i] = NewCompute(context, "SurfelDenoise", 8, 8);
     }
 
     public int MaxSurfels { get; }
@@ -142,7 +147,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
         long indirectBytes = 0;
         foreach (var targets in screenTargets.Values)
-            indirectBytes += TextureBytes(targets.Quarter) + TextureBytes(targets.Full);
+            indirectBytes += TextureBytes(targets.Quarter) + TextureBytes(targets.QuarterNormal) + TextureBytes(targets.Full);
         return (surfelsBytes, gridBytes, raysBytes, indirectBytes);
     }
 
@@ -173,8 +178,11 @@ internal sealed class SurfelGIPipeline : IDisposable
         if (!screenTargets.TryGetValue(size, out var targets))
         {
             var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess | TextureFlags.RenderTarget;
+            var quarterWidth = (size.X + 1) / 2;
+            var quarterHeight = (size.Y + 1) / 2;
             targets = new ScreenTargets(
-                Texture.New2D(device, (size.X + 1) / 2, (size.Y + 1) / 2, PixelFormat.R16G16B16A16_Float, flags),
+                Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16B16A16_Float, flags),
+                Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16_Float, flags),
                 Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags));
             screenTargets.Add(size, targets);
         }
@@ -495,6 +503,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         // 12. Quarter-rate surfel gather + probe clipmap fallback
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(quarterIndirect, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
         var qW = quarterIndirect.Width;
         var qH = quarterIndirect.Height;
@@ -510,6 +519,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridSurfels, gridSurfels);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelRadialDepth, radialDepth);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterIndirectOutput, quarterIndirect);
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterNormalOutput, targets.QuarterNormal);
         if (isMsaa)
         {
             apply.Parameters.Set(SurfelApplyQuarterMSKeys.DepthInput, depthTexture);
@@ -523,7 +533,28 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.ThreadGroupCounts = new Int3((qW + 7) / 8, (qH + 7) / 8, 1);
         apply.Draw(context);
 
-        // 13. Full-resolution joint bilateral upsample
+        // 13. Edge-aware blur within each surface, at growing steps, so single surfels do not show as blotches
+        commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
+        var viewScale = new Vector2(1.0f / renderView.Projection.M11, 1.0f / renderView.Projection.M22);
+        var source = quarterIndirect;
+        var destination = fullIndirect;
+        for (int i = 0; i < DenoiseSteps.Length; i++)
+        {
+            ComputeBarrier(commandList);
+            var denoise = denoiseEffects[i];
+            denoise.Parameters.Set(SurfelDenoiseKeys.ViewScale, viewScale);
+            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterSize, new Int2(qW, qH));
+            denoise.Parameters.Set(SurfelDenoiseKeys.StepSize, DenoiseSteps[i]);
+            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterIndirectInput, source);
+            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterNormalInput, targets.QuarterNormal);
+            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterIndirectOutput, destination);
+            denoise.ThreadGroupCounts = new Int3((qW + 7) / 8, (qH + 7) / 8, 1);
+            denoise.Draw(context);
+            (source, destination) = (destination, source);
+        }
+
+        // 14. Full-resolution joint bilateral upsample
         commandList.ResourceBarrierTransition(quarterIndirect, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
@@ -627,6 +658,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         applyQuarterMSEffect.Dispose();
         upsampleEffect.Dispose();
         upsampleMSEffect.Dispose();
+        foreach (var denoise in denoiseEffects)
+            denoise.Dispose();
         surfelStates.Dispose();
         surfelMoments.Dispose();
         surfelFreeStack.Dispose();
@@ -668,9 +701,11 @@ internal sealed class SurfelGIPipeline : IDisposable
         => commandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
                                      BarrierSync.ComputeShader, BarrierAccess.ShaderRead | BarrierAccess.ShaderWrite | BarrierAccess.IndirectArgument);
 
-    private sealed class ScreenTargets(Texture quarter, Texture full) : IDisposable
+    private sealed class ScreenTargets(Texture quarter, Texture quarterNormal, Texture full) : IDisposable
     {
         public Texture Quarter { get; } = quarter;
+
+        public Texture QuarterNormal { get; } = quarterNormal;
 
         public Texture Full { get; } = full;
 
@@ -679,6 +714,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         public void Dispose()
         {
             Quarter.Dispose();
+            QuarterNormal.Dispose();
             Full.Dispose();
         }
     }

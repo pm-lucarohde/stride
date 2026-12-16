@@ -1,0 +1,71 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>One pass of an edge-aware 3x3 a-trous blur of the quarter-rate indirect diffuse, within each surface.</summary>
+    /// <remarks>Neighbors count only on the plane of the center pixel and with a matching normal, so blotches of single surfels smooth out and edges stay.</remarks>
+    shader SurfelDenoise : ComputeShaderBase, SurfelCommon
+    {
+        // Scales view-space x and y per unit of linear depth at the edges of the view
+        float2 ViewScale;
+        int2 QuarterSize;
+        int StepSize;
+        static const float DenoiseKernel[2] = { 0.5, 0.25 };
+
+        // Read as storage like the output, so the passes swap the two textures without changing their layouts
+        RWTexture2D<float4> QuarterIndirectInput;
+        // View-space normals, octahedral
+        Texture2D<float2> QuarterNormalInput;
+        RWTexture2D<float4> QuarterIndirectOutput;
+
+        float3 ViewPosition(int2 pixel, float linearDepth)
+        {
+            float2 ndc = (float2(pixel) + 0.5) / float2(QuarterSize) * float2(2, -2) + float2(-1, 1);
+            return float3(ndc * ViewScale * linearDepth, -linearDepth);
+        }
+
+        override void Compute()
+        {
+            int2 pixel = int2(streams.DispatchThreadId.xy);
+            if (any(pixel >= QuarterSize))
+                return;
+
+            float4 center = QuarterIndirectInput[pixel];
+            if (center.w <= 0.0)
+            {
+                QuarterIndirectOutput[pixel] = center;
+                return;
+            }
+            float3 centerNormal = OctahedralDecode(QuarterNormalInput.Load(int3(pixel, 0)));
+            float3 centerPosition = ViewPosition(pixel, center.w);
+            // The plane tolerance grows with depth and with the step, as the spacing of the taps does
+            float planeTolerance = center.w * 0.004 * StepSize + 0.01;
+
+            float3 sum = 0;
+            float weightSum = 0;
+            for (int y = -1; y <= 1; y++)
+            {
+                for (int x = -1; x <= 1; x++)
+                {
+                    int2 tap = pixel + int2(x, y) * StepSize;
+                    if (any(tap < 0) || any(tap >= QuarterSize))
+                        continue;
+                    float4 value = QuarterIndirectInput[tap];
+                    if (value.w <= 0.0)
+                        continue;
+                    float3 normal = OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0)));
+                    float facing = saturate(dot(normal, centerNormal));
+                    float facing2 = facing * facing;
+                    float facing4 = facing2 * facing2;
+                    float planeDistance = abs(dot(ViewPosition(tap, value.w) - centerPosition, centerNormal));
+                    float plane = saturate(1.0 - planeDistance / planeTolerance);
+                    float w = DenoiseKernel[abs(x)] * DenoiseKernel[abs(y)] * facing4 * facing4 * facing4 * facing4 * plane;
+                    sum += value.rgb * w;
+                    weightSum += w;
+                }
+            }
+            QuarterIndirectOutput[pixel] = float4(weightSum > 0.0 ? sum / weightSum : center.rgb, center.w);
+        }
+    };
+}
