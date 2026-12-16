@@ -3,7 +3,7 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Gets the irradiance at a surface from the eight probes around it, in the finest level that covers it.</summary>
+    /// <summary>Gets the irradiance at a surface from the eight probes around it, in the finest level that covers it, faded into the next level near its border.</summary>
     /// <remarks>Probes behind the surface or hidden from it by their depth moments weigh less; probes not updated yet are left out.</remarks>
     shader ProbeClipmapSampling : ProbeClipmapAddressing
     {
@@ -21,54 +21,72 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return texel * texelSize;
         }
 
+        // Irradiance from the valid probes of one level; edge is the distance to its border, in cells
+        bool TrySampleLevel(int level, float3 position, float3 normal, out float3 irradiance, out float edge)
+        {
+            irradiance = 0;
+            edge = 0;
+            float spacing = LevelSpacing(level);
+            float3 biased = position + normal * (0.25 * spacing);
+            float3 local = biased / spacing - float3(ProbeOrigins[level].xyz);
+            float3 far = float3(ProbeGrid.xyz - 1) - local;
+            if (any(local < 0) || any(far <= 0))
+                return false;
+            edge = min(min(local.x, min(local.y, local.z)), min(far.x, min(far.y, far.z)));
+
+            int3 baseCell = ProbeOrigins[level].xyz + int3(floor(local));
+            float3 alpha = frac(local);
+            float3 sum = 0;
+            float weightSum = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);
+                int3 cell = baseCell + offset;
+                int index = ProbeIndex(level, cell);
+                if (any(ProbeStates[index] != int4(cell, 1)))
+                    continue;
+
+                float3 toProbe = ProbePosition(level, cell) - biased;
+                float distance = length(toProbe);
+                toProbe /= max(distance, 0.0001);
+                float3 trilinear = lerp(1 - alpha, alpha, float3(offset));
+                float facing = (dot(toProbe, normal) + 1) * 0.5;
+                float weight = facing * facing + 0.2;
+
+                float2 moments = ProbeDepth.SampleLevel(ProbeSampler, ProbeUV(index, -toProbe, ProbeDepthTexels, ProbeDepthTexelSize), 0).xy;
+                if (distance > moments.x)
+                {
+                    float variance = abs(moments.y - moments.x * moments.x);
+                    float delta = distance - moments.x;
+                    float chebyshev = variance / (variance + delta * delta);
+                    weight *= max(chebyshev * chebyshev * chebyshev, 0.05);
+                }
+
+                weight *= trilinear.x * trilinear.y * trilinear.z;
+                sum += weight * ProbeIrradiance.SampleLevel(ProbeSampler, ProbeUV(index, normal, ProbeIrradianceTexels, ProbeIrradianceTexelSize), 0).rgb;
+                weightSum += weight;
+            }
+            if (weightSum <= 0)
+                return false;
+            irradiance = sum / weightSum;
+            return true;
+        }
+
         /// <summary>Samples the probe clipmap and returns whether valid probes covered the point.</summary>
         bool TrySampleProbeIrradiance(float3 position, float3 normal, out float3 irradiance)
         {
             for (int level = 0; level < ProbeGrid.w; level++)
             {
-                float spacing = LevelSpacing(level);
-                float3 biased = position + normal * (0.25 * spacing);
-                float3 local = biased / spacing - float3(ProbeOrigins[level].xyz);
-                if (any(local < 0) || any(local >= float3(ProbeGrid.xyz - 1)))
+                float edge;
+                if (!TrySampleLevel(level, position, normal, irradiance, edge))
                     continue;
 
-                int3 baseCell = ProbeOrigins[level].xyz + int3(floor(local));
-                float3 alpha = frac(local);
-                float3 sum = 0;
-                float weightSum = 0;
-                for (int i = 0; i < 8; i++)
-                {
-                    int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);
-                    int3 cell = baseCell + offset;
-                    int index = ProbeIndex(level, cell);
-                    if (any(ProbeStates[index] != int4(cell, 1)))
-                        continue;
-
-                    float3 toProbe = ProbePosition(level, cell) - biased;
-                    float distance = length(toProbe);
-                    toProbe /= max(distance, 0.0001);
-                    float3 trilinear = lerp(1 - alpha, alpha, float3(offset));
-                    float facing = (dot(toProbe, normal) + 1) * 0.5;
-                    float weight = facing * facing + 0.2;
-
-                    float2 moments = ProbeDepth.SampleLevel(ProbeSampler, ProbeUV(index, -toProbe, ProbeDepthTexels, ProbeDepthTexelSize), 0).xy;
-                    if (distance > moments.x)
-                    {
-                        float variance = abs(moments.y - moments.x * moments.x);
-                        float delta = distance - moments.x;
-                        float chebyshev = variance / (variance + delta * delta);
-                        weight *= max(chebyshev * chebyshev * chebyshev, 0.05);
-                    }
-
-                    weight *= trilinear.x * trilinear.y * trilinear.z;
-                    sum += weight * ProbeIrradiance.SampleLevel(ProbeSampler, ProbeUV(index, normal, ProbeIrradianceTexels, ProbeIrradianceTexelSize), 0).rgb;
-                    weightSum += weight;
-                }
-                if (weightSum > 0)
-                {
-                    irradiance = sum / weightSum;
-                    return true;
-                }
+                // The last cell before a level's border fades into the coarser level, so the border doesn't show
+                float3 coarse;
+                float coarseEdge;
+                if (edge < 1 && level + 1 < ProbeGrid.w && TrySampleLevel(level + 1, position, normal, coarse, coarseEdge))
+                    irradiance = lerp(coarse, irradiance, edge);
+                return true;
             }
             irradiance = 0;
             return false;
