@@ -24,7 +24,7 @@ namespace Stride.Rendering.RayTracing.Tests;
 /// <summary>Realistic indoor/outdoor 1440p test scene measuring A/B frame times, GPU timestamps, memory and per-frame allocations.</summary>
 public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
 {
-    // Phase B replays the frames of phase A with GI on, so both time the same stretch of the tour
+    // Phase B replays the frames of phase A with the switched feature on, so both time the same stretch of the tour
     private const int PhaseAWarmupStart = 25;
     private const int PhaseAWarmupEnd = 45;
     private const int PhaseAEnd = 75;
@@ -34,7 +34,7 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
 
     private readonly ITestOutputHelper output;
     private readonly MultisampleCount msaa;
-    private readonly bool runAbBenchmark;
+    private readonly AbSwitch ab;
     private Entity cameraEntity;
     private long lastFrameTimestamp;
     private long lastFrameAllocatedBytes;
@@ -54,19 +54,29 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
     private uint gridEntries;
     private int gridCapacity;
 
-    public RealisticSceneBenchmarkTest(ITestOutputHelper output) : this(output, MultisampleCount.None, runAbBenchmark: true)
+    public RealisticSceneBenchmarkTest(ITestOutputHelper output) : this(output, MultisampleCount.None, AbSwitch.GlobalIllumination)
     {
     }
 
-    private RealisticSceneBenchmarkTest(ITestOutputHelper output, MultisampleCount msaa, bool runAbBenchmark)
+    private RealisticSceneBenchmarkTest(ITestOutputHelper output, MultisampleCount msaa, AbSwitch ab)
     {
         this.output = output;
         this.msaa = msaa;
-        this.runAbBenchmark = runAbBenchmark;
+        this.ab = ab;
         GraphicsDeviceManager.PreferredBackBufferWidth = 2560;
         GraphicsDeviceManager.PreferredBackBufferHeight = 1440;
         GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
     }
+
+    /// <summary>What phase A turns off and phase B turns on; with GI switched, the shadows stay on shadow maps.</summary>
+    private enum AbSwitch
+    {
+        None,
+        GlobalIllumination,
+        RayTracedShadows,
+    }
+
+    private bool runAbBenchmark => ab != AbSwitch.None;
 
     // The back buffer read-back of the checked frame stays out of the timed frames
     protected override int CheckedFrame => runAbBenchmark ? PhaseBEnd + 1 : 32;
@@ -101,10 +111,14 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
         var f = FrameGameSystem.CurrentFrame;
         if (runAbBenchmark && Renderer is not null)
         {
-            if (f == PhaseAWarmupStart)
-                Renderer.GlobalIllumination.Enabled = false;
-            else if (f == PhaseBStart)
-                Renderer.GlobalIllumination.Enabled = true;
+            if (f == PhaseAWarmupStart || f == PhaseBStart)
+            {
+                var on = f == PhaseBStart;
+                if (ab == AbSwitch.GlobalIllumination)
+                    Renderer.GlobalIllumination.Enabled = on;
+                else
+                    Renderer.Shadows.Enabled = on;
+            }
         }
 
         // Deterministic camera tour and animation repeated identically across both measured A/B phases
@@ -185,7 +199,7 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
     public void Realistic1440pSceneMeetsGpuBudgetMemoryAndAllocations()
     {
         Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "1440p GPU benchmark runs only when STRIDE_TESTS_GPU is set.");
-        var game = new RealisticSceneBenchmarkTest(output, MultisampleCount.None, runAbBenchmark: true);
+        var game = new RealisticSceneBenchmarkTest(output, MultisampleCount.None, AbSwitch.GlobalIllumination);
         RunGameTest(game);
         Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
 
@@ -218,7 +232,7 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
     public void Realistic1440pSceneRunsWithMsaaX4()
     {
         Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "1440p MSAA benchmark runs only when STRIDE_TESTS_GPU is set.");
-        var game = new RealisticSceneBenchmarkTest(output, MultisampleCount.X4, runAbBenchmark: false);
+        var game = new RealisticSceneBenchmarkTest(output, MultisampleCount.X4, AbSwitch.None);
         RunGameTest(game);
         Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
 
@@ -227,5 +241,20 @@ public class RealisticSceneBenchmarkTest : RayTracingGameTestBase
         var avgGiMs = game.sumTotalGIMs / n;
         output.WriteLine($"MSAA X4 (1440p Medium): Prepass={m.PrepassBytes / 1048576.0:F1} MB, Fixed={m.TotalFixedBytes / 1048576.0:F2} MB, avgGI={avgGiMs:F3} ms, bestGI={game.bestTimings.TotalGIMs:F3} ms");
         Assert.True(game.timingSamples > 0, "Expected GPU timestamp samples under MSAA X4.");
+    }
+
+    [SkippableFact]
+    public void Realistic1440pRayTracedShadowsAgainstShadowMaps()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "1440p shadow benchmark runs only when STRIDE_TESTS_GPU is set.");
+        var game = new RealisticSceneBenchmarkTest(output, MultisampleCount.None, AbSwitch.RayTracedShadows);
+        RunGameTest(game);
+        Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+
+        var avgMsMaps = game.sumFrameMsOff / Math.Max(1, game.countFrameOff);
+        var avgMsTraced = game.sumFrameMsOn / Math.Max(1, game.countFrameOn);
+        var allocDelta = game.sumAllocOn / Math.Max(1, game.countFrameOn) - game.sumAllocOff / Math.Max(1, game.countFrameOff);
+        output.WriteLine($"A/B CPU+GPU Frame (1440p Medium, GI on): shadow maps={avgMsMaps:F3} ms, ray-traced shadows={avgMsTraced:F3} ms, delta={avgMsTraced - avgMsMaps:+0.000;-0.000} ms, allocDelta={allocDelta:+#,0;-#,0;0} B/frame");
+        Assert.True(allocDelta <= 4096, $"Expected steady-state allocation delta <= 4 KB/frame, got {allocDelta:N0} B/frame");
     }
 }

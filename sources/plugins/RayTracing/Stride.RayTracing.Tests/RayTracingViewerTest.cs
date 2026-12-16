@@ -19,8 +19,8 @@ using Xunit;
 namespace Stride.Rendering.RayTracing.Tests;
 
 /// <summary>Shows the realistic scene with surfel GI; in the interactive mode of the test runner it stays open with a free camera.</summary>
-/// <remarks>Keys: right mouse + WASD/QE to fly (Shift faster), G toggles GI, P the surfels (probes only), V and B step through
-/// the debug views, Space pauses the animation, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR or the working folder.</remarks>
+/// <remarks>Keys: right mouse + WASD/QE to fly (Shift faster), G toggles GI, P the surfels (probes only), R ray-traced shadows,
+/// V and B step through the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR or the working folder.</remarks>
 public class RayTracingViewerTest : RayTracingGameTestBase
 {
     // Without the interactive mode: the frames at which each image is taken once the GI has converged
@@ -45,8 +45,10 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
     }
 
-    // GI off, GI on with every debug view, then GI from the probes alone
-    private static int CaptureCount => 2 + Views.Length;
+    // GI off, GI on with every debug view, GI from the probes alone, then ray-traced shadows
+    private static int ProbesOnlyCapture => Views.Length + 1;
+    private static int RayTracedShadowsCapture => Views.Length + 2;
+    private static int CaptureCount => Views.Length + 3;
 
     protected override int CheckedFrame => FirstCaptureFrame + CaptureCount * FramesPerCapture;
 
@@ -102,6 +104,8 @@ public class RayTracingViewerTest : RayTracingGameTestBase
             Renderer.GlobalIllumination.Enabled = !Renderer.GlobalIllumination.Enabled;
         if (Input.IsKeyPressed(Keys.P))
             Renderer.GlobalIllumination.SurfelsEnabled = !Renderer.GlobalIllumination.SurfelsEnabled;
+        if (Input.IsKeyPressed(Keys.R))
+            Renderer.Shadows.Enabled = !Renderer.Shadows.Enabled;
         if (Input.IsKeyPressed(Keys.V))
             viewIndex = (viewIndex + 1) % Views.Length;
         if (Input.IsKeyPressed(Keys.B))
@@ -145,19 +149,22 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     private void ScheduleCaptureState()
     {
         var index = Math.Clamp((FrameGameSystem.CurrentFrame - FirstCaptureFrame) / FramesPerCapture, 0, CaptureCount - 1);
-        var probesOnly = index == CaptureCount - 1;
+        var debugView = index > 0 && index < ProbesOnlyCapture;
         Renderer.GlobalIllumination.Enabled = FrameGameSystem.CurrentFrame >= FirstCaptureFrame && index > 0;
-        Renderer.GlobalIllumination.SurfelsEnabled = !probesOnly;
-        Renderer.DebugView = !probesOnly && index > 0 ? Views[index - 1] : RayTracingDebugView.None;
+        Renderer.GlobalIllumination.SurfelsEnabled = index != ProbesOnlyCapture;
+        Renderer.Shadows.Enabled = index == RayTracedShadowsCapture;
+        Renderer.DebugView = debugView ? Views[index - 1] : RayTracingDebugView.None;
     }
 
     private static string CaptureName(int index)
-        => index == 0 ? "GIOff" : index == 1 ? "GIOn" : index == CaptureCount - 1 ? "ProbesOnly" : Views[index - 1].ToString();
+        => index == 0 ? "GIOff" : index == 1 ? "GIOn" : index == ProbesOnlyCapture ? "ProbesOnly"
+            : index == RayTracedShadowsCapture ? "RayTracedShadows" : Views[index - 1].ToString();
 
     private void ShowStatus()
     {
         var timings = Renderer.LastTimings;
-        var status = $"GI {(Renderer.GlobalIllumination.Enabled ? Renderer.GlobalIllumination.SurfelsEnabled ? "on" : "probes only" : "off")} {timings.TotalGIMs:F2} ms | view {Renderer.DebugView}"
+        var status = $"GI {(Renderer.GlobalIllumination.Enabled ? Renderer.GlobalIllumination.SurfelsEnabled ? "on" : "probes only" : "off")} {timings.TotalGIMs:F2} ms"
+            + $" | shadows {(Renderer.Shadows.Enabled ? "ray-traced" : "maps")} | view {Renderer.DebugView}"
             + $" | {DrawTime.FramePerSecond:F0} fps{(paused ? " | paused" : "")}";
         DebugTextSystem.Print(status, new Int2(12, 12));
         Window.Title = $"Ray tracing viewer: {status}";
