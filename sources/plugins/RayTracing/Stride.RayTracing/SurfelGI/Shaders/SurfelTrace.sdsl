@@ -119,7 +119,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 radiance = TrySampleProbeIrradiance(rayEnd, dir, probeFallback) ? probeFallback : SkyRadiance(dir);
             }
 
-            RayHits[originalIdx] = float4(max(radiance, 0.0), hitDist);
+            // max() keeps a NaN, which would stay in the surfel through the moving average
+            radiance = all(isfinite(radiance)) ? max(radiance, 0.0) : 0;
+            RayHits[originalIdx] = float4(radiance, hitDist);
         }
     };
 }
