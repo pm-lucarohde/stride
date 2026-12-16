@@ -336,16 +336,18 @@ namespace Stride.Graphics
             EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, nativeSyncBefore, nativeSyncAfter, nativeAccessBefore, nativeAccessAfter);
         }
 
-        // Orders an acceleration structure command after earlier builds, copies, scratch writes and shader reads
+        // Orders an acceleration structure command after earlier builds, copies (such as an upload of its inputs), scratch writes
+        // and shader reads; a build reads its vertex, index and instance inputs as shader resources
         private void BeginAccelerationStructureCommand()
         {
             FlushResourceBarriers();
             EnhancedBarriers.GlobalBarrier(
                 NativeCommandList.Handle,
-                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.AllShading,
+                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.AllShading | D3D12BarrierSync.Copy,
                 D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
-                D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess,
-                D3D12BarrierAccess.RaytracingAccelerationStructureRead | D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess);
+                D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess | D3D12BarrierAccess.CopyDest,
+                D3D12BarrierAccess.RaytracingAccelerationStructureRead | D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess
+                    | D3D12BarrierAccess.ShaderResource);
         }
 
         private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState)
