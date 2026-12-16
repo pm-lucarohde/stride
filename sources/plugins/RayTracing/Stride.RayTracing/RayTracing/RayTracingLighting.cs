@@ -39,6 +39,7 @@ internal sealed class RayTracingLighting : IDisposable
     private Color3[] cachedSkyCoefficients;
 
     internal int SunShadowCascadeCount => sunShadowCascadeCount;
+    internal ReadOnlySpan<Vector4> LocalLightRows => localLightRows.AsSpan(0, localLightCount * RowsPerLocalLight);
 
     /// <summary>Reads the enabled lights and optional directional shadow map for <paramref name="renderView"/>.</summary>
     public void Update(RenderLightCollection lights, IShadowMapRenderer shadowMapRenderer = null, RenderView renderView = null)
@@ -80,10 +81,11 @@ internal sealed class RayTracingLighting : IDisposable
                 case LightSpot spot when localLightCount < MaxLocalLights:
                 {
                     var range = MathF.Max(spot.Range, 0.01f);
-                    var outerAngle = Math.Clamp(spot.AngleOuter, 0.5f, 89.5f);
-                    var innerAngle = Math.Clamp(spot.AngleInner, 0.1f, outerAngle);
-                    var cosOuter = MathF.Cos(MathUtil.DegreesToRadians(outerAngle));
-                    var cosInner = MathF.Cos(MathUtil.DegreesToRadians(innerAngle));
+                    // LightSpot stores full cone angles in degrees, so halve before taking cosines
+                    var outerAngle = Math.Clamp(MathF.Max(spot.AngleInner, spot.AngleOuter), 0.5f, 179.0f);
+                    var innerAngle = Math.Clamp(MathF.Min(spot.AngleInner, spot.AngleOuter), 0.1f, outerAngle);
+                    var cosOuter = MathF.Cos(MathUtil.DegreesToRadians(outerAngle * 0.5f));
+                    var cosInner = MathF.Cos(MathUtil.DegreesToRadians(innerAngle * 0.5f));
                     var invCosRange = 1.0f / MathF.Max(cosInner - cosOuter, 1e-4f);
                     var row = localLightCount * RowsPerLocalLight;
                     localLightRows[row] = new Vector4(light.Position, range);
@@ -105,8 +107,11 @@ internal sealed class RayTracingLighting : IDisposable
                         cachedSkyboxVersion = skyParams.LayoutCounter;
                         cachedSkyCoefficients = skyParams.GetValues(SphericalHarmonicsEnvironmentColorKeys.SphericalColors);
                     }
-                    for (int i = 0; i < Math.Min(cachedSkyCoefficients.Length, SkyCoefficients); i++)
-                        sky[i] += new Vector4(cachedSkyCoefficients[i].R, cachedSkyCoefficients[i].G, cachedSkyCoefficients[i].B, 0) * light.Intensity;
+                    if (cachedSkyCoefficients is not null)
+                    {
+                        for (int i = 0; i < Math.Min(cachedSkyCoefficients.Length, SkyCoefficients); i++)
+                            sky[i] += new Vector4(cachedSkyCoefficients[i].R, cachedSkyCoefficients[i].G, cachedSkyCoefficients[i].B, 0) * light.Intensity;
+                    }
                     skyMatrix = Matrix.Invert(Matrix.RotationQuaternion(Quaternion.RotationMatrix(light.WorldMatrix)));
                     break;
             }

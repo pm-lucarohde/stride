@@ -3,6 +3,8 @@
 
 using System;
 using Stride.Core.Mathematics;
+using Stride.Rendering.Lights;
+using Stride.Rendering.Skyboxes;
 using Xunit;
 
 namespace Stride.Rendering.RayTracing.Tests;
@@ -48,5 +50,35 @@ public class SurfelGIMathTest
 
         Assert.InRange(solidAngle, 2.0 * Math.PI - 1e-3, 2.0 * Math.PI + 1e-3);
         Assert.InRange(diffuseEstimator, 1.0 - 1e-3, 1.0 + 1e-3);
+    }
+
+    [Fact]
+    public void SpotLightUsesHalfConeAnglesAndNullSkyCoefficientsDoNotThrow()
+    {
+        using var lighting = new RayTracingLighting();
+        var lights = new RenderLightCollection
+        {
+            new RenderLight
+            {
+                Type = new LightSpot { Range = 10f, AngleInner = 60f, AngleOuter = 120f },
+                Color = new Color3(1f, 1f, 1f),
+                Direction = -Vector3.UnitY,
+            },
+            new RenderLight
+            {
+                Type = new LightSkybox { Skybox = new Skybox() },
+                Intensity = 1f,
+                WorldMatrix = Matrix.Identity,
+            },
+        };
+
+        lighting.Update(lights);
+
+        var rows = lighting.LocalLightRows;
+        Assert.Equal(4, rows.Length);
+        var expectedCosOuter = MathF.Cos(MathUtil.DegreesToRadians(60f));
+        var expectedCosInner = MathF.Cos(MathUtil.DegreesToRadians(30f));
+        Assert.InRange(rows[2].W, expectedCosOuter - 1e-5f, expectedCosOuter + 1e-5f);
+        Assert.InRange(rows[3].X, 1f / (expectedCosInner - expectedCosOuter) - 1e-4f, 1f / (expectedCosInner - expectedCosOuter) + 1e-4f);
     }
 }
