@@ -14,6 +14,7 @@ public readonly struct ShaderBindingTableRecord
     public int GroupIndex { get; }
 
     /// <summary>Optional inline data written right after the shader group handle (read via <c>[shaderrecord]</c>).</summary>
+    /// <remarks>The <c>[shaderrecord]</c> struct is laid out like a constant buffer on every graphics API.</remarks>
     public ReadOnlyMemory<byte> InlineData { get; }
 
     /// <summary>Creates a record with no inline data.</summary>

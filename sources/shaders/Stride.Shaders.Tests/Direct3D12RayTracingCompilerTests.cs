@@ -8,6 +8,7 @@ using Stride.Core.Diagnostics;
 using Stride.Shaders.Compiler;
 using Stride.Shaders.Compilers;
 using Stride.Shaders.Compilers.SDSL;
+using Stride.Shaders.Spirv.Core.Buffers;
 using Stride.Shaders.Spirv.Processing.Interfaces;
 using Stride.Shaders.Spirv.Tools;
 using Spv = Stride.Shaders.Spirv.Tools.Spv;
@@ -259,6 +260,41 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         Assert.Contains("[shader(\"closesthit\")]\nvoid ClosestHit(inout Payload ", hlsl["ClosestHit"]);
         // The shader record comes from the root constants of the local root signature
         Assert.Contains($"register(b0, space{SpirvTranslator.ShaderRecordRegisterSpace})", hlsl["ClosestHit"]);
+    }
+
+    [Fact]
+    public void ShaderRecordWithArraysAndTightStructuredBufferTranslatesToHlsl()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        const string code = """
+            shader RtRecordLayoutD3D12
+            {
+                struct Inner { bool Flag; float3 Tint; };
+                struct SharedRec { Inner Nested; float Weights[2]; bool Enabled; };
+                struct Payload { float4 Color; };
+
+                StructuredBuffer<float3> Positions;
+                [shaderrecord] SharedRec Local;
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    float w = Local.Enabled ? Local.Weights[1] : 0;
+                    p.Color = float4(Local.Nested.Flag ? Local.Nested.Tint : Positions[PrimitiveIndex()], w);
+                }
+            }
+            """;
+        var (bytecode, _) = Mix("RtRecordLayoutD3D12", code);
+
+        // The record is laid out like a constant buffer on every backend, so the bytes of a table record match
+        var disassembly = Spv.Dis(SpirvBytecode.CreateFromSpan(bytecode), DisassemblerFlags.Name);
+        Assert.Matches(@"OpDecorate %\S+ ArrayStride 16", disassembly);
+
+        var legalized = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(bytecode));
+        var translator = new SpirvTranslator(legalized.AsMemory());
+        var entryPoint = translator.GetEntryPoints().Single();
+        var hlsl = translator.Translate(Backend.Hlsl, entryPoint, hlslShaderModel: 65, preserveStructuredBuffers: false);
+        Assert.Contains($"register(b0, space{SpirvTranslator.ShaderRecordRegisterSpace})", hlsl);
     }
 
     private (byte[] Bytecode, List<InterfaceProcessor.EntryPointInfo> EntryPoints) Mix(string name, string code)

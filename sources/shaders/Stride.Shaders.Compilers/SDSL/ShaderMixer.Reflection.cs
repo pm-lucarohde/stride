@@ -325,10 +325,10 @@ public partial class ShaderMixer
                 var variablePointerType = (PointerType)context.ReverseTypes[variable.ResultType];
                 var variableType = variablePointerType.BaseType;
 
-                // Shader record buffers hold inline SBT data: laid out as a Block without descriptor bindings
+                // Inline table data, laid out like a constant buffer: Direct3D 12 reads it as one, so the record bytes match on every backend
                 if (variable.StorageClass == Specification.StorageClass.ShaderRecordBufferKHR && variableType is StructType recordStruct)
                 {
-                    LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.StructuredBuffer,
+                    LayoutType(context, recordStruct, TypeModifier.None, SpirvBuilder.AlignmentRules.CBuffer,
                                Specification.StorageClass.ShaderRecordBufferKHR, isBlock: true);
                 }
                 // A bindless table is bound by the device, not by the effect: every table of a set aliases its binding 0
