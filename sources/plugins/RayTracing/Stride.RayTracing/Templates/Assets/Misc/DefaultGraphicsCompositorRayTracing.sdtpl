@@ -1,0 +1,11 @@
+!TemplateAssetFactory
+Id: 267b04d4-2aa0-4190-8baa-cf789233bf16
+AssetTypeName: GraphicsCompositorAsset
+Name: Graphics compositor (Ray Tracing)
+Scope: Asset
+Description: A graphics compositor set up for hardware ray tracing and surfel global illumination
+Group: Miscellaneous
+Order: -100
+Icon: ..\.sdtpl\GraphicsCompositor.png
+DefaultOutputName: GraphicsCompositor
+DerivedFrom: /Stride.RayTracing/GraphicsCompositor/DefaultGraphicsCompositorRayTracing

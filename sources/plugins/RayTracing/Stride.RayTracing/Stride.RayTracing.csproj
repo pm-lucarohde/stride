@@ -9,6 +9,9 @@
     <StrideContainsAssetTypes>true</StrideContainsAssetTypes>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="Templates\Assets\**" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="..\..\..\shared\SharedAssemblyInfo.cs">
       <Link>Properties\SharedAssemblyInfo.cs</Link>
     </Compile>
