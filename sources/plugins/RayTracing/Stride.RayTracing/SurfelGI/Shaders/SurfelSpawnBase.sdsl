@@ -61,8 +61,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (cell >= 0)
                     {
                         uint2 header = GridHeaders[cell];
-                        uint count = min(header.y, 48u);
-                        // Readers take the first 48 surfels of a cell: a full cell gets no more, whatever its coverage
+                        uint count = min(header.y, CellScanLimit);
+                        // A cell with 48 surfels gets no more, whatever its coverage
                         cellFull = header.y >= 48u;
                         for (uint i = 0u; i < count; i++)
                         {

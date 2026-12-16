@@ -33,7 +33,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 return;
 
             uint2 header = GridHeaders[cell];
-            uint count = min(header.y, 16u);
+            uint count = min(header.y, CellScanLimit);
             float3 sum = 0;
             float weightSum = 0;
             for (uint i = 0u; i < count; i++)
@@ -42,7 +42,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (slot >= MaxGridEntries)
                     break;
                 uint other = GridSurfels[slot];
-                if (other == idx)
+                if (other == idx || SkipInFullCell(other, header.y, 16u))
                     continue;
                 uint oOff = other * 4u;
                 float4 ow2 = SurfelStates[oOff + 2u];

@@ -16,6 +16,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         static const uint CounterDispatchRaysX = 12;
 
         static const int SurfelsPerRow = 512;
+        static const uint CellReadLimit = 64u;
+        static const uint CellScanLimit = 128u;
         static const int RadialDepthSize = 4;
         static const int GuidingSize = 6;
         static const int CenterGridDim = 32;
@@ -213,6 +215,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             seed *= 0x27d4eb2du;
             seed = seed ^ (seed >> 15u);
             return seed;
+        }
+
+        // Thins a full cell by surfel index: its list order changes every frame, the surfels this keeps do not
+        bool SkipInFullCell(uint surfelIndex, uint cellCount, uint readLimit)
+        {
+            return cellCount > readLimit && HashUint(surfelIndex * 0x9E3779B9u + 7u) % cellCount >= readLimit;
         }
 
         float Rand01(inout uint rng)

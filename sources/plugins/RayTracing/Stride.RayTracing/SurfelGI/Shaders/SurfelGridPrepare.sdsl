@@ -9,6 +9,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         RWStructuredBuffer<uint> SurfelCounters;
         RWStructuredBuffer<uint> SurfelIndirectArgs;
         RWStructuredBuffer<uint2> GridHeaders;
+        RWStructuredBuffer<uint> GridCellCounts;
 
         override void Compute()
         {
@@ -32,6 +33,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     offset = MaxGridEntries;
             }
             GridHeaders[cell] = uint2(offset, 0u);
+            GridCellCounts[cell] = count;
         }
     };
 }

@@ -52,6 +52,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly Buffer surfelCounters;
     private readonly Buffer surfelIndirectArgs;
     private readonly Buffer gridHeaders;
+    private readonly Buffer gridCellCounts;
     private readonly Buffer gridSurfels;
     private readonly Buffer rayData;
     private readonly Buffer binnedRays;
@@ -91,6 +92,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         surfelIndirectArgs = Buffer.New(device, 8 * sizeof(uint), sizeof(uint),
             BufferFlags.StructuredBuffer | BufferFlags.ShaderResource | BufferFlags.UnorderedAccess | BufferFlags.ArgumentBuffer, PixelFormat.None);
         gridHeaders = Buffer.Structured.New<Int2>(device, TotalGridCells, unorderedAccess: true);
+        gridCellCounts = Buffer.Structured.New<uint>(device, TotalGridCells, unorderedAccess: true);
         gridSurfels = Buffer.Structured.New<uint>(device, MaxGridEntries, unorderedAccess: true);
         rayData = Buffer.Structured.New<Int4>(device, RayBudget, unorderedAccess: true);
         binnedRays = Buffer.Structured.New<Int4>(device, RayBudget, unorderedAccess: true);
@@ -136,7 +138,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         long surfelsBytes = surfelStates.SizeInBytes + surfelMoments.SizeInBytes + surfelFreeStack.SizeInBytes
             + surfelAliveList.SizeInBytes + surfelCounters.SizeInBytes + surfelIndirectArgs.SizeInBytes
             + TextureBytes(radialDepth) + TextureBytes(rayGuiding);
-        long gridBytes = gridHeaders.SizeInBytes + gridSurfels.SizeInBytes;
+        long gridBytes = gridHeaders.SizeInBytes + gridCellCounts.SizeInBytes + gridSurfels.SizeInBytes;
         long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
         long indirectBytes = 0;
         foreach (var targets in screenTargets.Values)
@@ -294,6 +296,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelCounters, surfelCounters);
             gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelIndirectArgs, surfelIndirectArgs);
             gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.GridHeaders, gridHeaders);
+            gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.GridCellCounts, gridCellCounts);
             gridPrepareEffect.ThreadGroupCounts = new Int3((TotalGridCells + 63) / 64, 1, 1);
             gridPrepareEffect.Draw(context);
 
@@ -309,6 +312,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelAliveList, surfelAliveList);
             gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.SurfelCounters, surfelCounters);
             gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridHeaders, gridHeaders);
+            gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridCellCounts, gridCellCounts);
             gridScatterEffect.Parameters.Set(SurfelGridScatterKeys.GridSurfels, gridSurfels);
             gridScatterEffect.IndirectArguments = surfelIndirectArgs;
             gridScatterEffect.IndirectArgumentsOffset = AliveIndirectOffset;
@@ -630,6 +634,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         surfelCounters.Dispose();
         surfelIndirectArgs.Dispose();
         gridHeaders.Dispose();
+        gridCellCounts.Dispose();
         gridSurfels.Dispose();
         rayData.Dispose();
         binnedRays.Dispose();
