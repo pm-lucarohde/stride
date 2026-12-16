@@ -305,6 +305,22 @@ public static unsafe class SpirvTools
     [DllImport(Lib, EntryPoint = "stride_spvOptimizerFreeBinary")]
     static extern void OptimizerFreeBinary(uint* binary);
 
+    // Upstream C API: spv_optimizer_t is the spvtools::Optimizer the shim creates, and it is the only run that takes options
+    [DllImport(Lib, EntryPoint = "spvOptimizerRun")]
+    static extern Result OptimizerRunWithOptions(IntPtr optimizer, uint* binary, nuint wordCount, ConstBinary** optimizedBinary, IntPtr options);
+
+    [DllImport(Lib, EntryPoint = "spvOptimizerOptionsCreate")]
+    static extern IntPtr OptimizerOptionsCreate();
+
+    [DllImport(Lib, EntryPoint = "spvOptimizerOptionsDestroy")]
+    static extern void OptimizerOptionsDestroy(IntPtr options);
+
+    [DllImport(Lib, EntryPoint = "spvOptimizerOptionsSetValidatorOptions")]
+    static extern void OptimizerOptionsSetValidatorOptions(IntPtr options, IntPtr validatorOptions);
+
+    [DllImport(Lib, EntryPoint = "spvBinaryDestroy")]
+    static extern void BinaryDestroy(ConstBinary* binary);
+
     // Mirrors upstream Optimizer::RegisterLegalizationPasses(preserve_interface=true)
     // with three differences:
     //   - `--remove-unused-interface-variables` is omitted: it isn't controlled by
@@ -424,6 +440,10 @@ public static unsafe class SpirvTools
 
     static uint[] RunAndCopy(IntPtr opt, ReadOnlySpan<uint> words, TargetEnv env)
     {
+        // Direct3D's structured buffer layout validates only with scalar block layout, which the shim's run doesn't enable
+        if (TightStructuredBuffers(words) != null)
+            return RunScalarBlockLayoutAndCopy(opt, words, env);
+
         uint* outPtr = null;
         nuint outCount = 0;
         fixed (uint* inPtr = words)
@@ -449,6 +469,37 @@ public static unsafe class SpirvTools
         finally
         {
             if (outPtr != null) OptimizerFreeBinary(outPtr);
+        }
+    }
+
+    static uint[] RunScalarBlockLayoutAndCopy(IntPtr opt, ReadOnlySpan<uint> words, TargetEnv env)
+    {
+        var validatorOptions = ValidatorOptionsCreate();
+        var optimizerOptions = OptimizerOptionsCreate();
+        ConstBinary* output = null;
+        try
+        {
+            ValidatorOptionsSetScalarBlockLayout(validatorOptions, 1);
+            OptimizerOptionsSetValidatorOptions(optimizerOptions, validatorOptions);
+            fixed (uint* inPtr = words)
+            {
+                var r = OptimizerRunWithOptions(opt, inPtr, (nuint)words.Length, &output, optimizerOptions);
+                if (r != Result.Success)
+                {
+                    var validation = Validate(words, env, ValidatorOptions.ScalarBlockLayout);
+                    throw new InvalidOperationException(validation is null
+                        ? $"spvOptimizerRun failed: {r} (the module validates, so this is an optimizer failure)"
+                        : $"spvOptimizerRun failed: {r}, because the module does not validate:{Environment.NewLine}{validation}");
+                }
+            }
+            return new ReadOnlySpan<uint>(output->Code, (int)output->WordCount).ToArray();
+        }
+        finally
+        {
+            if (output != null)
+                BinaryDestroy(output);
+            OptimizerOptionsDestroy(optimizerOptions);
+            ValidatorOptionsDestroy(validatorOptions);
         }
     }
 
