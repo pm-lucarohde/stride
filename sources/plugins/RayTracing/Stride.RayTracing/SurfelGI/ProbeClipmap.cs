@@ -60,7 +60,7 @@ internal sealed class ProbeClipmap : IDisposable
     /// <summary>Gets the irradiance tiles of the probes.</summary>
     internal Texture Irradiance => irradiance;
 
-    /// <summary>Gets the state of each probe: the world cell it was last updated in, and 1, or zero before its first update.</summary>
+    /// <summary>Gets the state of each probe: the world cell it was last updated in and its update count, zero before its first update, -1 inside geometry.</summary>
     internal Buffer States => states;
 
     /// <summary>Gets total GPU memory in bytes allocated for probe irradiance, depth, states and ray buffers.</summary>

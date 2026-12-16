@@ -4,7 +4,7 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Gets the irradiance at a surface from the eight probes around it, in the finest level that covers it, faded into the next level near its border.</summary>
-    /// <remarks>Probes behind the surface or hidden from it by their depth moments weigh less; probes not updated yet are left out.</remarks>
+    /// <remarks>Probes behind the surface or hidden from it by their depth moments weigh less; probes not updated yet or inside geometry are left out.</remarks>
     shader ProbeClipmapSampling : ProbeClipmapAddressing
     {
         rgroup PerView.Lighting
@@ -43,7 +43,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 int3 offset = int3(i & 1, (i >> 1) & 1, i >> 2);
                 int3 cell = baseCell + offset;
                 int index = ProbeIndex(level, cell);
-                if (any(ProbeStates[index] != int4(cell, 1)))
+                int4 state = ProbeStates[index];
+                if (any(state.xyz != cell) || state.w <= 0)
                     continue;
 
                 float3 toProbe = ProbePosition(level, cell) - biased;

@@ -43,8 +43,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             int index = (ProbeUpdateStart + updateSlot) % (ProbesPerLevel() * ProbeGrid.w);
             int level;
             int3 cell = ProbeCell(index, level);
-            // A probe that has not seen this cell yet takes the new rays as they are
-            bool fresh = any(ProbeStatesOutput[index] != int4(cell, 1));
+            // A probe new to its cell or inside geometry takes the new rays as they are; then it averages its first updates evenly
+            int4 state = ProbeStatesOutput[index];
+            bool fresh = any(state.xyz != cell) || state.w <= 0;
+            int updates = fresh ? 0 : state.w;
+            float hysteresis = min(ProbeHysteresis, updates / (updates + 1.0));
             GroupMemoryBarrierWithGroupSync();
 
             int2 texel = int2(streams.GroupThreadId.xy);
@@ -57,9 +60,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float irradianceWeight = 0;
             float2 moments = 0;
             float depthWeight = 0;
+            int backFaces = 0;
             for (int ray = 0; ray < RaysPerProbe; ray++)
             {
                 float4 rayResult = ProbeRays[updateSlot * RaysPerProbe + ray];
+                backFaces += rayResult.w < 0 ? 1 : 0;
                 float3 direction = mul(float4(SphericalFibonacci(ray, RaysPerProbe), 0), ProbeRayRotation).xyz;
                 float cosine = saturate(dot(direction, irradianceDirection));
                 irradiance += cosine * rayResult.rgb;
@@ -75,7 +80,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (depthWeight > 0)
             {
                 moments /= depthWeight;
-                ProbeDepthOutput[depthTexel] = fresh ? moments : lerp(moments, ProbeDepthOutput[depthTexel], ProbeHysteresis);
+                ProbeDepthOutput[depthTexel] = fresh ? moments : lerp(moments, ProbeDepthOutput[depthTexel], hysteresis);
             }
             else if (fresh)
             {
@@ -87,7 +92,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (irradianceWeight > 0)
                 {
                     irradiance /= irradianceWeight;
-                    float3 blended = fresh ? irradiance : lerp(irradiance, ProbeIrradianceOutput[irradianceTexel].rgb, ProbeHysteresis);
+                    float3 previous = ProbeIrradianceOutput[irradianceTexel].rgb;
+                    // A settled probe takes new rays within half to one and a half times its value, so one lucky batch doesn't show
+                    if (updates >= 8)
+                        irradiance = clamp(irradiance, previous * 0.5, previous * 1.5 + 0.002);
+                    float3 blended = fresh ? irradiance : lerp(irradiance, previous, hysteresis);
                     ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
                 }
                 else if (fresh)
@@ -95,8 +104,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     ProbeIrradianceOutput[irradianceTexel] = float4(0, 0, 0, 1);
                 }
             }
+            // State w counts the updates, or is -1 inside geometry: back faces in a quarter of the rays of a new probe,
+            // in half of them for a valid one, so a probe on a surface keeps its state
+            bool inside = backFaces * (updates > 0 ? 2 : 4) > RaysPerProbe;
             if (texel.x == 0 && texel.y == 0)
-                ProbeStatesOutput[index] = int4(cell, 1);
+                ProbeStatesOutput[index] = int4(cell, inside ? -1 : min(updates + 1, 1024));
         }
     };
 }

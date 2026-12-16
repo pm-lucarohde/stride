@@ -2,8 +2,12 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Linq;
 using Stride.Core.Mathematics;
+using Stride.Engine;
 using Stride.Graphics;
+using Stride.Rendering.Materials;
+using Stride.Rendering.ProceduralModels;
 using Stride.Rendering.Materials.ComputeColors;
 using Stride.Rendering.RayTracing.SurfelGI;
 using Xunit;
@@ -19,6 +23,7 @@ public class ProbeClipmapTest : RayTracingGameTestBase
     private static readonly Color3 LinearSky = Sky.ToLinear();
 
     private readonly bool withFloor;
+    private readonly bool withCube;
     private Int4[] states;
     private Vector4[] irradiance;
     private int atlasWidth;
@@ -27,9 +32,10 @@ public class ProbeClipmapTest : RayTracingGameTestBase
     {
     }
 
-    private ProbeClipmapTest(bool withFloor)
+    private ProbeClipmapTest(bool withFloor, bool withCube = false)
     {
         this.withFloor = withFloor;
+        this.withCube = withCube;
     }
 
     protected override void SetUpScene()
@@ -44,6 +50,16 @@ public class ProbeClipmapTest : RayTracingGameTestBase
         // A black floor below every probe, which sits between y = -2 and 1
         if (withFloor)
             AddPlane(new Vector3(0, -2.5f, 0), 1000, new ComputeColor(new Color4(0, 0, 0, 1)), Graphics.GeometricPrimitives.NormalDirection.UpY);
+        // A closed cube around the probe at (0, 0, 5) in front of the camera, and no other
+        if (withCube)
+        {
+            var material = Material.New(GraphicsDevice, new MaterialDescriptor
+            {
+                Attributes = { Diffuse = new MaterialDiffuseMapFeature(new ComputeColor(Color4.White)), DiffuseModel = new MaterialDiffuseLambertModelFeature() },
+            });
+            var cube = new CubeProceduralModel { Size = new Vector3(0.6f), MaterialInstance = { Material = material } };
+            TestScene.Entities.Add(new Entity(position: new Vector3(0, 0, 5)) { new ModelComponent(new ProceduralModelDescriptor(cube).GenerateModel(Services)) });
+        }
     }
 
     protected override void OnCheckedFrame()
@@ -62,7 +78,7 @@ public class ProbeClipmapTest : RayTracingGameTestBase
         RunGameTest(game);
         Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
 
-        Assert.All(game.states, state => Assert.Equal(1, state.W));
+        Assert.All(game.states, state => Assert.True(state.W >= 1));
         for (int probe = 0; probe < 64; probe++)
         {
             for (int y = 1; y < Tile - 1; y++)
@@ -91,6 +107,17 @@ public class ProbeClipmapTest : RayTracingGameTestBase
             Assert.InRange(game.Texel(probe, 1 + 2, 1 + 3).Z, 0.6f, 1.01f);
             Assert.InRange(game.Texel(probe, 1 + 2, 1 + 0).Z, 0, 0.1f);
         }
+    }
+
+    [SkippableFact]
+    public void ProbesInsideGeometryAreLeftOut()
+    {
+        var game = new ProbeClipmapTest(withFloor: false, withCube: true);
+        RunGameTest(game);
+        Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+
+        Assert.Equal(-1, game.states.Single(state => state.X == 0 && state.Y == 0 && state.Z == 5).W);
+        Assert.All(game.states.Where(state => state.X != 0 || state.Y != 0 || state.Z != 5), state => Assert.True(state.W >= 1));
     }
 
     // Probe tiles go 128 to a row; x and y count the border
