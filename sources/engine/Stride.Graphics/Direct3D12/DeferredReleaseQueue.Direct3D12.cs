@@ -69,6 +69,10 @@ internal struct DeferredReleaseQueue
         {
             pipelineState.Release();
         }
+        else if (resource is ComPtr<ID3D12StateObject> stateObject)
+        {
+            stateObject.Release();
+        }
         else if (resource is ComPtr<ID3D12RootSignature> rootSignature)
         {
             rootSignature.Release();

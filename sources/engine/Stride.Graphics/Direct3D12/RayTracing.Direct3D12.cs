@@ -545,7 +545,7 @@ namespace Stride.Graphics
             else
             {
                 if (nativeStateObject is not null)
-                    GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)nativeStateObject));
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr(nativeStateObject));
                 if (nativeRootSignature is not null)
                     GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr(nativeRootSignature));
                 if (nativeLocalRootSignature is not null)
@@ -735,7 +735,7 @@ namespace Stride.Graphics
             }
             else if (indirectTemplate is not null)
             {
-                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr((ID3D12DeviceChild*)indirectTemplate));
+                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, ToComPtr(indirectTemplate));
                 indirectTemplate = null;
             }
             base.OnDestroyed(immediately);
