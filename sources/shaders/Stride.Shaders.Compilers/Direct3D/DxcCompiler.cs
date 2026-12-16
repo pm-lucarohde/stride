@@ -252,7 +252,8 @@ internal static unsafe class DxcCompiler
         var kits = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Windows Kits", "10", "bin");
         if (Directory.Exists(kits))
         {
-            foreach (var versionDir in Directory.GetDirectories(kits, "10.*").OrderDescending())
+            // Newest SDK first, by version number rather than by text
+            foreach (var versionDir in Directory.GetDirectories(kits, "10.*").OrderByDescending(d => Version.TryParse(Path.GetFileName(d), out var v) ? v : new Version()))
                 candidates.Add(Path.Combine(versionDir, arch));
         }
 
