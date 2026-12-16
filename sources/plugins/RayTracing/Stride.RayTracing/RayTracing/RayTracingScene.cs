@@ -34,6 +34,8 @@ internal sealed class RayTracingScene : IDisposable
     private readonly Dictionary<GraphicsResource, BindlessEntry> bindlessEntries = [];
     private readonly ConditionalWeakTable<Model, Matrix[]> proxyNodeMatrices = [];
     private readonly HashSet<MeshDraw> unsupportedDraws = [];
+    private readonly Dictionary<RenderMesh, DeformedLayout> unsupportedDeformed = [];
+    private readonly List<RenderMesh> releasedUnsupportedDeformed = [];
     private readonly Slots geometrySlots = new();
     private readonly Slots materialSlots = new();
     private readonly List<RayTracingInstance> instances = [];
@@ -171,6 +173,7 @@ internal sealed class RayTracingScene : IDisposable
         foreach (var deformed in deformedGeometries.Values)
             ReleaseDeformedGeometry(deformed);
         deformedGeometries.Clear();
+        unsupportedDeformed.Clear();
         foreach (var pending in pendingCompactions)
             pending.Staging.Dispose();
         pendingCompactions.Clear();
@@ -403,10 +406,23 @@ internal sealed class RayTracingScene : IDisposable
             ReleaseDeformedGeometry(deformed);
             deformedGeometries.Remove(renderMesh);
         }
+        else if (unsupportedDeformed.TryGetValue(renderMesh, out var rejected))
+        {
+            if (rejected.Matches(in deformedBinding, draw, alphaTested))
+            {
+                rejected.LastUsedFrame = frame;
+                return null;
+            }
+            unsupportedDeformed.Remove(renderMesh);
+        }
 
         deformed = CreateDeformedGeometry(in deformedBinding, draw, renderMesh.Mesh?.Name, alphaTested);
         if (deformed is null)
+        {
+            // Warned once: tried again only when the mesh gets another layout
+            unsupportedDeformed[renderMesh] = new DeformedLayout(in deformedBinding, draw, alphaTested) { LastUsedFrame = frame };
             return null;
+        }
         deformed.LastUsedFrame = frame;
         deformedGeometries.Add(renderMesh, deformed);
         ScheduleDeformedBuild(deformed);
@@ -593,6 +609,15 @@ internal sealed class RayTracingScene : IDisposable
             deformedGeometries.Remove(mesh);
         }
         releasedDeformed.Clear();
+
+        foreach (var (mesh, rejected) in unsupportedDeformed)
+        {
+            if (frame - rejected.LastUsedFrame > FramesBeforeRelease)
+                releasedUnsupportedDeformed.Add(mesh);
+        }
+        foreach (var mesh in releasedUnsupportedDeformed)
+            unsupportedDeformed.Remove(mesh);
+        releasedUnsupportedDeformed.Clear();
 
         foreach (var (key, material) in materials)
         {
@@ -899,24 +924,37 @@ internal sealed class RayTracingScene : IDisposable
         public int Users;
     }
 
-    private sealed class Geometry
+    // What a BLAS and its table entry are read from: the buffers of a draw, with their offsets, strides, layouts, index format and range
+    private sealed class DrawLayout(MeshDraw draw)
     {
-        private readonly VertexBufferBinding[] vertexBuffers;
-        private readonly Buffer indexBuffer;
-        private readonly bool indexIs32Bit;
-        private readonly int indexOffset;
-        private readonly int drawCount;
-        private readonly int startLocation;
+        private readonly VertexBufferBinding[] vertexBuffers = (VertexBufferBinding[])draw.VertexBuffers.Clone();
+        private readonly Buffer indexBuffer = draw.IndexBuffer?.Buffer;
+        private readonly bool indexIs32Bit = draw.IndexBuffer?.Is32Bit ?? false;
+        private readonly int indexOffset = draw.IndexBuffer?.Offset ?? 0;
+        private readonly int drawCount = draw.DrawCount;
+        private readonly int startLocation = draw.StartLocation;
 
-        public Geometry(MeshDraw draw)
+        public bool Matches(MeshDraw current)
         {
-            vertexBuffers = (VertexBufferBinding[])draw.VertexBuffers.Clone();
-            indexBuffer = draw.IndexBuffer?.Buffer;
-            indexIs32Bit = draw.IndexBuffer?.Is32Bit ?? false;
-            indexOffset = draw.IndexBuffer?.Offset ?? 0;
-            drawCount = draw.DrawCount;
-            startLocation = draw.StartLocation;
+            if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
+                || (current.IndexBuffer?.Is32Bit ?? false) != indexIs32Bit || (current.IndexBuffer?.Offset ?? 0) != indexOffset
+                || current.DrawCount != drawCount || current.StartLocation != startLocation)
+                return false;
+            for (int i = 0; i < vertexBuffers.Length; i++)
+            {
+                if (!SameBinding(in current.VertexBuffers[i], in vertexBuffers[i]))
+                    return false;
+            }
+            return true;
         }
+
+        public static bool SameBinding(in VertexBufferBinding a, in VertexBufferBinding b)
+            => a.Buffer == b.Buffer && a.Offset == b.Offset && a.Stride == b.Stride && a.Count == b.Count && Equals(a.Declaration, b.Declaration);
+    }
+
+    private sealed class Geometry(MeshDraw draw)
+    {
+        private readonly DrawLayout layout = new(draw);
 
         public int Slot;
         public int LastUsedFrame;
@@ -927,35 +965,25 @@ internal sealed class RayTracingScene : IDisposable
         public AccelerationStructure BottomLevel;
         public bool IsCompacted;
 
-        // The BLAS and the bindless table entry read the buffers at these offsets, strides, layouts and index format
-        public bool Matches(MeshDraw current)
-        {
-            if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
-                || (current.IndexBuffer?.Is32Bit ?? false) != indexIs32Bit || (current.IndexBuffer?.Offset ?? 0) != indexOffset
-                || current.DrawCount != drawCount || current.StartLocation != startLocation)
-                return false;
-            for (int i = 0; i < vertexBuffers.Length; i++)
-            {
-                ref readonly var binding = ref current.VertexBuffers[i];
-                ref readonly var built = ref vertexBuffers[i];
-                if (binding.Buffer != built.Buffer || binding.Offset != built.Offset || binding.Stride != built.Stride || binding.Count != built.Count
-                    || !Equals(binding.Declaration, built.Declaration))
-                    return false;
-            }
-            return true;
-        }
+        public bool Matches(MeshDraw current) => layout.Matches(current);
+    }
+
+    // A compute-deformed draw: its positions and normals come from the deformed binding, the rest from the draw
+    private sealed class DeformedLayout(in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested)
+    {
+        private readonly VertexBufferBinding deformedBinding = deformedBinding;
+        private readonly DrawLayout drawLayout = new(draw);
+        private readonly bool alphaTested = alphaTested;
+
+        public int LastUsedFrame;
+
+        public bool Matches(in VertexBufferBinding currentBinding, MeshDraw currentDraw, bool currentAlphaTested)
+            => DrawLayout.SameBinding(in currentBinding, in deformedBinding) && drawLayout.Matches(currentDraw) && currentAlphaTested == alphaTested;
     }
 
     private sealed class DeformedGeometry(in VertexBufferBinding deformedBinding, MeshDraw draw, bool alphaTested)
     {
-        private readonly Buffer positionBuffer = deformedBinding.Buffer;
-        private readonly int positionOffset = deformedBinding.Offset;
-        private readonly int positionStride = deformedBinding.Stride;
-        private readonly int positionCount = deformedBinding.Count;
-        private readonly Buffer indexBuffer = draw.IndexBuffer?.Buffer;
-        private readonly int drawCount = draw.DrawCount;
-        private readonly int startLocation = draw.StartLocation;
-        private readonly bool alphaTested = alphaTested;
+        private readonly DeformedLayout layout = new(in deformedBinding, draw, alphaTested);
 
         public int Slot;
         public int LastUsedFrame;
@@ -967,10 +995,7 @@ internal sealed class RayTracingScene : IDisposable
         public AccelerationStructure BottomLevel;
 
         public bool Matches(in VertexBufferBinding currentBinding, MeshDraw currentDraw, bool currentAlphaTested)
-            => currentBinding.Buffer == positionBuffer && currentBinding.Offset == positionOffset
-               && currentBinding.Stride == positionStride && currentBinding.Count == positionCount
-               && currentDraw.IndexBuffer?.Buffer == indexBuffer && currentDraw.DrawCount == drawCount
-               && currentDraw.StartLocation == startLocation && currentAlphaTested == alphaTested;
+            => layout.Matches(in currentBinding, currentDraw, currentAlphaTested);
     }
 
     private sealed class SceneMaterial
