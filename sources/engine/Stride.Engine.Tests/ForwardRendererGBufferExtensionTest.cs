@@ -1,7 +1,9 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -19,7 +21,11 @@ namespace Stride.Engine.Tests;
 public class ForwardRendererGBufferExtensionTest : EngineTestBase
 {
     private MultisampleCount msaaLevel = MultisampleCount.None;
+    private bool dropTargetsLater;
     private CustomPrepassForwardRenderer customRenderer;
+    private MultisampleCount limitedCount;
+    private MultisampleCount releasedCount;
+    private MultisampleCount deviceMax;
 
     public ForwardRendererGBufferExtensionTest()
     {
@@ -53,6 +59,9 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
             LightProbes = false,
             MSAALevel = msaaLevel,
         };
+        if (dropTargetsLater)
+            LowerMultisampleLimit(PixelFormat.R32_UInt, MultisampleCount.None);
+
         // The game draws through compositor.Game, which holds the same renderer as SingleView
         compositor.SingleView = customRenderer;
         var cameraRenderer = (SceneCameraRenderer)compositor.Game;
@@ -76,7 +85,20 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
     protected override void RegisterTests()
     {
         base.RegisterTests();
-        FrameGameSystem.Draw(2, () => { });
+        FrameGameSystem.Draw(2, () => limitedCount = customRenderer.ActualMultisampleCount);
+        if (dropTargetsLater)
+        {
+            FrameGameSystem.Draw(3, () => customRenderer.DeclareTargets = false);
+            FrameGameSystem.Draw(6, () =>
+            {
+                releasedCount = customRenderer.ActualMultisampleCount;
+                var colorMax = GraphicsDevice.Features[PixelFormat.R16G16B16A16_Float].MultisampleCountMax;
+                var depthMax = GraphicsDevice.Features[customRenderer.OpaqueRenderStage.Output.DepthStencilFormat].MultisampleCountMax;
+                deviceMax = GraphicsDevice.Features.HasMultiSampleDepthAsSRV
+                    ? (MultisampleCount)Math.Min((int)MultisampleCount.X4, Math.Min((int)colorMax, (int)depthMax))
+                    : MultisampleCount.None;
+            });
+        }
     }
 
     [Fact]
@@ -106,6 +128,27 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
         Assert.Equal(customRenderer.OpaqueRenderStage.Output.MultisampleCount, customRenderer.ObservedSampleCount);
     }
 
+    [Fact]
+    public void SampleCountRisesAgainWhenTheLimitingTargetsGoAway()
+    {
+        msaaLevel = MultisampleCount.X4;
+        dropTargetsLater = true;
+        RunGameTest(this);
+
+        Assert.Equal(MultisampleCount.None, limitedCount);
+        Assert.Equal(deviceMax, releasedCount);
+    }
+
+    private void LowerMultisampleLimit(PixelFormat format, MultisampleCount limit)
+    {
+        var map = (GraphicsDeviceFeatures.FeaturesPerFormat[])typeof(GraphicsDeviceFeatures)
+            .GetField("mapFeaturesPerFormat", BindingFlags.NonPublic | BindingFlags.Instance)
+            .GetValue(GraphicsDevice.Features);
+        var features = map[(int)format];
+        if (features.MultisampleCountMax > limit)
+            map[(int)format] = new GraphicsDeviceFeatures.FeaturesPerFormat(format, limit, features.ComputeShaderFormatSupport, features.FormatSupport);
+    }
+
     // A target its stage effect writes itself, as a plugin's prepass does
     private sealed class TransformIdSemantic : IRenderTargetSemantic
     {
@@ -121,11 +164,14 @@ public class ForwardRendererGBufferExtensionTest : EngineTestBase
         public int ObservedNormalSemanticIndex = -1;
         public int ObservedTransformIdSemanticIndex = -1;
         public MultisampleCount ObservedSampleCount;
+        public bool DeclareTargets = true;
 
         protected override bool ShouldRunGBufferPass => GBufferRenderStage != null;
 
         protected override void ValidateGBufferStageOutput(RenderOutputValidator renderOutputValidator, RenderContext renderContext)
         {
+            if (!DeclareTargets)
+                return;
             renderOutputValidator.Add<NormalTargetSemantic>(PixelFormat.R16G16_SNorm);
             renderOutputValidator.Add<TransformIdSemantic>(PixelFormat.R32_UInt);
         }

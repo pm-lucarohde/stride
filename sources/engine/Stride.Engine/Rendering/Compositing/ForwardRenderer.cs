@@ -248,14 +248,14 @@ namespace Stride.Rendering.Compositing
             // A depth-only prepass, such as the light probe one, keeps the effect permutations it has without targets
             validator.ClearExtensionsIfDepthOnly();
 
+            // Taken again each frame, so the sample count rises when the targets that lowered it go away
             var limit = MultisampleCount.X8;
             foreach (var target in validator.RenderTargets)
                 limit = (MultisampleCount)Math.Min((int)limit, (int)GraphicsDevice.Features[target.Format].MultisampleCountMax);
+            gBufferMultisampleLimit = limit;
             if (limit >= context.RenderOutput.MultisampleCount)
                 return;
 
-            // Found once: ClampMultisampleCount takes the limit into account from the next frame on
-            gBufferMultisampleLimit = limit;
             actualMultisampleCount = ClampMultisampleCount(context.RenderOutput.DepthStencilFormat);
             context.RenderOutput.MultisampleCount = actualMultisampleCount;
             validator.BeginCustomValidation(context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
