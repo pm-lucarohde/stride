@@ -211,7 +211,7 @@ namespace Stride.Graphics
     {
         private unsafe partial void BuildAccelerationStructuresImpl(ReadOnlySpan<AccelerationStructureBuildDescription> builds)
         {
-            FlushResourceBarriers();
+            BeginAccelerationStructureCommand();
             var maxGeometryCount = 0;
             foreach (ref readonly var build in builds)
                 maxGeometryCount = Math.Max(maxGeometryCount, GraphicsDevice.NativeGeometryCount(in build.Inputs));
@@ -251,7 +251,7 @@ namespace Stride.Graphics
 
         private unsafe partial void CopyAccelerationStructureImpl(AccelerationStructure destination, AccelerationStructure source, AccelerationStructureCopyMode mode)
         {
-            FlushResourceBarriers();
+            BeginAccelerationStructureCommand();
             var nativeMode = mode == AccelerationStructureCopyMode.Compact
                 ? RaytracingAccelerationStructureCopyMode.Compact
                 : RaytracingAccelerationStructureCopyMode.Clone;
@@ -271,7 +271,7 @@ namespace Stride.Graphics
             var scratch = postbuildInfoBuffer.NativeResource.Handle;
 
             ResourceBarrierTransition(destination, BarrierLayout.CopyDest);
-            FlushResourceBarriers();
+            BeginAccelerationStructureCommand();
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
                                            D3D12BarrierSync.Copy, D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
                                            D3D12BarrierAccess.CopySource, D3D12BarrierAccess.UnorderedAccess);
@@ -296,6 +296,18 @@ namespace Stride.Graphics
             FlushResourceBarriers();
             EnhancedBarriers.GlobalBarrier(NativeCommandList.Handle, BarrierMapping.ToEnhancedSync(syncBefore, accessBefore), BarrierMapping.ToEnhancedSync(syncAfter, accessAfter),
                                            BarrierMapping.ToEnhancedAccess(accessBefore), BarrierMapping.ToEnhancedAccess(accessAfter));
+        }
+
+        // Orders an acceleration structure command after earlier builds, copies and scratch writes
+        private void BeginAccelerationStructureCommand()
+        {
+            FlushResourceBarriers();
+            EnhancedBarriers.GlobalBarrier(
+                NativeCommandList.Handle,
+                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure,
+                D3D12BarrierSync.BuildRaytracingAccelerationStructure | D3D12BarrierSync.CopyRaytracingAccelerationStructure | D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
+                D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess,
+                D3D12BarrierAccess.RaytracingAccelerationStructureRead | D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess);
         }
 
         private partial void SetRayTracingPipelineStateImpl(RayTracingPipelineState pipelineState)

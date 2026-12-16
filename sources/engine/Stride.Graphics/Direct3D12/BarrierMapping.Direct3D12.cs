@@ -186,7 +186,7 @@ internal static class BarrierMapping
         if ((access & BarrierAccess.AccelerationStructureRead) != 0)
             native |= D3D12BarrierAccess.RaytracingAccelerationStructureRead;
         if ((access & BarrierAccess.AccelerationStructureWrite) != 0)
-            native |= D3D12BarrierAccess.RaytracingAccelerationStructureWrite;
+            native |= D3D12BarrierAccess.RaytracingAccelerationStructureWrite | D3D12BarrierAccess.UnorderedAccess;
         return native == D3D12BarrierAccess.Common ? D3D12BarrierAccess.NoAccess : native;
     }
 }
