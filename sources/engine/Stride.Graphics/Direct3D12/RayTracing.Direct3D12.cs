@@ -275,20 +275,40 @@ namespace Stride.Graphics
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
                                            D3D12BarrierSync.Copy, D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo,
                                            D3D12BarrierAccess.CopySource, D3D12BarrierAccess.UnorderedAccess);
-            var addresses = stackalloc ulong[structures.Length];
-            for (int i = 0; i < structures.Length; i++)
-                addresses[i] = structures[i].DeviceAddress;
-            var postbuild = new RaytracingAccelerationStructurePostbuildInfoDesc
+            const int MaxStackStructures = 64;
+            ulong[] rentedAddresses = null;
+            Span<ulong> addresses = structures.Length <= MaxStackStructures
+                ? stackalloc ulong[structures.Length]
+                : (rentedAddresses = ArrayPool<ulong>.Shared.Rent(structures.Length)).AsSpan(0, structures.Length);
+            try
             {
-                DestBuffer = postbuildInfoBuffer.GPUVirtualAddress,
-                InfoType = RaytracingAccelerationStructurePostbuildInfoType.CompactedSize,
-            };
-            NativeCommandList.EmitRaytracingAccelerationStructurePostbuildInfo(in postbuild, (uint)structures.Length, addresses);
+                for (int i = 0; i < structures.Length; i++)
+                    addresses[i] = structures[i].DeviceAddress;
+                var postbuild = new RaytracingAccelerationStructurePostbuildInfoDesc
+                {
+                    DestBuffer = postbuildInfoBuffer.GPUVirtualAddress,
+                    InfoType = RaytracingAccelerationStructurePostbuildInfoType.CompactedSize,
+                };
+                fixed (ulong* pAddresses = addresses)
+                    NativeCommandList.EmitRaytracingAccelerationStructurePostbuildInfo(in postbuild, (uint)structures.Length, pAddresses);
+            }
+            finally
+            {
+                if (rentedAddresses is not null)
+                    ArrayPool<ulong>.Shared.Return(rentedAddresses);
+            }
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
                                            D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo, D3D12BarrierSync.Copy,
                                            D3D12BarrierAccess.UnorderedAccess, D3D12BarrierAccess.CopySource);
             NativeCommandList.CopyBufferRegion(destination.NativeResource, (ulong)destinationOffset,
                                                postbuildInfoBuffer.NativeResource, 0, (ulong)byteLength);
+            if (destination.Usage == GraphicsResourceUsage.Staging)
+            {
+                // Fence for host access
+                destination.CommandListFenceValue = null;
+                destination.UpdatingCommandList = this;
+                OpenCommandList.StagingResources.Add(destination);
+            }
         }
 
         private unsafe partial void GlobalBarrierImpl(BarrierSync syncBefore, BarrierAccess accessBefore, BarrierSync syncAfter, BarrierAccess accessAfter)
