@@ -232,7 +232,8 @@ public sealed partial class ShaderMember(
             return;
         }
 
-        if (HoldsRayQuery(memberType) && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None))
+        // Only a plain RayQuery member keeps its flags in derived shaders, so arrays and structs of them stay local
+        if (HoldsRayQuery(memberType) && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None || memberType is not RayQueryType))
         {
             table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0329, TypeName.Info.Text, Name)));
             return;

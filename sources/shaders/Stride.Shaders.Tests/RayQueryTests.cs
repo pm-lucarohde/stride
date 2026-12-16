@@ -155,6 +155,8 @@ public class RayQueryTests : IDisposable
     [InlineData("stream RayQuery<RAY_FLAG_NONE> BadStream;")]
     [InlineData("cbuffer BadBuffer { RayQuery<RAY_FLAG_NONE> BadInBuffer; };")]
     [InlineData("struct Holder { RayQuery<RAY_FLAG_NONE> Query; }; Holder BadHolder;")]
+    [InlineData("static RayQuery<RAY_FLAG_CULL_NON_OPAQUE> BadStaticArray[2];")]
+    [InlineData("struct StaticHolder { RayQuery<RAY_FLAG_NONE> Query; }; static StaticHolder BadStaticHolder;")]
     public void RayQueryOutsideLocalsAndStaticsReportsSDSL0329(string declaration)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, "RayQueryMember.sdsl"), $$"""
