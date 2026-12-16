@@ -111,7 +111,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float3 indirect;
                     if (!QueryHitSurfels(hitPos, hitNormal, indirect))
                         indirect = SampleProbeIrradiance(hitPos, hitNormal);
-                    radiance = HitEmissive(instanceId) + albedo * (direct + indirect);
+                    // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
+                    float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
+                    radiance = HitEmissive(instanceId) * emitterShare + albedo * (direct + indirect);
                 }
             }
             else
