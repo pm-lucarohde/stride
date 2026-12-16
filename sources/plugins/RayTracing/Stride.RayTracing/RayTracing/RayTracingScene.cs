@@ -729,10 +729,10 @@ internal sealed class RayTracingScene : IDisposable
 
     private void UploadTables(CommandList commandList)
     {
-        EnsureTable(ref geometryTableBuffer, geometryTable.Length * Marshal.SizeOf<RayTracingGeometryData>(), TableStride);
-        EnsureTable(ref materialTableBuffer, materialTable.Length * Marshal.SizeOf<RayTracingMaterialData>(), TableStride);
+        EnsureTable(ref geometryTableBuffer, geometryTable.Length * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
+        EnsureTable(ref materialTableBuffer, materialTable.Length * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
         // An empty scene still gets two 8-byte rows to bind with matching uint2 structured stride
-        EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Marshal.SizeOf<RayTracingInstanceData>(), Marshal.SizeOf<RayTracingInstanceData>());
+        EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Unsafe.SizeOf<RayTracingInstanceData>(), Unsafe.SizeOf<RayTracingInstanceData>());
         if (geometrySlots.Count > 0)
             geometryTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingGeometryData>)geometryTable.AsSpan(0, geometrySlots.Count));
         if (materialSlots.Count > 0)
@@ -749,7 +749,7 @@ internal sealed class RayTracingScene : IDisposable
             for (int i = 0; i < instanceBuffers.Length; i++)
             {
                 instanceBuffers[i]?.Dispose();
-                instanceBuffers[i] = Buffer.New(device, instanceCapacity * Marshal.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
+                instanceBuffers[i] = Buffer.New(device, instanceCapacity * Unsafe.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
             }
             var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffers[0], instanceCapacity);
             var sizes = device.GetAccelerationStructureBuildSizes(in capacityInputs);
@@ -829,14 +829,16 @@ internal sealed class RayTracingScene : IDisposable
 
     private uint Acquire(GraphicsResource resource)
     {
-        if (!bindlessEntries.TryGetValue(resource, out var entry))
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(bindlessEntries, resource);
+        if (!Unsafe.IsNullRef(ref entry))
         {
-            var bindless = device.BindlessResources;
-            entry.Index = resource is Texture texture ? bindless.Add(texture) : bindless.Add((Buffer)resource);
+            entry.Users++;
+            return (uint)entry.Index;
         }
-        entry.Users++;
-        bindlessEntries[resource] = entry;
-        return (uint)entry.Index;
+        var bindless = device.BindlessResources;
+        var index = resource is Texture texture ? bindless.Add(texture) : bindless.Add((Buffer)resource);
+        bindlessEntries.Add(resource, new BindlessEntry { Index = index, Users = 1 });
+        return (uint)index;
     }
 
     private void ReleaseTexture(Texture texture)
@@ -847,17 +849,17 @@ internal sealed class RayTracingScene : IDisposable
 
     private void Release(GraphicsResource resource)
     {
-        var entry = bindlessEntries[resource];
+        ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(bindlessEntries, resource);
+        if (Unsafe.IsNullRef(ref entry))
+            throw new InvalidOperationException($"'{resource.Name}' has no bindless entry to release.");
         if (--entry.Users > 0)
-        {
-            bindlessEntries[resource] = entry;
             return;
-        }
+        var index = entry.Index;
         bindlessEntries.Remove(resource);
         if (resource is Texture)
-            device.BindlessResources.RemoveTexture(entry.Index);
+            device.BindlessResources.RemoveTexture(index);
         else
-            device.BindlessResources.RemoveBuffer(entry.Index);
+            device.BindlessResources.RemoveBuffer(index);
     }
 
     private readonly record struct GeometryKey(MeshDraw Draw, bool AlphaTested);

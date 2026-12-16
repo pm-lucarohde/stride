@@ -2,6 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using System.Threading;
 
 namespace Stride.Graphics;
 
@@ -9,7 +10,7 @@ public partial class GraphicsDevice
 {
     private volatile BindlessResources bindlessResources;
     private bool bindlessResourcesDestroyed;
-    private readonly object bindlessResourcesLock = new();
+    private readonly Lock bindlessResourcesLock = new();
 
     /// <summary>The tables of textures and buffers that shaders index with an integer, created on first use.</summary>
     /// <exception cref="NotSupportedException"><see cref="GraphicsDeviceFeatures.BindlessTier"/> is <see cref="BindlessTier.None"/>.</exception>

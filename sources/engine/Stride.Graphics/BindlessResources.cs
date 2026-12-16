@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace Stride.Graphics;
 
@@ -18,7 +19,7 @@ public sealed partial class BindlessResources
 
     /// <summary>Throws when the backend can't describe the whole buffer in one table entry.</summary>
     partial void CheckBufferSize(Buffer buffer);
-    private readonly object writeLock = new();
+    private readonly Lock writeLock = new();
 
     internal BindlessResources(GraphicsDevice device)
     {
