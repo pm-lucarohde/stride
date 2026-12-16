@@ -165,6 +165,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     /// textures that no view used for a few frames are released.</remarks>
     public void EnsureScreenTargets(RenderView view, int fallbackWidth, int fallbackHeight, int frame)
     {
+        view = SizeKey(view);
         if (!viewSizes.TryGetValue(view, out var size))
             viewSizes[view] = size = new Int2(Math.Max(fallbackWidth, 1), Math.Max(fallbackHeight, 1));
         if (!screenTargets.TryGetValue(size, out var targets))
@@ -193,7 +194,10 @@ internal sealed class SurfelGIPipeline : IDisposable
     }
 
     private ScreenTargets Targets(RenderView view)
-        => view is not null && viewSizes.TryGetValue(view, out var size) && screenTargets.TryGetValue(size, out var targets) ? targets : null;
+        => view is not null && viewSizes.TryGetValue(SizeKey(view), out var size) && screenTargets.TryGetValue(size, out var targets) ? targets : null;
+
+    // Stereo eyes draw at one size and take their lighting from the view the renderer collects
+    private static RenderView SizeKey(RenderView view) => view.LightingView ?? view;
 
     /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then view apply and upsample.</summary>
     /// <returns><c>false</c> when the screen textures do not match the view yet; the next collect resizes them.</returns>
@@ -210,7 +214,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         if (Targets(renderView) is not { } targets || targets.Full.Width != width || targets.Full.Height != height)
         {
             ClearIndirect(commandList, renderView);
-            viewSizes[renderView] = new Int2(width, height);
+            viewSizes[SizeKey(renderView)] = new Int2(width, height);
             return false;
         }
         var quarterIndirect = targets.Quarter;
@@ -547,11 +551,12 @@ internal sealed class SurfelGIPipeline : IDisposable
     }
 
     /// <summary>Renders a surfel or probe debug visualization into <paramref name="output"/>.</summary>
-    public void DrawDebugView(RenderDrawContext context, RenderView renderView, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
+    /// <returns><c>false</c> when the view has no indirect texture yet, and <paramref name="output"/> is left unwritten.</returns>
+    public bool DrawDebugView(RenderDrawContext context, RenderView renderView, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
                               in Matrix inverseViewProjection, RayTracingDebugView mode, Color4 missColor, Texture output)
     {
         if (Targets(renderView)?.Full is not { } fullIndirect)
-            return;
+            return false;
         var isMsaa = depthTexture.IsMultiSampled;
         var effect = isMsaa
             ? (debugViewMSEffect ??= NewCompute(renderContext, "SurfelGIDebugViewMS", 8, 8))
@@ -593,6 +598,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         effect.ThreadGroupCounts = new Int3((output.ViewWidth + 7) / 8, (output.ViewHeight + 7) / 8, 1);
         effect.Draw(context);
         commandList.ResourceBarrierTransition(output, BarrierLayout.ShaderResource);
+        return true;
     }
 
     public void Dispose()

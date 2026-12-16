@@ -485,9 +485,11 @@ public class ForwardRendererRayTracing : ForwardRenderer
             var commandList = drawContext.CommandList;
             commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.ShaderResource);
             var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
-            surfelGI.DrawDebugView(drawContext, context.RenderView, clipmap, CurrentDepthStencil, CurrentGBufferRenderTargets[normalIndex],
-                                   in invViewProj, DebugView, DebugMissColor, output);
+            var drawn = surfelGI.DrawDebugView(drawContext, context.RenderView, clipmap, CurrentDepthStencil, CurrentGBufferRenderTargets[normalIndex],
+                                               in invViewProj, DebugView, DebugMissColor, output);
             commandList.ResourceBarrierTransition(CurrentDepthStencil, BarrierLayout.DepthStencilWrite);
+            if (!drawn)
+                return;
 
             debugScaler.SetInput(output);
             debugScaler.SetOutput(viewOutputTarget);
