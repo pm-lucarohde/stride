@@ -47,6 +47,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private ModelRenderProcessor lastModelProcessor;
     private MeshRenderFeature meshFeature;
     private ForwardLightingRenderFeature lightingFeature;
+    private RayTracedShadowLightRenderer[] shadowLightRenderers;
     private MeshTransparentRenderStageSelector addedPrepassSelector;
     private QueryPool activeTimestampPool;
     private int activeTimestampSlot = -1;
@@ -145,14 +146,17 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void CollectCore(RenderContext context)
     {
         base.CollectCore(context);
+        var sceneInstance = SceneInstance.GetCurrent(context);
+        var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
+        // Lights bind the scene while the frame prepares, before Draw updates it
+        scene?.Reserve(modelProcessor);
         var traceShadows = scene is not null && lightingFeature is not null && Shadows is { Enabled: true };
         if (traceShadows)
         {
-            shadowMapRenderer?.RenderViewsWithShadows.Remove(context.RenderView);
             EnsureShadowLightRenderers();
+            if (!HasShadowedLightThatCannotTrace(sceneInstance))
+                shadowMapRenderer?.RenderViewsWithShadows.Remove(context.RenderView);
         }
-        var sceneInstance = SceneInstance.GetCurrent(context);
-        var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
         if (scene is not null)
             SyncComputeDeformations(modelProcessor);
 
@@ -211,11 +215,26 @@ public class ForwardRendererRayTracing : ForwardRenderer
     // Ahead of the renderers that use shadow maps: they get the lights these pass on
     private void EnsureShadowLightRenderers()
     {
+        shadowLightRenderers ??= [new LightDirectionalRayTracedShadowRenderer(), new LightPointRayTracedShadowRenderer(), new LightSpotRayTracedShadowRenderer()];
         var renderers = lightingFeature.LightRenderers;
-        if (!renderers.OfType<LightDirectionalRayTracedShadowRenderer>().Any())
-            renderers.Insert(0, new LightDirectionalRayTracedShadowRenderer());
-        if (!renderers.OfType<LightPointRayTracedShadowRenderer>().Any())
-            renderers.Insert(0, new LightPointRayTracedShadowRenderer());
+        foreach (var renderer in shadowLightRenderers)
+        {
+            if (!renderers.Contains(renderer))
+                renderers.Insert(0, renderer);
+        }
+    }
+
+    // Such a light keeps its shadow map, so the view still draws them
+    private static bool HasShadowedLightThatCannotTrace(SceneInstance sceneInstance)
+    {
+        if (sceneInstance?.GetProcessor<LightProcessor>()?.Lights is not { } lights)
+            return false;
+        foreach (var light in lights)
+        {
+            if (light.Type is IDirectLight { Shadow.Enabled: true } directLight && !RayTracedShadowLightRenderer.CanTrace(directLight))
+                return true;
+        }
+        return false;
     }
 
     // Surfels spawn from the normal and transform ID that only the surfel prepass effect writes.

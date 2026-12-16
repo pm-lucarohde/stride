@@ -46,6 +46,21 @@ internal sealed class RayTracingViews
         return false;
     }
 
+    /// <summary>Gets the state of any view registered this frame that traces its shadows.</summary>
+    public bool AnyTracedShadows(int frame, out State state)
+    {
+        foreach (var candidate in states.Values)
+        {
+            if (candidate is { Shadows: not null, Scene.TopLevel: not null } && candidate.Frame == frame)
+            {
+                state = candidate;
+                return true;
+            }
+        }
+        state = default;
+        return false;
+    }
+
     /// <summary>Gets the transform table of any renderer registered this frame.</summary>
     public SurfelTransformTable AnyTransforms(int frame)
     {

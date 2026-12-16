@@ -121,6 +121,26 @@ internal sealed class RayTracingScene : IDisposable
         return reason is null;
     }
 
+    /// <summary>Grows the top level and the tables for every mesh of the enabled models, so <see cref="Update"/> keeps them.</summary>
+    /// <remarks>Light shaders bind them while the frame prepares: call it before, from the renderer's collect.</remarks>
+    public void Reserve(ModelRenderProcessor modelProcessor)
+    {
+        // Each mesh adds at most one instance, one new geometry and one new material in a frame
+        var meshes = 0;
+        if (modelProcessor is not null)
+        {
+            foreach (var (component, renderModel) in modelProcessor.RenderModels)
+            {
+                if (component is { Enabled: true } && renderModel.Meshes is { } renderMeshes)
+                    meshes += renderMeshes.Length + (component.Entity?.Get<RayTracingModelSettings>()?.ProxyModel?.Meshes.Count ?? 0);
+            }
+        }
+        EnsureTopLevel(meshes);
+        EnsureTable(ref instanceTableBuffer, Math.Max(meshes, 2) * Unsafe.SizeOf<RayTracingInstanceData>(), Unsafe.SizeOf<RayTracingInstanceData>());
+        EnsureTable(ref geometryTableBuffer, Math.Max(geometrySlots.Count + meshes, 1) * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
+        EnsureTable(ref materialTableBuffer, Math.Max(materialSlots.Count + meshes, 1) * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
+    }
+
     /// <summary>Builds the structures and tables of the enabled models of <paramref name="modelProcessor"/>, once per frame.</summary>
     /// <remarks>Commands recorded after it can trace <see cref="TopLevel"/> from compute shaders.</remarks>
     public void Update(CommandList commandList, ModelRenderProcessor modelProcessor, Vector3 viewPosition, int frame)
@@ -802,8 +822,8 @@ internal sealed class RayTracingScene : IDisposable
 
     private void UploadTables(CommandList commandList)
     {
-        EnsureTable(ref geometryTableBuffer, geometryTable.Length * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
-        EnsureTable(ref materialTableBuffer, materialTable.Length * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
+        EnsureTable(ref geometryTableBuffer, Math.Max(geometrySlots.Count, 1) * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
+        EnsureTable(ref materialTableBuffer, Math.Max(materialSlots.Count, 1) * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
         // An empty scene still gets two 8-byte rows to bind with matching uint2 structured stride
         EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Unsafe.SizeOf<RayTracingInstanceData>(), Unsafe.SizeOf<RayTracingInstanceData>());
         if (geometrySlots.Count > 0)
@@ -816,22 +836,7 @@ internal sealed class RayTracingScene : IDisposable
 
     private void BuildTopLevel(CommandList commandList, int frame)
     {
-        if (instances.Count > instanceCapacity || topLevel is null)
-        {
-            instanceCapacity = Math.Max(64, Math.Max(instanceCapacity * 2, instances.Count));
-            for (int i = 0; i < instanceBuffers.Length; i++)
-            {
-                instanceBuffers[i]?.Dispose();
-                instanceBuffers[i] = Buffer.New(device, instanceCapacity * Unsafe.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
-            }
-            var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffers[0], instanceCapacity);
-            var sizes = device.GetAccelerationStructureBuildSizes(in capacityInputs);
-            topLevel?.Dispose();
-            topLevelSize = sizes.AccelerationStructureSize;
-            topLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Top, topLevelSize);
-            EnsureScratch(ref topLevelScratch, sizes.BuildScratchSize);
-        }
-
+        EnsureTopLevel(instances.Count);
         var instanceBuffer = instanceBuffers[(frame & 0x7FFFFFFF) % InstanceBufferRingSize];
         if (instances.Count > 0)
             instanceBuffer.SetData(commandList, (ReadOnlySpan<RayTracingInstance>)CollectionsMarshal.AsSpan(instances));
@@ -841,6 +846,24 @@ internal sealed class RayTracingScene : IDisposable
             Destination = topLevel,
             ScratchBuffer = topLevelScratch,
         });
+    }
+
+    private void EnsureTopLevel(int instanceCount)
+    {
+        if (instanceCount <= instanceCapacity && topLevel is not null)
+            return;
+        instanceCapacity = Math.Max(64, Math.Max(instanceCapacity * 2, instanceCount));
+        for (int i = 0; i < instanceBuffers.Length; i++)
+        {
+            instanceBuffers[i]?.Dispose();
+            instanceBuffers[i] = Buffer.New(device, instanceCapacity * Unsafe.SizeOf<RayTracingInstance>(), BufferFlags.AccelerationStructureInput, GraphicsResourceUsage.Default);
+        }
+        var capacityInputs = AccelerationStructureInputs.TopLevel(AccelerationStructureBuildFlags.PreferFastTrace, instanceBuffers[0], instanceCapacity);
+        var sizes = device.GetAccelerationStructureBuildSizes(in capacityInputs);
+        topLevel?.Dispose();
+        topLevelSize = sizes.AccelerationStructureSize;
+        topLevel = AccelerationStructure.New(device, AccelerationStructureLevel.Top, topLevelSize);
+        EnsureScratch(ref topLevelScratch, sizes.BuildScratchSize);
     }
 
     private void EnsureScratch(ref Buffer scratch, long size)
@@ -857,6 +880,8 @@ internal sealed class RayTracingScene : IDisposable
         if (table is not null && table.SizeInBytes >= size)
             return;
         table?.Dispose();
+        // A quarter more than asked for, so a scene that grows by a few meshes doesn't replace it every frame
+        size = (size + size / 4 + stride - 1) / stride * stride;
         table = Buffer.New(device, size, stride, BufferFlags.StructuredBuffer | BufferFlags.ShaderResource, PixelFormat.None);
     }
 

@@ -1,0 +1,15 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>A group of spot lights that also gives the position of each light, which ray-traced shadows aim at.</summary>
+    shader LightSpotGroupRayTraced<int TMaxLightCount> : LightSpotGroup<TMaxLightCount>
+    {
+        override void PrepareDirectLightCore(int lightIndex)
+        {
+            base.PrepareDirectLightCore(lightIndex);
+            streams.lightPositionWS = Lights[lightIndex].PositionWS;
+        }
+    };
+}

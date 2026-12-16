@@ -7,11 +7,11 @@ using Stride.Core.Annotations;
 
 namespace Stride.Rendering.RayTracing;
 
-/// <summary>Sets up ray-traced shadows, which replace the shadow maps of the directional and point lights whose shadow is enabled.</summary>
+/// <summary>Sets up ray-traced shadows, which replace the shadow maps of the directional, point and spot lights whose shadow is enabled.</summary>
 [DataContract("RayTracedShadowSettings")]
 public class RayTracedShadowSettings
 {
-    /// <summary>Gets or sets a value indicating whether lights trace their shadows; the views then draw no shadow maps.</summary>
+    /// <summary>Gets or sets a value indicating whether lights trace their shadows; views draw no shadow maps unless a shadowed light cannot trace.</summary>
     [DataMember(0)]
     [DefaultValue(false)]
     public bool Enabled { get; set; }
