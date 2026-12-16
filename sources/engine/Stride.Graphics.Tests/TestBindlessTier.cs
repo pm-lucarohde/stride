@@ -8,7 +8,7 @@ using Stride.Graphics.Regression;
 namespace Stride.Graphics.Tests
 {
     /// <summary>
-    ///   Vulkan reports the GPU level and the capacity of the texture table; the other backends report <see cref="BindlessTier.None"/>.
+    ///   Vulkan and Direct3D 12 report the GPU level and texture table capacity; other backends report <see cref="BindlessTier.None"/>.
     /// </summary>
     public class TestBindlessTier : GameTestBase
     {
@@ -21,7 +21,7 @@ namespace Stride.Graphics.Tests
                     var features = game.GraphicsDevice.Features;
                     var gpu = features.GpuBindless;
                     Assert.Equal(gpu.Tier == BindlessTier.None, gpu.MaxSampledTextureCount == 0);
-                    if (GraphicsDevice.Platform == GraphicsPlatform.Vulkan)
+                    if (GraphicsDevice.Platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12)
                     {
                         Assert.Equal(gpu.Tier, features.BindlessTier);
                         Assert.Equal(BindlessResources.GetTableCapacity(gpu.MaxSampledTextureCount), features.MaxBindlessSampledTextureCount);

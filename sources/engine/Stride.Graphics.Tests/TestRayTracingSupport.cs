@@ -8,7 +8,7 @@ using Stride.Graphics.Regression;
 namespace Stride.Graphics.Tests
 {
     /// <summary>
-    ///   Vulkan exposes hardware ray tracing models the GPU supports; the device log shows the GPU level next to the fields.
+    ///   Vulkan and Direct3D 12 expose the hardware ray tracing models the GPU supports; the device log shows the GPU level next to the fields.
     /// </summary>
     public class TestRayTracingSupport : GameTestBase
     {
@@ -20,7 +20,7 @@ namespace Stride.Graphics.Tests
                 {
                     var features = game.GraphicsDevice.Features;
                     var gpu = features.GpuRayTracing;
-                    var expected = GraphicsDevice.Platform == GraphicsPlatform.Vulkan ? gpu.Support : RayTracingSupport.None;
+                    var expected = GraphicsDevice.Platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12 ? gpu.Support : RayTracingSupport.None;
                     var expectedDepth = (expected & RayTracingSupport.Pipeline) != 0 ? gpu.MaxRecursionDepth : 0;
                     Assert.Equal(expected, features.RayTracing);
                     Assert.Equal(expectedDepth, features.MaxRayRecursionDepth);
