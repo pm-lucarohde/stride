@@ -94,7 +94,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 }
             }
 
-            if (weightSum <= 1e-4 && nearestDiff >= 1e8)
+            // Without a weighted neighbour only a depth match is kept; otherwise the probes light the pixel
+            if (weightSum <= 1e-4 && nearestDiff > 0.05)
             {
                 FullIndirectOutput[pixel] = float4(0, 0, 0, 0);
                 return;
