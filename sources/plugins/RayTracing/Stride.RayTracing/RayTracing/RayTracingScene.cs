@@ -927,7 +927,7 @@ internal sealed class RayTracingScene : IDisposable
         public AccelerationStructure BottomLevel;
         public bool IsCompacted;
 
-        // The BLAS and the bindless table entry read the buffers at these offsets, strides and index format
+        // The BLAS and the bindless table entry read the buffers at these offsets, strides, layouts and index format
         public bool Matches(MeshDraw current)
         {
             if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
@@ -938,7 +938,8 @@ internal sealed class RayTracingScene : IDisposable
             {
                 ref readonly var binding = ref current.VertexBuffers[i];
                 ref readonly var built = ref vertexBuffers[i];
-                if (binding.Buffer != built.Buffer || binding.Offset != built.Offset || binding.Stride != built.Stride || binding.Count != built.Count)
+                if (binding.Buffer != built.Buffer || binding.Offset != built.Offset || binding.Stride != built.Stride || binding.Count != built.Count
+                    || !Equals(binding.Declaration, built.Declaration))
                     return false;
             }
             return true;
