@@ -268,20 +268,35 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
         var binding = draw.VertexBuffers[0];
         if (binding.Stride % DwordSize != 0)
             return $"its vertex stride {binding.Stride} is not a multiple of 4";
-        var elements = binding.Declaration.EnumerateWithOffsets().ToArray();
-        string Check(string name, bool required, params PixelFormat[] formats)
+        var elements = binding.Declaration.VertexElements;
+        return CheckAttribute(elements, "POSITION", true, [PixelFormat.R32G32B32_Float])
+            ?? CheckAttribute(elements, "NORMAL", false, [PixelFormat.R32G32B32_Float])
+            ?? CheckAttribute(elements, "TANGENT", false, [PixelFormat.R32G32B32_Float, PixelFormat.R32G32B32A32_Float])
+            ?? CheckAttribute(elements, "BLENDINDICES", skinned, [PixelFormat.R8G8B8A8_UInt, PixelFormat.R16G16B16A16_UInt])
+            ?? CheckAttribute(elements, "BLENDWEIGHT", skinned, [PixelFormat.R32G32B32A32_Float]);
+    }
+
+    // Schedule runs the check every frame for skinned meshes that a renderer asked to deform: it allocates nothing on success
+    private static string CheckAttribute(VertexElement[] elements, string name, bool required, ReadOnlySpan<PixelFormat> formats)
+    {
+        int matches = 0, matchOffset = 0, offset = 0;
+        var matchFormat = PixelFormat.None;
+        foreach (var element in elements)
         {
-            var matches = elements.Where(placedElement => placedElement.VertexElement.SemanticName == name && placedElement.VertexElement.SemanticIndex == 0).ToArray();
-            if (matches.Length == 0 && !required)
-                return null;
-            return matches.Length == 1 && matches[0].Offset % DwordSize == 0 && formats.Contains(matches[0].VertexElement.Format)
-                ? null : $"its {name} attribute is missing, unaligned or in an unsupported format";
+            if (element.AlignedByteOffset != VertexElement.AppendAligned)
+                offset = element.AlignedByteOffset;
+            if (element.SemanticName == name && element.SemanticIndex == 0)
+            {
+                matches++;
+                matchOffset = offset;
+                matchFormat = element.Format;
+            }
+            offset += element.Format.SizeInBytes;
         }
-        return Check("POSITION", true, PixelFormat.R32G32B32_Float)
-            ?? Check("NORMAL", false, PixelFormat.R32G32B32_Float)
-            ?? Check("TANGENT", false, PixelFormat.R32G32B32_Float, PixelFormat.R32G32B32A32_Float)
-            ?? Check("BLENDINDICES", skinned, PixelFormat.R8G8B8A8_UInt, PixelFormat.R16G16B16A16_UInt)
-            ?? Check("BLENDWEIGHT", skinned, PixelFormat.R32G32B32A32_Float);
+        if (matches == 0 && !required)
+            return null;
+        return matches == 1 && matchOffset % DwordSize == 0 && formats.Contains(matchFormat)
+            ? null : $"its {name} attribute is missing, unaligned or in an unsupported format";
     }
 
     // The instances of a model, recreated when its meshes were replaced or edited.
