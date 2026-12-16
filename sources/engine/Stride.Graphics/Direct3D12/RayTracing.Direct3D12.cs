@@ -308,6 +308,7 @@ namespace Stride.Graphics
 
         private unsafe partial void DispatchRaysImpl(ShaderBindingTable shaderBindingTable, int width, int height, int depth)
         {
+            RestoreVoidedDescriptorTables();
             FlushResourceBarriers();
             var desc = new DispatchRaysDesc
             {
@@ -324,6 +325,7 @@ namespace Stride.Graphics
 
         private unsafe partial void DispatchRaysIndirectImpl(ShaderBindingTable shaderBindingTable, Buffer indirectArgumentsBuffer, int offsetInBytes)
         {
+            RestoreVoidedDescriptorTables();
             FlushResourceBarriers();
             // Each command list fills its own DispatchRaysDesc: the table addresses from the table's template, the size from the caller
             dispatchRaysArguments ??= Buffer.New(GraphicsDevice, 256, BufferFlags.RawBuffer | BufferFlags.UnorderedAccess, GraphicsResourceUsage.Default);

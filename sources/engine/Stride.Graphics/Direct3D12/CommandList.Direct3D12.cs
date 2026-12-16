@@ -43,6 +43,11 @@ namespace Stride.Graphics
         private Buffer postbuildInfoBuffer;
         private Buffer dispatchRaysArguments;
         private DescriptorSet[] boundDescriptorSets;
+        // The tables last set on each bind point, and the pipeline they were set for
+        private (object Pipeline, DescriptorSet[] Sets) graphicsTables, computeTables;
+        // Tables of the other bind point that a switch to the shared heap voided: its next draw or dispatch sets them again
+        private (object Pipeline, DescriptorSet[] Sets) voidedTables;
+        private bool voidedTablesCompute;
         // Set on the native Command List since its last reset, for a flush to set them again on the next one
         private int? boundStencilReference;
         private Color4? boundBlendFactor;
@@ -226,6 +231,7 @@ namespace Stride.Graphics
             boundPipelineState = null;
             boundRayTracingPipelineState = null;
             boundDescriptorSets = null;
+            graphicsTables = computeTables = voidedTables = default;
             boundStencilReference = null;
             boundBlendFactor = null;
 
@@ -309,6 +315,7 @@ namespace Stride.Graphics
 
             ClearBoundBuffers();
             boundDescriptorSets = null;
+            graphicsTables = computeTables = voidedTables = default;
 
             var commandList = currentCommandList;
             currentCommandList = default;
@@ -483,6 +490,7 @@ namespace Stride.Graphics
         /// </remarks>
         private void PrepareDraw(bool isDispatch = false)
         {
+            RestoreVoidedDescriptorTables();
             FlushResourceBarriers();
             SetViewportImpl();
 
@@ -946,6 +954,14 @@ namespace Stride.Graphics
         public void SetDescriptorSets(int index, DescriptorSet[] descriptorSets)
         {
             boundDescriptorSets = descriptorSets;
+            var tables = ((object)boundRayTracingPipelineState ?? boundPipelineState, descriptorSets);
+            var compute = IsComputePipelineStateBound;
+            if (compute)
+                computeTables = tables;
+            else
+                graphicsTables = tables;
+            if (voidedTablesCompute == compute)
+                voidedTables = default;
 
             // A recreated resource changes the Descriptors of the Descriptor Sets written from it: copy them again
             var recreateCount = GraphicsDevice.DescriptorRecreateCount;
@@ -1130,16 +1146,9 @@ namespace Stride.Graphics
                     srvSliceBase = -1;
                 }
                 if (createNewHeap)
-                {
-                    srvHeap = GraphicsDevice.SharedSrvHeap;
-                    srvSliceBase = GraphicsDevice.AcquireSharedSrvSlice();
-                    srvHeapOffset = 0;
-                    srvMapping.Clear();
-                }
+                    StartSharedSrvSlice(GraphicsDevice.AcquireSharedSrvSlice());
                 else
-                {
                     srvHeap.Heap = default;
-                }
                 descriptorHeaps[0] = srvHeap.Heap;
                 return;
             }
@@ -1168,10 +1177,34 @@ namespace Stride.Graphics
         private void SwitchToSharedSrvHeap()
         {
             _ = GraphicsDevice.BindlessResources;
+            // Taken first: when no slice is free, the recording keeps its own heap
+            var slice = GraphicsDevice.AcquireSharedSrvSlice();
             ResetSrvHeap(createNewHeap: false);
             usesSharedSrvHeap = true;
-            ResetSrvHeap(createNewHeap: true);
+            StartSharedSrvSlice(slice);
+            descriptorHeaps[0] = srvHeap.Heap;
             NativeCommandList.SetDescriptorHeaps(NumDescriptorHeaps: 2, in descriptorHeaps[0]);
+
+            // The heap change voids the tables of both bind points: the caller sets the current one again
+            voidedTablesCompute = !IsComputePipelineStateBound;
+            voidedTables = voidedTablesCompute ? computeTables : graphicsTables;
+        }
+
+        private void StartSharedSrvSlice(int slice)
+        {
+            srvHeap = GraphicsDevice.SharedSrvHeap;
+            srvSliceBase = slice;
+            srvHeapOffset = 0;
+            srvMapping.Clear();
+        }
+
+        /// <summary>Sets again the tables a heap switch voided, when their pipeline is bound and no other tables were set for it.</summary>
+        private void RestoreVoidedDescriptorTables()
+        {
+            if (voidedTables.Sets is null || boundDescriptorSets is not null)
+                return;
+            if (voidedTables.Pipeline == ((object)boundRayTracingPipelineState ?? boundPipelineState))
+                SetDescriptorSets(0, voidedTables.Sets);
         }
 
         /// <summary>
