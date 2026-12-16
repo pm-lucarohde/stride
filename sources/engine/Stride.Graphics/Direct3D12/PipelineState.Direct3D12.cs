@@ -455,19 +455,35 @@ namespace Stride.Graphics
             var partCount = BinaryPrimitives.ReadUInt32LittleEndian(container[28..]);
             for (var i = 0; i < partCount && 32 + 4 * (i + 1) <= container.Length; i++)
             {
-                var partOffset = (int)BinaryPrimitives.ReadUInt32LittleEndian(container[(32 + 4 * i)..]);
-                if (partOffset + 8 > container.Length || BinaryPrimitives.ReadUInt32LittleEndian(container[partOffset..]) != ValidationFourCC)
+                var partOffsetU = BinaryPrimitives.ReadUInt32LittleEndian(container[(32 + 4 * i)..]);
+                if (partOffsetU > (uint)container.Length || container.Length - (int)partOffsetU < 8)
                     continue;
-                var part = container.Slice(partOffset + 8, Math.Min((int)BinaryPrimitives.ReadUInt32LittleEndian(container[(partOffset + 4)..]), container.Length - partOffset - 8));
+                var partOffset = (int)partOffsetU;
+                if (BinaryPrimitives.ReadUInt32LittleEndian(container[partOffset..]) != ValidationFourCC)
+                    continue;
+                var partSize = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(container[(partOffset + 4)..]), (uint)(container.Length - partOffset - 8));
+                var part = container.Slice(partOffset + 8, partSize);
+                if (part.Length < 4)
+                    return null;
                 // Runtime info of its own size, then the resource count and size of each bind entry (type, space, lower, upper, ...)
-                var offset = 4 + (int)BinaryPrimitives.ReadUInt32LittleEndian(part);
+                var runtimeInfoSize = BinaryPrimitives.ReadUInt32LittleEndian(part);
+                if (runtimeInfoSize > (uint)part.Length - 4 || part.Length - 4 - (int)runtimeInfoSize < 4)
+                    return null;
+                var offset = 4 + (int)runtimeInfoSize;
                 var resourceCount = BinaryPrimitives.ReadUInt32LittleEndian(part[offset..]);
                 if (resourceCount == 0)
                     return false;
-                var entrySize = (int)BinaryPrimitives.ReadUInt32LittleEndian(part[(offset + 4)..]);
-                for (var r = 0; r < resourceCount; r++)
+                if (part.Length - offset < 8)
+                    return null;
+                var entrySize = BinaryPrimitives.ReadUInt32LittleEndian(part[(offset + 4)..]);
+                if (entrySize < 8)
+                    return null;
+                for (uint r = 0; r < resourceCount; r++)
                 {
-                    var space = BinaryPrimitives.ReadUInt32LittleEndian(part[(offset + 8 + r * entrySize + 4)..]);
+                    var entryOffset = (long)offset + 8 + (long)r * entrySize;
+                    if (entryOffset + 8 > part.Length)
+                        return null;
+                    var space = BinaryPrimitives.ReadUInt32LittleEndian(part[((int)entryOffset + 4)..]);
                     if (space is BindlessResources.TextureRegisterSpace or BindlessResources.BufferRegisterSpace)
                         return true;
                 }
