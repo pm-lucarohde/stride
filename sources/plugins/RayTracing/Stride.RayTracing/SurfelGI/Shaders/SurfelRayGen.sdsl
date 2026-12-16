@@ -120,7 +120,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float cosPdf = max(localDir.z, 0.01) / SurfelPi;
                 float2 hemiUv = HemisphereEncode(localDir);
                 int2 gCell = clamp(int2(hemiUv * (float)GuidingSize), int2(0, 0), int2(GuidingSize - 1, GuidingSize - 1));
-                float guidePdf = useGuiding ? (guideWeights[gCell.y * GuidingSize + gCell.x] / guideSum) * (36.0 / (2.0 * SurfelPi)) : cosPdf;
+                // HemisphereDecode maps [0,1]^2 to the upper octahedron with Jacobian dOmega/duv = 2 * L1(dir)^3
+                float l1 = max(abs(localDir.x) + abs(localDir.y) + max(localDir.z, 0.0), 1e-4);
+                float guidePdf = useGuiding ? (guideWeights[gCell.y * GuidingSize + gCell.x] / guideSum) * (36.0 / (2.0 * l1 * l1 * l1)) : cosPdf;
                 float mixedPdf = max(lerp(cosPdf, guidePdf, guidingMix), 0.01);
 
                 float3 worldDir = normalize(tangent * localDir.x + bitangent * localDir.y + normal * localDir.z);
