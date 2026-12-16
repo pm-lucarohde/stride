@@ -901,17 +901,19 @@ internal sealed class RayTracingScene : IDisposable
 
     private sealed class Geometry
     {
-        private readonly Buffer[] vertexBuffers;
+        private readonly VertexBufferBinding[] vertexBuffers;
         private readonly Buffer indexBuffer;
+        private readonly bool indexIs32Bit;
+        private readonly int indexOffset;
         private readonly int drawCount;
         private readonly int startLocation;
 
         public Geometry(MeshDraw draw)
         {
-            vertexBuffers = new Buffer[draw.VertexBuffers.Length];
-            for (int i = 0; i < vertexBuffers.Length; i++)
-                vertexBuffers[i] = draw.VertexBuffers[i].Buffer;
+            vertexBuffers = (VertexBufferBinding[])draw.VertexBuffers.Clone();
             indexBuffer = draw.IndexBuffer?.Buffer;
+            indexIs32Bit = draw.IndexBuffer?.Is32Bit ?? false;
+            indexOffset = draw.IndexBuffer?.Offset ?? 0;
             drawCount = draw.DrawCount;
             startLocation = draw.StartLocation;
         }
@@ -925,14 +927,18 @@ internal sealed class RayTracingScene : IDisposable
         public AccelerationStructure BottomLevel;
         public bool IsCompacted;
 
+        // The BLAS and the bindless table entry read the buffers at these offsets, strides and index format
         public bool Matches(MeshDraw current)
         {
             if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
+                || (current.IndexBuffer?.Is32Bit ?? false) != indexIs32Bit || (current.IndexBuffer?.Offset ?? 0) != indexOffset
                 || current.DrawCount != drawCount || current.StartLocation != startLocation)
                 return false;
             for (int i = 0; i < vertexBuffers.Length; i++)
             {
-                if (current.VertexBuffers[i].Buffer != vertexBuffers[i])
+                ref readonly var binding = ref current.VertexBuffers[i];
+                ref readonly var built = ref vertexBuffers[i];
+                if (binding.Buffer != built.Buffer || binding.Offset != built.Offset || binding.Stride != built.Stride || binding.Count != built.Count)
                     return false;
             }
             return true;
