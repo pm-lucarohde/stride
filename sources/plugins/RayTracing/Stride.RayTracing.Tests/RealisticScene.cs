@@ -35,6 +35,9 @@ public sealed class RealisticScene
 
     public List<ModelComponent> SkinnedModels { get; } = [];
 
+    /// <summary>Axis-aligned bounds of the static walls, columns and props, for a camera that walks through the scene.</summary>
+    public List<BoundingBox> Colliders { get; } = [];
+
     public int TotalTriangles { get; private set; }
 
     public int TotalInstances { get; private set; }
@@ -116,6 +119,8 @@ public sealed class RealisticScene
             var z = -10.0f + row * 3.2f;
             AddModel(columnModel, new Vector3(-7.0f, 3.5f, z));
             AddModel(columnModel, new Vector3(7.0f, 3.5f, z));
+            AddCollider(new Vector3(-7.0f, 3.5f, z), new Vector3(0.9f, 7.0f, 0.9f));
+            AddCollider(new Vector3(7.0f, 3.5f, z), new Vector3(0.9f, 7.0f, 0.9f));
         }
         AddBox(new Vector3(-7.0f, 7.2f, 1.2f), new Vector3(1.1f, 0.7f, 25.0f), plasterMat);
         AddBox(new Vector3(7.0f, 7.2f, 1.2f), new Vector3(1.1f, 0.7f, 25.0f), plasterMat);
@@ -126,6 +131,7 @@ public sealed class RealisticScene
             var x = -5.5f + (i % 6) * 2.2f;
             var z = -9.0f + (i / 6) * 5.0f;
             var teapot = AddModel(teapotModel, new Vector3(x, 0.8f, z));
+            AddCollider(new Vector3(x, 0.8f, z), new Vector3(1.1f, 0.8f, 0.8f));
             if ((i & 1) == 0)
                 teapot.Add(new RayTracingModelSettings { ProxyModel = teapotProxy });
             AddModel(torusModel, new Vector3(x, 4.8f, -10.5f + (i / 6) * 2.0f));
@@ -134,6 +140,7 @@ public sealed class RealisticScene
         {
             var angle = i * MathF.Tau / 16.0f;
             AddModel(sphereModel, new Vector3(MathF.Cos(angle) * 5.2f, 0.6f, MathF.Sin(angle) * 5.2f));
+            AddCollider(new Vector3(MathF.Cos(angle) * 5.2f, 0.6f, MathF.Sin(angle) * 5.2f), new Vector3(1.1f));
         }
 
         // Emissive skylight strips, wall sconces and floor bollards
@@ -216,8 +223,12 @@ public sealed class RealisticScene
     private Entity AddBox(Vector3 position, Vector3 size, Material material)
     {
         var model = BuildModel(new CubeProceduralModel { Size = size, MaterialInstance = { Material = material } });
+        AddCollider(position, size);
         return AddModel(model, position);
     }
+
+    private void AddCollider(Vector3 center, Vector3 size)
+        => Colliders.Add(new BoundingBox(center - size * 0.5f, center + size * 0.5f));
 
     private Entity AddModel(Model model, Vector3 position)
     {

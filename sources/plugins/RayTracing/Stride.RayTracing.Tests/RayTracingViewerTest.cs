@@ -19,9 +19,9 @@ using Xunit;
 
 namespace Stride.Rendering.RayTracing.Tests;
 
-/// <summary>Shows the realistic scene with surfel GI; in the interactive mode of the test runner it stays open with a free camera.</summary>
-/// <remarks>Keys: right mouse + WASD/QE to fly (Shift faster), G toggles GI, P the surfels (probes only), R ray-traced shadows,
-/// X auto exposure, V and B step through the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR or the working folder.</remarks>
+/// <summary>Shows the realistic scene with surfel GI; in the interactive mode of the test runner it stays open to walk through.</summary>
+/// <remarks>Keys: mouse + WASD to walk (Shift runs), F flies instead (right mouse to look, QE up and down), G toggles GI, P the surfels,
+/// R ray-traced shadows, X auto exposure, V and B the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR.</remarks>
 public class RayTracingViewerTest : RayTracingGameTestBase
 {
     // Without the interactive mode: the frames at which each image is taken once the GI has converged
@@ -36,6 +36,15 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     private float yaw;
     private float pitch = -0.1f;
     private float animationTime;
+    private const float EyeHeight = 1.65f;
+    private const float BodyHeight = 1.8f;
+    private const float BodyRadius = 0.3f;
+    private const float StepHeight = 0.65f;
+    private bool walking = true;
+    private static readonly Vector3 WalkStart = new(0, 0, 18.0f);
+    private Vector3 feet = WalkStart;
+    private float fallSpeed;
+    private float eyeOffset;
     // Fixed by default: auto exposure follows the moving objects, which makes still surfaces brighten and darken
     private const float FixedExposure = -1.5f;
     private bool paused;
@@ -126,11 +135,25 @@ public class RayTracingViewerTest : RayTracingGameTestBase
             paused = !paused;
         if (Input.IsKeyPressed(Keys.F12))
             Capture($"view-{DateTime.Now:yyyyMMdd-HHmmss}");
+        if (Input.IsKeyPressed(Keys.F))
+        {
+            walking = !walking;
+            if (walking && cameraEntity is not null)
+                (feet, fallSpeed) = (cameraEntity.Transform.Position - new Vector3(0, EyeHeight, 0), 0);
+        }
         if (Input.IsKeyPressed(Keys.Escape))
             Exit();
         Renderer.DebugView = Views[viewIndex];
 
-        if (Input.IsMouseButtonDown(MouseButton.Right))
+        if (walking != Input.IsMousePositionLocked)
+        {
+            if (walking)
+                Input.LockMousePosition(true);
+            else
+                Input.UnlockMousePosition();
+            IsMouseVisible = !walking;
+        }
+        if (walking || Input.IsMouseButtonDown(MouseButton.Right))
         {
             yaw -= Input.MouseDelta.X * 3.0f;
             pitch = Math.Clamp(pitch - Input.MouseDelta.Y * 3.0f, -1.5f, 1.5f);
@@ -142,6 +165,11 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         if (Input.IsKeyDown(Keys.S)) move += Vector3.UnitZ;
         if (Input.IsKeyDown(Keys.A)) move -= Vector3.UnitX;
         if (Input.IsKeyDown(Keys.D)) move += Vector3.UnitX;
+        if (walking)
+        {
+            Walk(move, dt);
+            return;
+        }
         if (Input.IsKeyDown(Keys.E)) move += Vector3.UnitY;
         if (Input.IsKeyDown(Keys.Q)) move -= Vector3.UnitY;
         if (move != Vector3.Zero && cameraEntity is not null)
@@ -149,6 +177,70 @@ public class RayTracingViewerTest : RayTracingGameTestBase
             var speed = Input.IsKeyDown(Keys.LeftShift) ? 12.0f : 4.0f;
             cameraEntity.Transform.Position += Vector3.Transform(Vector3.Normalize(move), cameraEntity.Transform.Rotation) * speed * dt;
         }
+    }
+
+    // Moves the body on the floor around the walls and props, climbs low steps and stops at the floor's edge
+    private void Walk(Vector3 move, float dt)
+    {
+        if (cameraEntity is null || content is null)
+            return;
+        if (move != Vector3.Zero)
+        {
+            var speed = Input.IsKeyDown(Keys.LeftShift) ? 4.5f : 1.8f;
+            var step = Vector3.Transform(Vector3.Normalize(move), Quaternion.RotationY(yaw)) * speed * dt;
+            if (!Blocked(feet + new Vector3(step.X, 0, 0)))
+                feet.X += step.X;
+            if (!Blocked(feet + new Vector3(0, 0, step.Z)))
+                feet.Z += step.Z;
+        }
+
+        var ground = GroundHeight(feet);
+        if (ground > feet.Y)
+        {
+            // The eye follows a step up smoothly
+            eyeOffset -= ground - feet.Y;
+            feet.Y = ground;
+            fallSpeed = 0;
+        }
+        else
+        {
+            fallSpeed += 9.81f * dt;
+            feet.Y = Math.Max(feet.Y - fallSpeed * dt, ground);
+            if (feet.Y == ground)
+                fallSpeed = 0;
+            if (feet.Y < -20.0f)
+                (feet, fallSpeed) = (WalkStart, 0);
+        }
+        eyeOffset *= MathF.Exp(-12.0f * dt);
+        cameraEntity.Transform.Position = feet + new Vector3(0, EyeHeight + eyeOffset, 0);
+    }
+
+    private bool Blocked(Vector3 position)
+    {
+        if (GroundHeight(position) < position.Y - BodyHeight)
+            return true;
+        foreach (var box in content!.Colliders)
+        {
+            if (box.Maximum.Y > position.Y + StepHeight && box.Minimum.Y < position.Y + BodyHeight
+                && position.X > box.Minimum.X - BodyRadius && position.X < box.Maximum.X + BodyRadius
+                && position.Z > box.Minimum.Z - BodyRadius && position.Z < box.Maximum.Z + BodyRadius)
+                return true;
+        }
+        return false;
+    }
+
+    // The highest top under the body that a step reaches; below the floor's edge the body falls
+    private float GroundHeight(Vector3 position)
+    {
+        var ground = -50.0f;
+        foreach (var box in content!.Colliders)
+        {
+            if (box.Maximum.Y <= position.Y + StepHeight && box.Maximum.Y > ground
+                && position.X >= box.Minimum.X && position.X <= box.Maximum.X
+                && position.Z >= box.Minimum.Z && position.Z <= box.Maximum.Z)
+                ground = box.Maximum.Y;
+        }
+        return ground;
     }
 
     private void SetAutoExposure(bool enabled)
@@ -187,6 +279,7 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         var status = $"GI {(Renderer.GlobalIllumination.Enabled ? Renderer.GlobalIllumination.SurfelsEnabled ? "on" : "probes only" : "off")} {timings.TotalGIMs:F2} ms"
             + $" | shadows {(Renderer.Shadows.Enabled ? "ray-traced" : "maps")} | view {Renderer.DebugView}"
             + $" | exposure {(toneMap?.AutoExposure == true ? "auto" : "fixed")}"
+            + (ForceInteractiveMode ? $" | {(walking ? "walking" : "flying")}" : "")
             + $" | {DrawTime.FramePerSecond:F0} fps{(paused ? " | paused" : "")}";
         DebugTextSystem.Print(status, new Int2(12, 12));
         Window.Title = $"Ray tracing viewer: {status}";
