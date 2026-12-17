@@ -21,8 +21,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int RayBinCount = 256;
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;
-    // Blur steps in quarter pixels: an even count ends in the quarter texture, the full one holds the passes between
-    private static readonly int[] DenoiseSteps = [1, 2, 4, 8];
+    // Blur steps in quarter pixels: 3x3 taps at steps of powers of 3 leave no gaps and reach 13 quarter pixels
+    private static readonly int[] DenoiseSteps = [1, 3, 9];
 
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader initEffect;
@@ -503,8 +503,11 @@ internal sealed class SurfelGIPipeline : IDisposable
         // 12. Quarter-rate surfel gather + probe clipmap fallback
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(quarterIndirect, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
         commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
+        // The blur swaps the quarter texture with the top-left of the full one and must end in the quarter one
+        var applyTarget = DenoiseSteps.Length % 2 == 0 ? quarterIndirect : fullIndirect;
         var qW = quarterIndirect.Width;
         var qH = quarterIndirect.Height;
         var apply = isMsaa ? applyQuarterMSEffect : applyQuarterEffect;
@@ -518,7 +521,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridHeaders, gridHeaders);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridSurfels, gridSurfels);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelRadialDepth, radialDepth);
-        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterIndirectOutput, quarterIndirect);
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterIndirectOutput, applyTarget);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterNormalOutput, targets.QuarterNormal);
         if (isMsaa)
         {
@@ -535,10 +538,9 @@ internal sealed class SurfelGIPipeline : IDisposable
 
         // 13. Edge-aware blur within each surface, at growing steps, so single surfels do not show as blotches
         commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
         var viewScale = new Vector2(1.0f / renderView.Projection.M11, 1.0f / renderView.Projection.M22);
-        var source = quarterIndirect;
-        var destination = fullIndirect;
+        var source = applyTarget;
+        var destination = applyTarget == quarterIndirect ? fullIndirect : quarterIndirect;
         for (int i = 0; i < DenoiseSteps.Length; i++)
         {
             ComputeBarrier(commandList);
