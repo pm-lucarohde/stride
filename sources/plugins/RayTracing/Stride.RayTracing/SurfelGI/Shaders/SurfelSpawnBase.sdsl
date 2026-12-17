@@ -4,7 +4,7 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Base compute shader for 16x16 screen-tile surfel coverage evaluation and spawning.</summary>
-    shader SurfelSpawnBase : ComputeShaderBase, SurfelCommon
+    shader SurfelSpawnBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling
     {
         float4x4 InverseViewProjection;
         float3 CameraPosition;
@@ -41,6 +41,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 normal = float3(0, 1, 0);
             uint transformId = 0u;
             float radius = 0.1;
+            float3 priorSum = 0;
+            float priorWeight = 0;
 
             if (pixel.x < ScreenSize.x && pixel.y < ScreenSize.y)
             {
@@ -84,6 +86,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             if (w > 0.0)
                             {
                                 coverage += w;
+                                float4 sw2 = SurfelStates[sOff + 2u];
+                                if (sw2.w > 0.0)
+                                {
+                                    priorSum += sw2.rgb * w;
+                                    priorWeight += w;
+                                }
                                 // Guard write with read check to avoid cache-line thrashing across threads
                                 if ((localIdx == 0u || w > 0.25) && asuint(SurfelStates[sOff + 3u].x) != SurfelFrameIndex)
                                     SurfelStates[sOff + 3u].x = asfloat(SurfelFrameIndex);
@@ -133,7 +141,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 uint s = newIdx * 4u;
                 SurfelStates[s] = float4(worldPos, radius);
                 SurfelStates[s + 1u] = float4(normal, asfloat(transformId));
-                SurfelStates[s + 2u] = float4(0, 0, 0, 0);
+                // The light of the surfels around, or of the probes, is where the new surfel starts from
+                float3 prior = priorWeight > 0.05 ? priorSum / priorWeight : SampleProbeIrradiance(worldPos, normal);
+                SurfelStates[s + 2u] = float4(prior, 0);
                 // Fresh surfel requests 16 rays right away
                 SurfelStates[s + 3u] = float4(asfloat(SurfelFrameIndex), 0, 0, asfloat(16u));
                 uint m = newIdx * 2u;

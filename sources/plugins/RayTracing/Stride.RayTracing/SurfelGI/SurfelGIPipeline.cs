@@ -355,6 +355,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelMoments, surfelMoments);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelAliveList, surfelAliveList);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelCounters, surfelCounters);
+            clipmap.SetSamplingParameters(spawn.Parameters);
             if (isMsaa)
             {
                 spawn.Parameters.Set(SurfelSpawnMSKeys.DepthInput, depthTexture);

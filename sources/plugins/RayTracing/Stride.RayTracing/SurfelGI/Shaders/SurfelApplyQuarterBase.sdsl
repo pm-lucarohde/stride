@@ -70,7 +70,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (sw2.w <= 0.0)
                         continue;
                     float4 sw1 = SurfelStates[sOff + 1u];
-                    float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth);
+                    // A young surfel fades in over its first 64 rays, so its first noisy estimates do not show as spots
+                    float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * saturate(sw2.w / 64.0);
                     if (w > 0.0)
                     {
                         surfelSum += sw2.rgb * w;
