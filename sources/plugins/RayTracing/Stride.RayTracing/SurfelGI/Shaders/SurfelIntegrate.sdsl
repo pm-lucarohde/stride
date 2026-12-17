@@ -130,12 +130,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 stdDev = sqrt(max(variance, 1e-6));
                 float3 dev = abs(shortMean - mean) / max(stdDev, 0.05);
                 float maxDev = max(dev.r, max(dev.g, dev.b));
-                inconsistency = saturate(lerp(inconsistency, saturate((maxDev - 0.5) * 0.5), 0.25));
-                // The history spans up to 512 rays, so the weight of one frame shrinks as its ray count does
-                float minBlend = (float)rayCount / min(sampleCount + (float)rayCount, 512.0);
+                // Noise alone keeps the short mean within about one deviation; only a real change goes beyond
+                inconsistency = saturate(lerp(inconsistency, saturate((maxDev - 1.0) * 0.5), 0.25));
+                // The history spans up to 2048 rays, so the weight of one frame shrinks as its ray count does
+                float minBlend = (float)rayCount / min(sampleCount + (float)rayCount, 2048.0);
                 float blend = clamp(max(minBlend, inconsistency * 0.25), 0.0, 0.35);
                 mean = lerp(mean, batchIrradiance, blend);
-                sampleCount = min(sampleCount + (float)rayCount, 512.0);
+                sampleCount = min(sampleCount + (float)rayCount, 2048.0);
             }
 
             SurfelStates[s + 2u] = float4(mean, sampleCount);

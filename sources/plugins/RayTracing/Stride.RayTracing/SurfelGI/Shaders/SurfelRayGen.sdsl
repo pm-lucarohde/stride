@@ -41,8 +41,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             uint requested = max(asuint(w3.w), 1u);
             uint totalRequested = max(SurfelCounters[CounterRequestedRays], 1u);
-            // Rays the budget has left over go to every surfel, up to four times what it asked for
-            float scale = min(4.0, (float)SurfelRayBudget / (float)totalRequested);
+            // Rays the budget has left over go to every surfel, up to sixteen times what it asked for
+            float scale = min(16.0, (float)SurfelRayBudget / (float)totalRequested);
             uint rng = HashUint(idx * 747796405u + SurfelFrameIndex * 2891336453u + 17u);
             float scaled = (float)requested * scale;
             uint count = (uint)floor(scaled) + (Rand01(rng) < frac(scaled) ? 1u : 0u);
