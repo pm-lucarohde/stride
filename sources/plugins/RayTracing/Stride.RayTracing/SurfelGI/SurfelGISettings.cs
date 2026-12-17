@@ -122,8 +122,8 @@ public class SurfelGISettings
     /// <summary>Gets or sets how many frames an unseen surfel stays alive before becoming eligible for recycling.</summary>
     [DataMember(120)]
     [DataMemberRange(4, 600, 4, 30, 0)]
-    [DefaultValue(60)]
-    public int SurfelRecycleFrames { get; set; } = 60;
+    [DefaultValue(600)]
+    public int SurfelRecycleFrames { get; set; } = 600;
 
     /// <summary>Applies the budgets and ray length of a quality preset.</summary>
     public void ApplyPreset(SurfelGIQuality preset)
