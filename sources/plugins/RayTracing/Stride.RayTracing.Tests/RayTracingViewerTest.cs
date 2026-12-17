@@ -12,6 +12,7 @@ using Stride.Games;
 using Stride.Graphics;
 using Stride.Graphics.Regression;
 using Stride.Input;
+using Stride.Rendering.Images;
 using Stride.Rendering.Lights;
 using Stride.Rendering.RayTracing.SurfelGI;
 using Xunit;
@@ -20,7 +21,7 @@ namespace Stride.Rendering.RayTracing.Tests;
 
 /// <summary>Shows the realistic scene with surfel GI; in the interactive mode of the test runner it stays open with a free camera.</summary>
 /// <remarks>Keys: right mouse + WASD/QE to fly (Shift faster), G toggles GI, P the surfels (probes only), R ray-traced shadows,
-/// V and B step through the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR or the working folder.</remarks>
+/// X auto exposure, V and B step through the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR or the working folder.</remarks>
 public class RayTracingViewerTest : RayTracingGameTestBase
 {
     // Without the interactive mode: the frames at which each image is taken once the GI has converged
@@ -35,7 +36,10 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     private float yaw;
     private float pitch = -0.1f;
     private float animationTime;
+    // Fixed by default: auto exposure follows the moving objects, which makes still surfaces brighten and darken
+    private const float FixedExposure = -1.5f;
     private bool paused;
+    private ToneMap? toneMap;
     private int viewIndex;
 
     public RayTracingViewerTest()
@@ -62,6 +66,8 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
         content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
         TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+        toneMap = (Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>();
+        SetAutoExposure(false);
 
         cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
         var camera = cameraEntity.Get<CameraComponent>();
@@ -110,6 +116,8 @@ public class RayTracingViewerTest : RayTracingGameTestBase
             Renderer.GlobalIllumination.SurfelsEnabled = !Renderer.GlobalIllumination.SurfelsEnabled;
         if (Input.IsKeyPressed(Keys.R))
             Renderer.Shadows.Enabled = !Renderer.Shadows.Enabled;
+        if (Input.IsKeyPressed(Keys.X) && toneMap is not null)
+            SetAutoExposure(!toneMap.AutoExposure);
         if (Input.IsKeyPressed(Keys.V))
             viewIndex = (viewIndex + 1) % Views.Length;
         if (Input.IsKeyPressed(Keys.B))
@@ -143,6 +151,15 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         }
     }
 
+    private void SetAutoExposure(bool enabled)
+    {
+        if (toneMap is null)
+            return;
+        toneMap.AutoExposure = enabled;
+        toneMap.AutoKeyValue = enabled;
+        toneMap.Exposure = enabled ? 0 : FixedExposure;
+    }
+
     private void ApplyCameraRotation()
     {
         if (cameraEntity is not null)
@@ -169,6 +186,7 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         var timings = Renderer.LastTimings;
         var status = $"GI {(Renderer.GlobalIllumination.Enabled ? Renderer.GlobalIllumination.SurfelsEnabled ? "on" : "probes only" : "off")} {timings.TotalGIMs:F2} ms"
             + $" | shadows {(Renderer.Shadows.Enabled ? "ray-traced" : "maps")} | view {Renderer.DebugView}"
+            + $" | exposure {(toneMap?.AutoExposure == true ? "auto" : "fixed")}"
             + $" | {DrawTime.FramePerSecond:F0} fps{(paused ? " | paused" : "")}";
         DebugTextSystem.Print(status, new Int2(12, 12));
         Window.Title = $"Ray tracing viewer: {status}";
