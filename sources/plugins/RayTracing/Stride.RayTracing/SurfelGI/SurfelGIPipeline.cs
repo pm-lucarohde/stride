@@ -346,6 +346,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             spawn.Parameters.Set(SurfelSpawnBaseKeys.CameraPosition, cameraPosition);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
             spawn.Parameters.Set(SurfelSpawnBaseKeys.ScreenSize, new Int2(width, height));
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.PixelsPerUnit, renderView.Projection.M22 * height * 0.5f);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridHeaders, gridHeaders);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridSurfels, gridSurfels);

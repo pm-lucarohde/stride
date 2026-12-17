@@ -10,6 +10,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float3 CameraPosition;
         float SurfelScreenRadius;
         int2 ScreenSize;
+        // Screen pixels per world unit at unit distance
+        float PixelsPerUnit;
 
         Texture2D<float2> SurfelRadialDepth;
         StructuredBuffer<uint2> GridHeaders;
@@ -53,7 +55,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     worldPos = wp.xyz / max(wp.w, 1e-6);
 
                     float camDist = max(length(worldPos - CameraPosition), 0.25);
-                    radius = clamp(camDist * SurfelScreenRadius, 0.05, 4.0);
+                    // At least a quarter cell: smaller surfels near the camera would fill a cell past what the grid reads
+                    radius = clamp(camDist * SurfelScreenRadius, max(0.05, SurfelGridCellSize * 0.25), 4.0);
 
                     float coverage = 0.0;
                     bool cellFull = false;
@@ -113,6 +116,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint winner = TileBestKey[0];
             if (winner != 0xFFFFFFFFu && (winner & 0xFFu) == localIdx)
             {
+                // Every tile under a new surfel's disc sees the same gap this frame: each spawns for four times its
+                // share of the disc, so a gap fills within a few frames and a cell does not fill past what the grid reads
+                float tileWorld = 16.0 * max(length(worldPos - CameraPosition), 0.25) / PixelsPerUnit;
+                uint spawnRng = HashUint(streams.GroupId.x * 7919u + streams.GroupId.y * 104729u + SurfelFrameIndex * 1299709u);
+                if (Rand01(spawnRng) >= 4.0 * tileWorld * tileWorld / (3.14159 * radius * radius))
+                    return;
                 uint prevTop;
                 InterlockedAdd(SurfelCounters[CounterFreeTop], 0xFFFFFFFFu, prevTop);
                 if (prevTop == 0u || prevTop > MaxSurfels)
