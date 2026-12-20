@@ -94,25 +94,49 @@ public class SurfelGIMathTest
         var exactFormFactor = (4.0 / Math.PI) * (a / Math.Sqrt(1.0 + a * a)) * Math.Atan(a / Math.Sqrt(1.0 + a * a));
 
         var rng = new Random(42);
-        const int Samples = 200_000;
+        const int Samples = 40_000;
+        const double ProbeSpherePdf = 1.0 / (4.0 * Math.PI);
         double surfelNee = 0.0, surfelHemi = 0.0;
         double probeNee = 0.0, probeSphere = 0.0;
 
         for (int i = 0; i < Samples; i++)
         {
-            // NEE sample on the square emitter
-            var ex = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
-            var ey = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
-            var distSq = ex * ex + ey * ey + Height * Height;
-            var dist = Math.Sqrt(distSq);
-            var cos = Height / dist;
-            var neePdf = AreaPdf * distSq / cos;
+            // 16-candidate RIS NEE for surfels (matching SampleSurfelEmissive)
+            double sWeightSum = 0.0, sWinner = 0.0;
+            for (int c = 0; c < 16; c++)
+            {
+                var ex = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+                var ey = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+                var distSq = ex * ex + ey * ey + Height * Height;
+                var cos = Height / Math.Sqrt(distSq);
+                var neePdf = AreaPdf * distSq / cos;
+                var contrib = (cos / Math.PI) / (neePdf + Math.Max(cos, 0.01) / Math.PI);
+                sWeightSum += contrib;
+                if (rng.NextDouble() * sWeightSum <= contrib)
+                    sWinner = contrib;
+            }
+            if (sWinner > 0.0)
+                surfelNee += sWinner * ((sWeightSum / 16.0) / sWinner);
 
-            var surfelHemiPdf = Math.Max(cos, 0.01) / Math.PI;
-            surfelNee += (cos / Math.PI) / (neePdf + surfelHemiPdf);
-
-            const double ProbeSpherePdf = 1.0 / (4.0 * Math.PI);
-            probeNee += cos / (Math.PI * (neePdf + ProbeSpherePdf));
+            // 8-candidate RIS NEE for probes (matching SampleProbeEmissive + cosine weighting)
+            double pWeightSum = 0.0, pWinner = 0.0, pWinnerCos = 0.0;
+            for (int c = 0; c < 8; c++)
+            {
+                var ex = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+                var ey = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+                var distSq = ex * ex + ey * ey + Height * Height;
+                var cos = Height / Math.Sqrt(distSq);
+                var neePdf = AreaPdf * distSq / cos;
+                var flux = 1.0 / (Math.PI * (neePdf + ProbeSpherePdf));
+                pWeightSum += flux;
+                if (rng.NextDouble() * pWeightSum <= flux)
+                {
+                    pWinner = flux;
+                    pWinnerCos = cos;
+                }
+            }
+            if (pWinner > 0.0)
+                probeNee += pWinnerCos * pWinner * ((pWeightSum / 8.0) / pWinner);
 
             // Cosine-weighted hemisphere ray for surfels
             var u1 = rng.NextDouble();
