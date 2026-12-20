@@ -127,12 +127,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             if (fresh)
             {
-                // The light the surfel started from counts as sixteen rays, so its first noisy batch does not pop
-                float priorRays = any(w2.rgb > 0.0) ? 16.0 : 0.0;
+                // The light the surfel started from counts as 32 rays so a new surfel does not pop on spawn
+                float priorRays = any(w2.rgb > 0.0) ? 32.0 : 0.0;
                 mean = (w2.rgb * priorRays + batchIrradiance * (float)rayCount) / (priorRays + (float)rayCount);
                 shortMean = mean;
                 variance = 0;
-                inconsistency = 1.0;
+                inconsistency = priorRays > 0.0 ? 0.0 : 1.0;
                 sampleCount = (float)rayCount;
             }
             else
