@@ -188,13 +188,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 localDir = normalize(float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, surfelNormal), 0.15)));
                 float2 uv = HemisphereEncode(localDir);
                 int2 cell = clamp(int2(uv * (float)RadialDepthSize), int2(0, 0), int2(RadialDepthSize - 1, RadialDepthSize - 1));
+                // Radial depth moments are normalized by maxDist so growing or shrinking surfel radius stays consistent
                 float2 moments = radialDepth.Load(int3(SurfelTileOrigin(surfelIndex, RadialDepthSize) + cell, 0));
-                float biasedDist = dist - surfelRadius * 0.10;
-                if (moments.x > 0.0 && biasedDist > moments.x)
+                float biasedNorm = (dist - surfelRadius * 0.10) / max(maxDist, 1e-4);
+                if (moments.x > 0.0 && biasedNorm > moments.x)
                 {
-                    float minVar = (surfelRadius * 0.12) * (surfelRadius * 0.12);
-                    float variance = max(moments.y - moments.x * moments.x, minVar);
-                    float diff = biasedDist - moments.x;
+                    float variance = max(moments.y - moments.x * moments.x, 0.0064);
+                    float diff = biasedNorm - moments.x;
                     float vis = variance / (variance + diff * diff);
                     bool coplanar = planeDist < surfelRadius * 0.08 && normalDot > 0.92;
                     weight *= max(vis, coplanar ? 0.25 : 0.05);

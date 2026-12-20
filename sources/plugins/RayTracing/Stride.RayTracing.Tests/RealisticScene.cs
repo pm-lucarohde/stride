@@ -106,11 +106,11 @@ public sealed class RealisticScene
         AddBox(new Vector3(9.5f, 7.8f, 2), new Vector3(9, 0.5f, 12), plasterMat);
         AddBox(new Vector3(0, 4.0f, -11), new Vector3(26, 0.4f, 5), woodMat);
 
-        // Outdoor courtyard pergola beams and perimeter walls
+        // Outdoor courtyard pergola beams and perimeter walls (starting at z = 10 to avoid coplanar overlap with atrium side walls)
         for (int i = 0; i < 10; i++)
             AddBox(new Vector3(-9 + i * 2.0f, 6.4f, 13.5f), new Vector3(0.35f, 0.45f, 10.0f), woodMat);
-        AddBox(new Vector3(-13.7f, 1.6f, 14), new Vector3(0.6f, 3.2f, 12), stoneMat);
-        AddBox(new Vector3(13.7f, 1.6f, 14), new Vector3(0.6f, 3.2f, 12), stoneMat);
+        AddBox(new Vector3(-13.7f, 1.6f, 15), new Vector3(0.6f, 3.2f, 10), stoneMat);
+        AddBox(new Vector3(13.7f, 1.6f, 15), new Vector3(0.6f, 3.2f, 10), stoneMat);
         AddBox(new Vector3(0, 0.3f, 8.5f), new Vector3(14, 0.6f, 3.5f), stoneMat);
 
         // Colonnade: 16 fluted columns + upper arch beams

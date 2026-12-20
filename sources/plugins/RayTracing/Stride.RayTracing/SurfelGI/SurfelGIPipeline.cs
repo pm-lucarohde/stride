@@ -305,6 +305,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             SetCommon(updateEffect.Parameters, gridOrigin, cellSize, frameIndex);
             updateEffect.Parameters.Set(SurfelUpdateKeys.TransformCount, (uint)transforms.Count);
             updateEffect.Parameters.Set(SurfelUpdateKeys.RecycleFrames, (uint)Math.Max(settings.SurfelRecycleFrames, 4));
+            updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
             updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelTransforms, transforms.Buffer);
             updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelStates, surfelStates);
             updateEffect.Parameters.Set(SurfelUpdateKeys.SurfelMoments, surfelMoments);

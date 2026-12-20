@@ -8,6 +8,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
     {
         uint TransformCount;
         uint RecycleFrames;
+        float SurfelScreenRadius;
         StructuredBuffer<float4> SurfelTransforms;
         RWStructuredBuffer<float4> SurfelStates;
         RWStructuredBuffer<float4> SurfelMoments;
@@ -48,8 +49,18 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 normal = nlen2 > 1e-8 ? tn * rsqrt(nlen2) : normal;
             }
 
-            // A surfel reaches half a grid cell at most, so the cells it enters hold all of it; spawning fills the gaps
-            radius = min(radius, SurfelReachLimit(pos) / 1.5);
+            // Keep surfel radius aligned with camera distance: shrink on approach, octave-thin and grow on retreat
+            float camDist = max(length(pos - SurfelCameraPosition), 0.25);
+            float minRadius = max(0.05, SurfelGridCellSize * 0.25);
+            float maxRadius = min(max(SurfelReachLimit(pos) / 1.5, minRadius), 4.0);
+            float targetRadius = clamp(camDist * SurfelScreenRadius, minRadius, maxRadius);
+            radius = min(radius, maxRadius);
+            if (radius > 0.0 && radius < targetRadius * 0.5)
+            {
+                float keepProb = saturate((radius * radius) / max(targetRadius * targetRadius, 1e-4));
+                uint thinRng = HashUint(idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 17u));
+                radius = ((float)(thinRng & 0x00FFFFFFu) / 16777216.0 < keepProb) ? targetRadius : 0.0;
+            }
 
             uint lastSeen = asuint(w3.x);
             uint age = SurfelFrameIndex >= lastSeen ? (SurfelFrameIndex - lastSeen) : 0u;

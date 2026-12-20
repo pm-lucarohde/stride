@@ -46,10 +46,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             bool fresh = w2.w < 0.5;
             if (fresh)
             {
-                float2 initDepth = float2(maxDepth, maxDepth * maxDepth);
+                // Radial depth moments are normalized by maxDepth so growing or shrinking radius stays valid
                 for (int dy = 0; dy < RadialDepthSize; dy++)
                 for (int dx = 0; dx < RadialDepthSize; dx++)
-                    SurfelRadialDepthOutput[depthOrigin + int2(dx, dy)] = initDepth;
+                    SurfelRadialDepthOutput[depthOrigin + int2(dx, dy)] = float2(1.0, 1.0);
                 for (int gy = 0; gy < GuidingSize; gy++)
                 for (int gx = 0; gx < GuidingSize; gx++)
                     SurfelRayGuidingOutput[guideOrigin + int2(gx, gy)] = 0.05;
@@ -106,11 +106,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 localDir = float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, normal), 0.0));
                 float2 hemiUv = HemisphereEncode(localDir);
 
-                // Update 4x4 radial variance depth moments from non-grazing front-face rays only
+                // Update 4x4 normalized radial variance depth moments from non-grazing front-face rays only
                 if (localDir.z >= 0.12)
                 {
                     int2 dCell = clamp(int2(hemiUv * (float)RadialDepthSize), int2(0, 0), int2(RadialDepthSize - 1, RadialDepthSize - 1));
-                    float d = clamp(hit.w, radius * 0.15, maxDepth);
+                    float d = clamp(hit.w / max(maxDepth, 1e-4), 0.1, 1.0);
                     float2 dNew = float2(d, d * d);
                     float2 dOld = SurfelRadialDepthOutput[depthOrigin + dCell];
                     SurfelRadialDepthOutput[depthOrigin + dCell] = dOld.x <= 0.0 ? dNew : lerp(dOld, dNew, 0.1);
@@ -128,7 +128,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             batchIrradiance /= (float)validRays;
             if (EmissiveLightCount > 0)
             {
-                float3 origin = w0.xyz + normal * max(radius * 0.05, 0.01);
+                float3 origin = w0.xyz + normal * clamp(radius * 0.04, 0.01, 0.04);
                 int draws = (fresh || w2.w < 64.0) ? 2 : 1;
                 uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
                 float3 emissiveIrr = SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, emSeed, draws);

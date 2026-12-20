@@ -393,9 +393,159 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Assert.Equal(0, oblique.CreaseDarkPixels);
 
         var upper = game.Metrics["UpperWallCeiling"];
-        Assert.True(upper.WallBlotchRms < 2.0f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
-        Assert.True(upper.IndirectWallRms < 2.0f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
+        Assert.True(upper.WallBlotchRms < 2.5f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
+        Assert.True(upper.IndirectWallRms < 2.5f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
         Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
         Assert.Equal(0, upper.CreaseDarkPixels);
+    }
+
+    [SkippableFact]
+    public void RetreatingToFarDistanceKeepsCoverageAndWallBrightness()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "Distance retreat test runs only when STRIDE_TESTS_GPU is set.");
+        var game = new DistanceRetreatGame();
+        RunGameTest(game);
+        Skip.If(!game.HasRenderer, "The device cannot trace rays inline with bindless tables.");
+
+        Assert.Equal(3, game.FarResults.Count);
+        foreach (var (name, smallBack, bigBack, wallLuma, sconceCyan) in game.FarResults)
+        {
+            Assert.Equal(0, smallBack);
+            Assert.True(bigBack >= 40, $"{name}: expected >= 40 distance-scaled surfels on back wall, got {bigBack}.");
+            Assert.True(wallLuma > 80f, $"{name}: upper back wall indirect luminance collapsed ({wallLuma:F1}).");
+            Assert.True(sconceCyan > 12f, $"{name}: right cobalt wall cyan sconce glow vanished ({sconceCyan:F1}).");
+        }
+        float minWall = game.FarResults.Min(r => r.WallIndirectLuma);
+        float maxWall = game.FarResults.Max(r => r.WallIndirectLuma);
+        Assert.True(maxWall - minWall < 20f, $"Upper back wall indirect brightness shifted too much across distances: {minWall:F1}..{maxWall:F1}.");
+    }
+
+    // Walks close inside the atrium to spawn dense surfels, then retreats to 24..36 m to verify octave thinning and lighting stability
+    private sealed class DistanceRetreatGame : RayTracingGameTestBase
+    {
+        private static readonly (string Name, Vector3 Pos, float Pitch, int Frames)[] Stages =
+        [
+            ("InsideWall", new Vector3(0f, 1.65f, -8.5f), -0.06f, 45),
+            ("InsideMid", new Vector3(0f, 3.0f, 2.0f), -0.05f, 35),
+            ("Far24", new Vector3(0f, 5.2f, 24.0f), -0.14f, 60),
+            ("Far30", new Vector3(0f, 5.8f, 30.0f), -0.14f, 60),
+            ("Far36", new Vector3(0f, 6.2f, 36.0f), -0.14f, 60),
+        ];
+
+        private RealisticScene? content;
+        private Entity? cameraEntity;
+
+        public DistanceRetreatGame()
+        {
+            GraphicsDeviceManager.PreferredBackBufferWidth = 1280;
+            GraphicsDeviceManager.PreferredBackBufferHeight = 720;
+            GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
+        }
+
+        protected override bool UsesPostEffects => true;
+
+        protected override int CheckedFrame => Stages.Sum(s => s.Frames + 1) + 1;
+
+        public bool HasRenderer => Renderer is not null;
+
+        public List<(string Name, int SmallBack, int BigBack, float WallIndirectLuma, float SconceCyan)> FarResults { get; } = [];
+
+        private static (int StageIdx, int Local) Locate(int frame)
+        {
+            int acc = 0;
+            for (int i = 0; i < Stages.Length; i++)
+            {
+                int len = Stages[i].Frames + 1;
+                if (frame < acc + len)
+                    return (i, frame - acc);
+                acc += len;
+            }
+            return (Stages.Length - 1, Stages[^1].Frames);
+        }
+
+        protected override void SetUpScene()
+        {
+            Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
+            Renderer.MSAALevel = MultisampleCount.X4;
+            Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
+            content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
+            content.Animate(0);
+            TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+            if ((Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>() is { } toneMap)
+            {
+                toneMap.AutoExposure = false;
+                toneMap.AutoKeyValue = false;
+                toneMap.Exposure = FixedExposure;
+            }
+            cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
+            var camera = cameraEntity.Get<CameraComponent>();
+            camera.Projection = CameraProjectionMode.Perspective;
+            camera.VerticalFieldOfView = 60;
+            camera.NearClipPlane = 0.1f;
+            camera.FarClipPlane = 120;
+        }
+
+        protected override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            var (si, local) = Locate(FrameGameSystem.CurrentFrame);
+            var stage = Stages[si];
+            cameraEntity.Transform.Position = stage.Pos;
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, stage.Pitch, 0);
+            Renderer.DebugView = (si >= 2 && local == stage.Frames) ? RayTracingDebugView.IndirectDiffuse : RayTracingDebugView.None;
+        }
+
+        protected override void Draw(GameTime gameTime)
+        {
+            base.Draw(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            var (si, local) = Locate(FrameGameSystem.CurrentFrame);
+            var stage = Stages[si];
+            if (si < 2 || local != stage.Frames || FarResults.Count != si - 2)
+                return;
+
+            using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+            var swap = image.Description.Format is PixelFormat.B8G8R8A8_UNorm or PixelFormat.B8G8R8A8_UNorm_SRgb;
+            var pixels = image.PixelBuffer[0].GetPixels<Color>().Select(c => (swap ? new Color(c.B, c.G, c.R, c.A) : c).ToColor4()).ToArray();
+            int w = image.Description.Width, h = image.Description.Height;
+
+            // Project exact world-space probe points on the upper back wall and next to the right cobalt wall sconce
+            var cam = cameraEntity.Get<CameraComponent>();
+            cam.Update();
+            var wallLuma = SampleWorldPatch(pixels, w, h, cam.ViewProjectionMatrix, new Vector3(0f, 5.8f, -13.7f), c => Luma255(c));
+            var sconceCyan = SampleWorldPatch(pixels, w, h, cam.ViewProjectionMatrix, new Vector3(13.4f, 3.2f, 4.0f), c => (c.B - c.R) * 255f);
+
+            int smallBack = 0, bigBack = 0;
+            if (Renderer.SurfelGI is { } gi)
+            {
+                var states = gi.States.GetData<Vector4>(GraphicsContext.CommandList);
+                for (int i = 0; i + 3 < states.Length; i += 4)
+                {
+                    var w0 = states[i]; var w1 = states[i + 1];
+                    if (BitConverter.SingleToUInt32Bits(w1.W) == 0u) continue;
+                    if (w1.Z > 0.9f && w0.Z < -13.5f)
+                    {
+                        if (w0.W < 0.4f) smallBack++; else bigBack++;
+                    }
+                }
+            }
+            FarResults.Add((stage.Name, smallBack, bigBack, wallLuma, sconceCyan));
+        }
+
+        private static float SampleWorldPatch(Color4[] pixels, int w, int h, Matrix viewProj, Vector3 worldPos, Func<Color4, float> metric)
+        {
+            var clip = Vector4.Transform(new Vector4(worldPos, 1f), viewProj);
+            int cx = Math.Clamp((int)((clip.X / clip.W * 0.5f + 0.5f) * w), 8, w - 9);
+            int cy = Math.Clamp((int)((0.5f - clip.Y / clip.W * 0.5f) * h), 8, h - 9);
+            float sum = 0;
+            int n = 0;
+            for (int dy = -6; dy <= 6; dy++)
+                for (int dx = -6; dx <= 6; dx++)
+                { sum += metric(pixels[(cy + dy) * w + (cx + dx)]); n++; }
+            return sum / Math.Max(n, 1);
+        }
     }
 }

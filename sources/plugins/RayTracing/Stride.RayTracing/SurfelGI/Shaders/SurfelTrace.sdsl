@@ -74,7 +74,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint sOff = surfelIdx * 4u;
             float4 sw0 = SurfelStates[sOff];
             float4 sw1 = SurfelStates[sOff + 1u];
-            float3 origin = sw0.xyz + sw1.xyz * max(sw0.w * 0.05, 0.01);
+            float3 origin = sw0.xyz + sw1.xyz * clamp(sw0.w * 0.04, 0.01, 0.04);
 
             RayDesc ray;
             ray.Origin = origin;
@@ -116,8 +116,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 indirect;
                 if (!QueryHitSurfels(hitPos, hitNormal, indirect))
                     indirect = SampleProbeIrradiance(hitPos, hitNormal);
-                // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
-                float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
+                // Dampen grazing contact singularities without dimming nearby fixtures as distant surfels grow
+                float emitterShare = saturate(hitDist / clamp(sw0.w, 0.01, 0.25));
                 float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
                 float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);
                 radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
