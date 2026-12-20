@@ -10,8 +10,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float3 CameraPosition;
         float SurfelScreenRadius;
         int2 ScreenSize;
-        // Screen pixels per world unit at unit distance
-        float PixelsPerUnit;
+        // World-space 16-pixel tile width = TileWorldBase + TileWorldPerMeter * cameraDistance
+        float TileWorldBase;
+        float TileWorldPerMeter;
 
         Texture2D<float2> SurfelRadialDepth;
         StructuredBuffer<uint2> GridHeaders;
@@ -127,7 +128,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             {
                 // Every tile under a new surfel's disc sees the same gap this frame: each spawns for four times its
                 // share of the disc, so a gap fills within a few frames and a cell does not fill past what the grid reads
-                float tileWorld = 16.0 * max(length(worldPos - CameraPosition), 0.25) / PixelsPerUnit;
+                float tileWorld = TileWorldBase + TileWorldPerMeter * max(length(worldPos - CameraPosition), 0.25);
                 uint spawnRng = HashUint(streams.GroupId.x * 7919u + streams.GroupId.y * 104729u + SurfelFrameIndex * 1299709u);
                 if (Rand01(spawnRng) >= 4.0 * tileWorld * tileWorld / (3.14159 * radius * radius))
                     return;

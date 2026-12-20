@@ -342,13 +342,17 @@ internal sealed class SurfelGIPipeline : IDisposable
             commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
             ComputeBarrier(commandList);
 
+            var isOrtho = MathF.Abs(renderView.Projection.M34) < 1e-6f;
+            var pixelsPerUnit = MathF.Max(MathF.Abs(renderView.Projection.M22) * height * 0.5f, 1e-3f);
+            var tileWorldStep = 16.0f / pixelsPerUnit;
             var spawn = isMsaa ? spawnMSEffect : spawnEffect;
             SetCommon(spawn.Parameters, gridOrigin, cellSize, frameIndex);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.InverseViewProjection, inverseViewProjection);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.CameraPosition, cameraPosition);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
             spawn.Parameters.Set(SurfelSpawnBaseKeys.ScreenSize, new Int2(width, height));
-            spawn.Parameters.Set(SurfelSpawnBaseKeys.PixelsPerUnit, renderView.Projection.M22 * height * 0.5f);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.TileWorldBase, isOrtho ? tileWorldStep : 0.0f);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.TileWorldPerMeter, isOrtho ? 0.0f : tileWorldStep);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridHeaders, gridHeaders);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridCellCounts, gridCellCounts);
@@ -543,7 +547,14 @@ internal sealed class SurfelGIPipeline : IDisposable
 
         // 13. Edge-aware blur within each surface, at growing steps, so single surfels do not show as blotches
         commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.ShaderResource);
-        var viewScale = new Vector2(1.0f / renderView.Projection.M11, 1.0f / renderView.Projection.M22);
+        var isOrthoView = MathF.Abs(renderView.Projection.M34) < 1e-6f;
+        var invM11 = MathF.Abs(renderView.Projection.M11) > 1e-6f ? 1.0f / renderView.Projection.M11 : 1.0f;
+        var invM22 = MathF.Abs(renderView.Projection.M22) > 1e-6f ? 1.0f / renderView.Projection.M22 : 1.0f;
+        var viewScale = new Vector2(invM11, invM22);
+        var viewOffset = isOrthoView
+            ? new Vector2(-renderView.Projection.M41, -renderView.Projection.M42)
+            : new Vector2(renderView.Projection.M31, renderView.Projection.M32);
+        var depthScale = isOrthoView ? 0.0f : 1.0f;
         var source = applyTarget;
         var destination = applyTarget == quarterIndirect ? fullIndirect : quarterIndirect;
         for (int i = 0; i < DenoiseSteps.Length; i++)
@@ -551,6 +562,8 @@ internal sealed class SurfelGIPipeline : IDisposable
             ComputeBarrier(commandList);
             var denoise = denoiseEffects[i];
             denoise.Parameters.Set(SurfelDenoiseKeys.ViewScale, viewScale);
+            denoise.Parameters.Set(SurfelDenoiseKeys.ViewOffset, viewOffset);
+            denoise.Parameters.Set(SurfelDenoiseKeys.DepthScale, depthScale);
             denoise.Parameters.Set(SurfelDenoiseKeys.QuarterSize, new Int2(qW, qH));
             denoise.Parameters.Set(SurfelDenoiseKeys.StepSize, DenoiseSteps[i]);
             denoise.Parameters.Set(SurfelDenoiseKeys.QuarterIndirectInput, source);

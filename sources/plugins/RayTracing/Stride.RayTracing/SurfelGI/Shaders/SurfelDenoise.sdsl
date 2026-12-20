@@ -7,8 +7,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
     /// <remarks>Neighbors count only on the plane of the center pixel and with a matching normal, so blotches of single surfels smooth out and edges stay.</remarks>
     shader SurfelDenoise : ComputeShaderBase, SurfelCommon
     {
-        // Scales view-space x and y per unit of linear depth at the edges of the view
+        // Unprojects quarter-res NDC into view space for perspective, off-center stereo and orthographic views
         float2 ViewScale;
+        float2 ViewOffset;
+        float DepthScale;
         int2 QuarterSize;
         int StepSize;
 
@@ -21,7 +23,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float3 ViewPosition(int2 pixel, float linearDepth)
         {
             float2 ndc = (float2(pixel) + 0.5) / float2(QuarterSize) * float2(2, -2) + float2(-1, 1);
-            return float3(ndc * ViewScale * linearDepth, -linearDepth);
+            float scale = DepthScale > 0.5 ? linearDepth : 1.0;
+            return float3((ndc + ViewOffset) * ViewScale * scale, -linearDepth);
         }
 
         override void Compute()
