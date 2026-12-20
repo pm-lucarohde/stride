@@ -871,13 +871,18 @@ internal sealed class RayTracingScene : IDisposable
 
     private void AddEmissiveCandidate(int instanceIndex, int geometrySlot, int triangleCount, in Matrix world, Vector3 emissive, Vector3 extent)
     {
-        if (triangleCount <= 0)
+        if (triangleCount <= 0 || !float.IsFinite(emissive.X) || !float.IsFinite(emissive.Y) || !float.IsFinite(emissive.Z))
             return;
+        emissive = Vector3.Max(emissive, Vector3.Zero);
         var luma = 0.2126f * emissive.X + 0.7152f * emissive.Y + 0.0722f * emissive.Z;
         if (luma <= 1e-6f || !float.IsFinite(luma))
             return;
+        if (!float.IsFinite(extent.X) || !float.IsFinite(extent.Y) || !float.IsFinite(extent.Z))
+            return;
         var approxArea = 8.0f * (extent.X * extent.Y + extent.Y * extent.Z + extent.Z * extent.X);
         var power = luma * MathF.Max(approxArea, 0.01f);
+        if (!float.IsFinite(power) || power <= 0.0f)
+            return;
         emissiveCandidates.Add(new EmissiveCandidate(instanceIndex, geometrySlot, triangleCount, world, emissive, power));
     }
 
@@ -899,7 +904,7 @@ internal sealed class RayTracingScene : IDisposable
         double totalPower = 0;
         for (int i = 0; i < count; i++)
             totalPower += emissiveCandidates[i].Power;
-        if (totalPower <= 0)
+        if (!(totalPower > 0.0) || !double.IsFinite(totalPower))
         {
             emissiveLightCount = 0;
             return;
