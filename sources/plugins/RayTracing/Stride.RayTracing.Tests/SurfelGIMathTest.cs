@@ -81,4 +81,81 @@ public class SurfelGIMathTest
         Assert.InRange(rows[2].W, expectedCosOuter - 1e-5f, expectedCosOuter + 1e-5f);
         Assert.InRange(rows[3].X, 1f / (expectedCosInner - expectedCosOuter) - 1e-4f, 1f / (expectedCosInner - expectedCosOuter) + 1e-4f);
     }
+
+    [Fact]
+    public void EmissiveNeeMisConservesEnergyForSurfelsAndProbes()
+    {
+        // Centered 1x1 square emitter at z = 2.0 facing -Z above a receiver at origin facing +Z
+        const double HalfSide = 0.5;
+        const double Height = 2.0;
+        const double Area = 4.0 * HalfSide * HalfSide;
+        const double AreaPdf = 1.0 / Area;
+        var a = HalfSide / Height;
+        var exactFormFactor = (4.0 / Math.PI) * (a / Math.Sqrt(1.0 + a * a)) * Math.Atan(a / Math.Sqrt(1.0 + a * a));
+
+        var rng = new Random(42);
+        const int Samples = 200_000;
+        double surfelNee = 0.0, surfelHemi = 0.0;
+        double probeNee = 0.0, probeSphere = 0.0;
+
+        for (int i = 0; i < Samples; i++)
+        {
+            // NEE sample on the square emitter
+            var ex = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+            var ey = (rng.NextDouble() * 2.0 - 1.0) * HalfSide;
+            var distSq = ex * ex + ey * ey + Height * Height;
+            var dist = Math.Sqrt(distSq);
+            var cos = Height / dist;
+            var neePdf = AreaPdf * distSq / cos;
+
+            var surfelHemiPdf = Math.Max(cos, 0.01) / Math.PI;
+            surfelNee += (cos / Math.PI) / (neePdf + surfelHemiPdf);
+
+            const double ProbeSpherePdf = 1.0 / (4.0 * Math.PI);
+            probeNee += cos / (Math.PI * (neePdf + ProbeSpherePdf));
+
+            // Cosine-weighted hemisphere ray for surfels
+            var u1 = rng.NextDouble();
+            var u2 = rng.NextDouble();
+            var phi = 2.0 * Math.PI * u1;
+            var cosTheta = Math.Sqrt(1.0 - u2);
+            var sinTheta = Math.Sqrt(u2);
+            var dx = Math.Cos(phi) * sinTheta;
+            var dy = Math.Sin(phi) * sinTheta;
+            if (cosTheta > 1e-6)
+            {
+                var t = Height / cosTheta;
+                var hx = dx * t;
+                var hy = dy * t;
+                if (Math.Abs(hx) <= HalfSide && Math.Abs(hy) <= HalfSide)
+                {
+                    var hitNeePdf = AreaPdf * (t * t) / cosTheta;
+                    var hitHemiPdf = Math.Max(cosTheta, 0.01) / Math.PI;
+                    surfelHemi += hitHemiPdf / (hitHemiPdf + hitNeePdf);
+                }
+            }
+
+            // Uniform sphere ray for probes (weight 4*cos(theta) matches (1/Pi)*int L*cos dOmega over 4*Pi)
+            var sz = rng.NextDouble() * 2.0 - 1.0;
+            var sphi = 2.0 * Math.PI * rng.NextDouble();
+            var sr = Math.Sqrt(Math.Max(0.0, 1.0 - sz * sz));
+            if (sz > 1e-6)
+            {
+                var t = Height / sz;
+                var hx = Math.Cos(sphi) * sr * t;
+                var hy = Math.Sin(sphi) * sr * t;
+                if (Math.Abs(hx) <= HalfSide && Math.Abs(hy) <= HalfSide)
+                {
+                    var hitNeePdf = AreaPdf * (t * t) / sz;
+                    var wHemi = ProbeSpherePdf / (ProbeSpherePdf + hitNeePdf);
+                    probeSphere += 4.0 * sz * wHemi;
+                }
+            }
+        }
+
+        var surfelTotal = (surfelNee + surfelHemi) / Samples;
+        var probeTotal = (probeNee + probeSphere) / Samples;
+        Assert.InRange(surfelTotal, exactFormFactor * 0.98, exactFormFactor * 1.02);
+        Assert.InRange(probeTotal, exactFormFactor * 0.98, exactFormFactor * 1.02);
+    }
 }

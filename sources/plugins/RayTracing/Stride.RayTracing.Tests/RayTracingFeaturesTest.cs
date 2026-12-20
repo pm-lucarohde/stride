@@ -27,6 +27,9 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         DirectionalShadowMap,
         ModelSettingsAndAlphaTest,
         SkinnedDeformationAndBones,
+        EmissiveAreaLightSurfels,
+        EmissiveAreaLightProbes,
+        EmissiveAreaLightOccluded,
     }
 
     private readonly Mode mode;
@@ -35,6 +38,7 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
     private int instanceCount;
     private int deformedCount;
     private int sunShadowCascades;
+    private Vector3 linearEmissive;
 
     public RayTracingFeaturesTest() : this(Mode.LocalLightReservoir)
     {
@@ -45,7 +49,12 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         this.mode = mode;
     }
 
-    protected override int CheckedFrame => mode == Mode.SkinnedDeformationAndBones ? 14 : 12;
+    protected override int CheckedFrame => mode switch
+    {
+        Mode.SkinnedDeformationAndBones => 14,
+        Mode.EmissiveAreaLightSurfels or Mode.EmissiveAreaLightProbes or Mode.EmissiveAreaLightOccluded => 24,
+        _ => 12,
+    };
 
     protected override void SetUpScene()
     {
@@ -72,7 +81,58 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
             case Mode.SkinnedDeformationAndBones:
                 SetUpSkinnedDeformationAndBones();
                 break;
+            case Mode.EmissiveAreaLightSurfels:
+                SetUpEmissiveAreaLight(surfelsEnabled: true, occluded: false);
+                break;
+            case Mode.EmissiveAreaLightProbes:
+                SetUpEmissiveAreaLight(surfelsEnabled: false, occluded: false);
+                break;
+            case Mode.EmissiveAreaLightOccluded:
+                SetUpEmissiveAreaLight(surfelsEnabled: true, occluded: true);
+                break;
         }
+    }
+
+    private void SetUpEmissiveAreaLight(bool surfelsEnabled, bool occluded)
+    {
+        var settings = Renderer.GlobalIllumination;
+        settings.SurfelsEnabled = surfelsEnabled;
+        settings.ProbeSpacing = 0.5f;
+        settings.ProbeGridSize = new Int3(4, 4, 24);
+        settings.ProbeLevels = 1;
+        settings.ProbesPerFrame = 384;
+        settings.ProbeHysteresis = 0;
+
+        // White receiver at z = 0 facing +Z; small 1x1 emissive panel behind the ortho camera at z = 5.5 facing -Z
+        AddPlane(Vector3.Zero, 2.0f, new ComputeColor(Color4.White));
+        TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1 } });
+
+        var emissiveMat = Material.New(GraphicsDevice, new MaterialDescriptor
+        {
+            Attributes =
+            {
+                Diffuse = new MaterialDiffuseMapFeature(new ComputeColor(Color4.Black)),
+                DiffuseModel = new MaterialDiffuseLambertModelFeature(),
+                Emissive = new MaterialEmissiveMapFeature(new ComputeColor(new Color4(1.0f, 0.8f, 0.5f, 1.0f)))
+                {
+                    Intensity = new ComputeFloat(40.0f),
+                },
+            },
+        });
+        var emParams = emissiveMat.Passes[0].Parameters;
+        linearEmissive = emParams.Get(MaterialKeys.EmissiveValue).ToVector3() * emParams.Get(MaterialKeys.EmissiveIntensity);
+        var emitterModel = new ProceduralModelDescriptor(new PlaneProceduralModel
+        {
+            Size = new Vector2(1.0f, 1.0f),
+            Normal = NormalDirection.UpZ,
+            MaterialInstance = { Material = emissiveMat },
+        }).GenerateModel(Services);
+        var emitter = new Entity(position: new Vector3(0, 0, 5.5f)) { new ModelComponent(emitterModel) };
+        emitter.Transform.Rotation = Quaternion.RotationY(MathF.PI);
+        TestScene.Entities.Add(emitter);
+
+        if (occluded)
+            AddPlane(new Vector3(0, 0, 5.2f), 2.5f, new ComputeColor(Color4.Black));
     }
 
     private void SetUpLocalLightReservoir()
@@ -357,5 +417,38 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         var missPixel = game.Pixel(Size * 5 / 16, Size / 2);
         Assert.True(hitPixel.G > 0.7f, $"Expected deformed skinned quad hit at shifted bone position, got {hitPixel}");
         Assert.True(missPixel.G < 0.05f, $"Expected miss at old rest-pose area, got {missPixel}");
+    }
+
+    [SkippableFact]
+    public void SmallEmissiveAreaLightMatchesAnalyticalIrradianceInSurfelsAndProbes()
+    {
+        var surfels = new RayTracingFeaturesTest(Mode.EmissiveAreaLightSurfels);
+        RunGameTest(surfels);
+        Skip.If(surfels.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+        var probes = new RayTracingFeaturesTest(Mode.EmissiveAreaLightProbes);
+        RunGameTest(probes);
+        var occluded = new RayTracingFeaturesTest(Mode.EmissiveAreaLightOccluded);
+        RunGameTest(occluded);
+
+        // Exact form factor of a centered 1x1 square at z = 5.5 onto (0, 0, 0)
+        const float HalfSide = 0.5f;
+        var aSurfel = HalfSide / 5.5f;
+        var fSurfel = (4.0f / MathF.PI) * (aSurfel / MathF.Sqrt(1.0f + aSurfel * aSurfel)) * MathF.Atan(aSurfel / MathF.Sqrt(1.0f + aSurfel * aSurfel));
+        var expectedSurfel = surfels.linearEmissive * fSurfel;
+
+        // Nearest probe sits at z = 0.25 (distance 5.25 to the emitter)
+        var aProbe = HalfSide / 5.25f;
+        var fProbe = (4.0f / MathF.PI) * (aProbe / MathF.Sqrt(1.0f + aProbe * aProbe)) * MathF.Atan(aProbe / MathF.Sqrt(1.0f + aProbe * aProbe));
+        var expectedProbe = probes.linearEmissive * fProbe;
+
+        var surfelPixel = surfels.Pixel(Size / 2, Size / 2);
+        var probePixel = probes.Pixel(Size / 2, Size / 2);
+        var occludedPixel = occluded.Pixel(Size / 2, Size / 2);
+
+        Assert.InRange(surfelPixel.R, expectedSurfel.X * 0.80f, expectedSurfel.X * 1.20f);
+        Assert.InRange(surfelPixel.G, expectedSurfel.Y * 0.80f, expectedSurfel.Y * 1.20f);
+        Assert.InRange(probePixel.R, expectedProbe.X * 0.80f, expectedProbe.X * 1.20f);
+        Assert.InRange(probePixel.G, expectedProbe.Y * 0.80f, expectedProbe.Y * 1.20f);
+        Assert.True(occludedPixel.R < 0.02f && occludedPixel.G < 0.02f, $"Expected occluded emissive receiver to stay dark, got {occludedPixel}");
     }
 }
