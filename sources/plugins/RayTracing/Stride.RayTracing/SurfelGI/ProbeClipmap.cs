@@ -65,7 +65,7 @@ internal sealed class ProbeClipmap : IDisposable
     /// <summary>Gets the state of each probe: the world cell it was last updated in and its update count, zero before its first update, -1 inside geometry.</summary>
     internal Buffer States => states;
 
-    /// <summary>Gets total GPU memory in bytes allocated for probe irradiance, depth, states and ray buffers.</summary>
+    /// <summary>Gets total GPU memory in bytes allocated for probe irradiance, depth, states, ray and emissive sample buffers.</summary>
     internal long AllocatedBytes
         => TextureBytes(irradiance) + TextureBytes(depth) + (states?.SizeInBytes ?? 0L) + (rays?.SizeInBytes ?? 0L) + (emissiveSamples?.SizeInBytes ?? 0L);
 
