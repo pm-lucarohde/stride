@@ -55,10 +55,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 batchIrradiance = 0;
             float maxLuma = SurfelMoments[idx * 2u + 1u].w;
             float maxDepth = radius * 1.5;
-            // One bright ray counts at most sixteen times the mean of a settled surfel, so rare hits do not pop;
-            // a young surfel has no mean yet and caps a ray at eight times the mean of the other rays of its batch
-            float clampLuma = max(16.0 * dot(w2.rgb, float3(0.2126, 0.7152, 0.0722)), 0.01);
-            if (fresh || w2.w < 32.0)
+            // Cap single bright rays against the mean (with a 0.25 floor so dark surfels can detect new lights),
+            // or against the leave-one-out batch mean for young surfels with more than one ray
+            float priorLuma = dot(w2.rgb, float3(0.2126, 0.7152, 0.0722));
+            float clampLuma = (fresh && priorLuma <= 0.0) ? 1e6 : max(16.0 * priorLuma, 0.25);
+            if ((fresh || w2.w < 32.0) && rayCount > 1u)
             {
                 float lumaSum = 0;
                 float lumaMax = 0;
@@ -68,7 +69,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     lumaSum += luma;
                     lumaMax = max(lumaMax, luma);
                 }
-                clampLuma = max(8.0 * (lumaSum - lumaMax) / max((float)rayCount - 1.0, 1.0), 0.01);
+                clampLuma = max(8.0 * (lumaSum - lumaMax) / max((float)rayCount - 1.0, 1.0), 0.25);
             }
 
             for (uint r = 0u; r < rayCount; r++)
