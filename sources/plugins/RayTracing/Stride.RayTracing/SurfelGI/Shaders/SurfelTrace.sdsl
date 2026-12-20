@@ -73,7 +73,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint sOff = surfelIdx * 4u;
             float4 sw0 = SurfelStates[sOff];
             float4 sw1 = SurfelStates[sOff + 1u];
-            float3 origin = sw0.xyz + sw1.xyz * max(sw0.w * 0.05, 0.005);
+            float3 origin = sw0.xyz + sw1.xyz * max(sw0.w * 0.05, 0.01);
 
             RayDesc ray;
             ray.Origin = origin;

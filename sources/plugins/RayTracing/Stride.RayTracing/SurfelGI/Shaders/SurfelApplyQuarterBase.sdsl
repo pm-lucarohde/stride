@@ -180,7 +180,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     [unroll]
                     for (int ox = -1; ox <= 1; ox++)
                     {
-                        int2 nc = clamp(lCoord + int2(ox, oy), int2(0, 0), int2(7, 7));
+                        int2 nc = lCoord + int2(ox, oy);
+                        if (any(nc < 0) || any(nc > 7))
+                            continue;
                         float4 nv = SharedIrr[nc.y * 8 + nc.x];
                         if (nv.w > 0.0 && abs(nv.w - linearDepth) <= nDepthTol)
                         {
