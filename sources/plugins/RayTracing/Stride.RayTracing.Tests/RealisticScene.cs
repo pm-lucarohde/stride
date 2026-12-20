@@ -168,7 +168,7 @@ public sealed class RealisticScene
         }
 
         // 4 animated multi-bone skinned meshes: 2 on-screen and 2 off-screen behind the camera
-        Vector3[] skinnedPositions = [new(-2.8f, 0, 2.5f), new(2.8f, 0, -1.5f), new(-3.0f, 0, 21.0f), new(3.0f, 0, 22.0f)];
+        Vector3[] skinnedPositions = [new(-2.8f, 0, 2.5f), new(2.8f, 0, -1.5f), new(-3.0f, 0, 19.5f), new(3.0f, 0, 20.0f)];
         for (int i = 0; i < skinnedPositions.Length; i++)
         {
             var model = CreateArticulatedSkinnedModel(i % 2 == 0 ? terracottaMat : cobaltMat);
@@ -319,8 +319,13 @@ public sealed class RealisticScene
 
         const int segs = 16;
         const int rings = 12;
-        var verts = new SkinnedVertex[(rings + 1) * segs];
-        var indices = new ushort[rings * segs * 6];
+        int sideVerts = (rings + 1) * segs;
+        int topCenter = sideVerts;
+        int topRing = sideVerts + 1;
+        int botCenter = sideVerts + 1 + segs;
+        int botRing = sideVerts + 2 + segs;
+        var verts = new SkinnedVertex[sideVerts + 2 + segs * 2];
+        var indices = new ushort[rings * segs * 6 + segs * 6];
         for (int r = 0; r <= rings; r++)
         {
             var v = r / (float)rings;
@@ -341,6 +346,17 @@ public sealed class RealisticScene
                 };
             }
         }
+        verts[topCenter] = new SkinnedVertex { Position = new Vector3(0, 2.8f, 0), Normal = Vector3.UnitY, TexCoord = new Vector2(0.5f, 0.5f), BlendIndices = 2u, BlendWeights = Vector4.UnitX };
+        verts[botCenter] = new SkinnedVertex { Position = Vector3.Zero, Normal = -Vector3.UnitY, TexCoord = new Vector2(0.5f, 0.5f), BlendIndices = 0u, BlendWeights = Vector4.UnitX };
+        for (int s = 0; s < segs; s++)
+        {
+            var a = s * MathF.Tau / segs;
+            var cx = MathF.Cos(a) * 0.35f;
+            var cz = MathF.Sin(a) * 0.35f;
+            var uv = new Vector2(0.5f + MathF.Cos(a) * 0.5f, 0.5f + MathF.Sin(a) * 0.5f);
+            verts[topRing + s] = new SkinnedVertex { Position = new Vector3(cx, 2.8f, cz), Normal = Vector3.UnitY, TexCoord = uv, BlendIndices = 2u, BlendWeights = Vector4.UnitX };
+            verts[botRing + s] = new SkinnedVertex { Position = new Vector3(cx, 0, cz), Normal = -Vector3.UnitY, TexCoord = uv, BlendIndices = 0u, BlendWeights = Vector4.UnitX };
+        }
         int idx = 0;
         for (int r = 0; r < rings; r++)
         {
@@ -352,12 +368,22 @@ public sealed class RealisticScene
                 var i2 = (ushort)((r + 1) * segs + s);
                 var i3 = (ushort)((r + 1) * segs + next);
                 indices[idx++] = i0;
-                indices[idx++] = i2;
-                indices[idx++] = i1;
                 indices[idx++] = i1;
                 indices[idx++] = i2;
+                indices[idx++] = i1;
                 indices[idx++] = i3;
+                indices[idx++] = i2;
             }
+        }
+        for (int s = 0; s < segs; s++)
+        {
+            var next = (s + 1) % segs;
+            indices[idx++] = (ushort)topCenter;
+            indices[idx++] = (ushort)(topRing + s);
+            indices[idx++] = (ushort)(topRing + next);
+            indices[idx++] = (ushort)botCenter;
+            indices[idx++] = (ushort)(botRing + next);
+            indices[idx++] = (ushort)(botRing + s);
         }
         var vb = Buffer.Vertex.New(device, verts);
         var ib = Buffer.Index.New(device, indices);
