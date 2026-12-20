@@ -36,7 +36,7 @@ namespace Stride.Rendering.RayTracing
             while (lo < hi)
             {
                 uint mid = (lo + hi) >> 1u;
-                if (u <= EmissiveLights[mid * RowsPerEmissive + 3u].w)
+                if (u < EmissiveLights[mid * RowsPerEmissive + 3u].w)
                     hi = mid;
                 else
                     lo = mid + 1u;

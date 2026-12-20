@@ -911,13 +911,16 @@ internal sealed class RayTracingScene : IDisposable
         }
 
         double running = 0;
+        float prevCdf = 0.0f;
         for (int i = 0; i < count; i++)
         {
             var c = emissiveCandidates[i];
-            var prob = (float)(c.Power / totalPower);
-            running += prob;
-            var cdf = i == count - 1 ? 1.0f : (float)Math.Min(running, 1.0);
-            var probOverTris = prob / c.TriangleCount;
+            running += c.Power / totalPower;
+            // Derive prob from the quantized float32 CDF interval so selection probability matches PickEmissiveLight exactly
+            var cdf = i == count - 1 ? 1.0f : MathF.Max(prevCdf, (float)Math.Min(running, 1.0));
+            var prob = cdf - prevCdf;
+            prevCdf = cdf;
+            var probOverTris = prob > 0.0f ? prob / c.TriangleCount : 0.0f;
 
             var inst = instanceData[c.InstanceIndex];
             inst.EmissiveProbOverTris = BitConverter.SingleToUInt32Bits(probOverTris);
