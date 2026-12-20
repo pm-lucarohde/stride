@@ -263,7 +263,6 @@ internal sealed class SurfelGIPipeline : IDisposable
         {
             if (!initialized)
             {
-                commandList.Clear(fullIndirect, default);
                 commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
@@ -641,7 +640,7 @@ internal sealed class SurfelGIPipeline : IDisposable
 
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
         targets.PrevViewMatrix = view;
-        targets.PrevViewProjection = view * renderView.Projection;
+        targets.PrevViewProjection = renderView.ViewProjection;
         targets.HistoryView = renderView;
         targets.HistoryFrame = frameIndex;
         targets.HasHistory = true;
