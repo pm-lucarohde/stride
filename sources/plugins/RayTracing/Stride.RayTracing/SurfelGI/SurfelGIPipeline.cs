@@ -178,11 +178,12 @@ internal sealed class SurfelGIPipeline : IDisposable
         if (!screenTargets.TryGetValue(size, out var targets))
         {
             var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess | TextureFlags.RenderTarget;
+            var normalFlags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess;
             var quarterWidth = (size.X + 1) / 2;
             var quarterHeight = (size.Y + 1) / 2;
             targets = new ScreenTargets(
                 Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16B16A16_Float, flags),
-                Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16_Float, flags),
+                Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16_Float, normalFlags),
                 Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags));
             screenTargets.Add(size, targets);
         }
