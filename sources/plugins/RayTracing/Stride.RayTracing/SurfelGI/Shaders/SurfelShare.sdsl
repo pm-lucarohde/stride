@@ -42,7 +42,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (slot >= MaxGridEntries)
                     break;
                 uint other = GridSurfels[slot];
-                if (other == idx || SkipInFullCell(other, header.y, 16u))
+                if (other == idx || SkipInFullCell(other, header.y, 16u, 0x517CC1B7u))
                     continue;
                 uint oOff = other * 4u;
                 float4 ow2 = SurfelStates[oOff + 2u];

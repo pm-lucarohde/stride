@@ -15,7 +15,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         void InsertCell(int cell, uint surfelIndex)
         {
-            if (SkipInFullCell(surfelIndex, GridCellCounts[cell], CellReadLimit))
+            if (SkipInFullCell(surfelIndex, GridCellCounts[cell], CellReadLimit, 7u))
                 return;
             uint offset = GridHeaders[cell].x;
             uint local;

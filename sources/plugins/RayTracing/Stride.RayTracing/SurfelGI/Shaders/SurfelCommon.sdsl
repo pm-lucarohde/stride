@@ -217,11 +217,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return seed;
         }
 
-        // Thins a full cell by a fixed rank per surfel: a surfel moving in or out of the cell drops or keeps
-        // only the surfels at the edge of the kept share, instead of drawing a new set
-        bool SkipInFullCell(uint surfelIndex, uint cellCount, uint readLimit)
+        // Thins a full cell by a fixed rank per surfel; callers pass distinct salts so nested thinning stays independent
+        bool SkipInFullCell(uint surfelIndex, uint cellCount, uint readLimit, uint salt)
         {
-            float rank = (float)(HashUint(surfelIndex * 0x9E3779B9u + 7u) >> 8u) / 16777216.0;
+            float rank = (float)(HashUint(surfelIndex * 0x9E3779B9u + salt) >> 8u) / 16777216.0;
             return cellCount > readLimit && rank * (float)cellCount >= (float)readLimit;
         }
 
