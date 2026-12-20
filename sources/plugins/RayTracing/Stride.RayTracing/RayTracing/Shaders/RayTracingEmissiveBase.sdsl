@@ -58,6 +58,15 @@ namespace Stride.Rendering.RayTracing
             uint triangleCount = asuint(r4.y);
             float probOverTris = r4.z;
             bool hasNegDet = (asuint(r4.w) & 1u) != 0u;
+            if (!(probOverTris > 0.0) || triangleCount == 0u)
+            {
+                worldPos = 0;
+                triNormal = float3(0, 1, 0);
+                twoSided = true;
+                emissive = 0;
+                areaPdf = 0;
+                return false;
+            }
 
             uint tri = min((uint)(EmissiveRand01(rng) * (float)triangleCount), triangleCount - 1u);
             float u1 = EmissiveRand01(rng);
@@ -83,7 +92,7 @@ namespace Stride.Rendering.RayTracing
             float3 w2 = float3(dot(float4(p2, 1.0), r0), dot(float4(p2, 1.0), r1), dot(float4(p2, 1.0), r2));
             float3 worldCross = cross(w1 - w0, w2 - w0);
             float twoArea = length(worldCross);
-            if (twoArea <= 1e-7)
+            if (!(twoArea > 1e-7))
             {
                 worldPos = 0;
                 triNormal = float3(0, 1, 0);
@@ -118,13 +127,13 @@ namespace Stride.Rendering.RayTracing
             if (EmissiveLightCount <= 0)
                 return 1.0;
             float probOverTris = InstanceEmissiveProbOverTris(instanceId);
-            if (probOverTris <= 0.0)
+            if (!(probOverTris > 0.0))
                 return 1.0;
             float cosEmitter = abs(dot(hitNormal, -rayDir));
-            if (cosEmitter <= 1e-4)
+            if (!(cosEmitter > 1e-4))
                 return 1.0;
             float area = HitTriangleArea(instanceId, primitive, objectToWorld);
-            if (area <= 1e-8)
+            if (!(area > 5e-8))
                 return 1.0;
             float neePdf = (probOverTris / area) * (hitDist * hitDist) / cosEmitter;
             return hemiPdf / (hemiPdf + neePdf);
@@ -175,7 +184,7 @@ namespace Stride.Rendering.RayTracing
                     float emitterShare = saturate(dist / max(radius, 0.01));
                     float3 contrib = emissive * (emitterShare * (cosSurface / EmissivePi) / (neePdf + hemiPdf));
                     float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                    if (w <= 0.0)
+                    if (!(w > 0.0))
                         continue;
                     weightSum += w;
                     if (EmissiveRand01(rng) * weightSum <= w)
@@ -189,7 +198,7 @@ namespace Stride.Rendering.RayTracing
 
                 if (winnerWeight > 0.0)
                 {
-                    float shadowDist = max(winnerDist - max(0.005 * winnerDist, 0.005), 0.001);
+                    float shadowDist = max(winnerDist - clamp(0.001 * winnerDist, 0.002, 0.05), 0.001);
                     if (IsVisible(origin, winnerDir, shadowDist))
                         total += winnerContrib * ((weightSum / 16.0) / winnerWeight);
                 }
@@ -236,7 +245,7 @@ namespace Stride.Rendering.RayTracing
                 float neePdf = areaPdf * distSq / cosEmitter;
                 float3 contrib = emissive / (EmissivePi * (neePdf + hemiPdf));
                 float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                if (w <= 0.0)
+                if (!(w > 0.0))
                     continue;
                 weightSum += w;
                 if (EmissiveRand01(rng) * weightSum <= w)
@@ -250,7 +259,7 @@ namespace Stride.Rendering.RayTracing
 
             if (winnerWeight > 0.0)
             {
-                float shadowDist = max(winnerDist - max(0.005 * winnerDist, 0.005), 0.001);
+                float shadowDist = max(winnerDist - clamp(0.001 * winnerDist, 0.002, 0.05), 0.001);
                 if (IsVisible(origin, winnerDir, shadowDist))
                 {
                     sampleDir = winnerDir;
