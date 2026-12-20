@@ -83,11 +83,17 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             bool useGuiding = w2.w >= 4.0 && guideSum > 1e-4;
             float guidingMix = useGuiding ? 0.65 : 0.0;
+            // Per-surfel R2 quasi-random base so multi-ray batches stratify the hemisphere
+            uint baseSeed = HashUint(idx * 2654435761u + 97u);
+            float2 r2Base = float2((float)(baseSeed & 0xFFFFu), (float)(baseSeed >> 16u)) / 65536.0;
+            uint seqBase = (SurfelFrameIndex & 1023u) * 16u;
 
             for (uint r = 0u; r < count; r++)
             {
-                float u1 = Rand01(rng);
-                float u2 = Rand01(rng);
+                float seq = (float)(seqBase + r);
+                float2 qRand = frac(r2Base + seq * float2(0.7548776662, 0.5698402910));
+                float u1 = qRand.x;
+                float u2 = qRand.y;
                 float uChoice = Rand01(rng);
                 float3 localDir;
                 if (uChoice < guidingMix)
