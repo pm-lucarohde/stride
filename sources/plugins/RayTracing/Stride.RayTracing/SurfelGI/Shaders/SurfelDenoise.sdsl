@@ -45,14 +45,28 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (value.w <= 0.0)
                 return;
 
-            // Reject outer-ring taps that jump across a closer foreground occluder (such as a ceiling lamp box)
+            // Reject outer-ring taps that jump across a closer foreground occluder (such as a lamp box or column)
             if (checkMidpoint)
             {
-                int2 mid = pixel + offset / 2;
-                float midDepth = QuarterIndirectInput[mid].w;
-                float expectedDepth = 0.5 * (center.w + value.w);
-                if (midDepth > 0.0 && midDepth < expectedDepth - max(expectedDepth * 0.02, 0.06))
-                    return;
+                if (FilterRadius > 8.0)
+                {
+                    int2 mid1 = pixel + offset / 3;
+                    int2 mid2 = pixel + (offset * 2) / 3;
+                    float d1 = QuarterIndirectInput[mid1].w;
+                    float d2 = QuarterIndirectInput[mid2].w;
+                    float exp1 = lerp(center.w, value.w, 1.0 / 3.0);
+                    float exp2 = lerp(center.w, value.w, 2.0 / 3.0);
+                    if ((d1 > 0.0 && d1 < exp1 - max(exp1 * 0.02, 0.06)) || (d2 > 0.0 && d2 < exp2 - max(exp2 * 0.02, 0.06)))
+                        return;
+                }
+                else
+                {
+                    int2 mid = pixel + offset / 2;
+                    float midDepth = QuarterIndirectInput[mid].w;
+                    float expectedDepth = 0.5 * (center.w + value.w);
+                    if (midDepth > 0.0 && midDepth < expectedDepth - max(expectedDepth * 0.02, 0.06))
+                        return;
+                }
             }
 
             float3 normal = OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0)));
@@ -68,8 +82,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float tapLuma = dot(value.rgb, float3(0.2126, 0.7152, 0.0722));
             float contrast = abs(tapLuma - centerLuma) / max(centerLuma + tapLuma, 0.04);
 
-            // Combine plane, world-space distance and luminance edge-stopping into a single exp2 evaluation
-            float exponent = planeDist * planeDist * invPlane + dot(deltaPos, deltaPos) * invWorld + contrast * 3.5;
+            // Combine plane, world-space distance and quadratic luminance edge-stopping into one exp2
+            float exponent = planeDist * planeDist * invPlane + dot(deltaPos, deltaPos) * invWorld + contrast * contrast * 3.0;
             float w = radialWeight * wNormal * exp2(-exponent);
             sum += value.rgb * w;
             weightSum += w;
@@ -92,7 +106,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float centerLuma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
 
             // Pre-multiply by log2(e) / 2 so Gaussian terms combine in one exp2
-            float worldRadius = max(0.18, center.w * 0.055);
+            float worldRadius = max(0.50, center.w * 0.14);
             float invWorld = 0.7213475 / (worldRadius * worldRadius);
             float sigmaPlane = min(center.w * 0.002 * FilterRadius, 0.05) + 0.008;
             float invPlane = 0.7213475 / (sigmaPlane * sigmaPlane);
