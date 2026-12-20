@@ -15,6 +15,7 @@ internal sealed class ProbeClipmap : IDisposable
 {
     /// <summary>Rays each probe traces per update; ProbeClipmapAddressing.RaysPerProbe has the same value.</summary>
     public const int RaysPerProbe = 64;
+    private const int EmissiveSamplesPerProbe = 8;
     private const int MaxLevels = 4;
     private const int IrradianceTile = 6;
     private const int DepthTile = 14;
@@ -27,8 +28,9 @@ internal sealed class ProbeClipmap : IDisposable
     private readonly Int4[] origins = new Int4[MaxLevels];
     private readonly Random random = new(1);
     private Texture irradiance, depth;
-    private Buffer states, rays;
+    private Buffer states, rays, emissiveSamples;
     private int updateStart;
+    private int updateFrame;
 
     public ProbeClipmap(RenderContext context, SurfelGISettings settings)
     {
@@ -65,7 +67,7 @@ internal sealed class ProbeClipmap : IDisposable
 
     /// <summary>Gets total GPU memory in bytes allocated for probe irradiance, depth, states and ray buffers.</summary>
     internal long AllocatedBytes
-        => TextureBytes(irradiance) + TextureBytes(depth) + (states?.SizeInBytes ?? 0L) + (rays?.SizeInBytes ?? 0L);
+        => TextureBytes(irradiance) + TextureBytes(depth) + (states?.SizeInBytes ?? 0L) + (rays?.SizeInBytes ?? 0L) + (emissiveSamples?.SizeInBytes ?? 0L);
 
     private static long TextureBytes(Texture texture)
         => texture is null ? 0L : (long)texture.Width * texture.Height * texture.Format.SizeInBytes;
@@ -169,6 +171,11 @@ internal sealed class ProbeClipmap : IDisposable
             rays?.Dispose();
             rays = Buffer.Structured.New<Vector4>(device, count * RaysPerProbe, unorderedAccess: true);
         }
+        if (emissiveSamples is null || emissiveSamples.ElementCount < count * EmissiveSamplesPerProbe)
+        {
+            emissiveSamples?.Dispose();
+            emissiveSamples = Buffer.Structured.New<Vector4>(device, count * EmissiveSamplesPerProbe, unorderedAccess: true);
+        }
         var rotation = Matrix.RotationQuaternion(RandomRotation());
         var commandList = context.CommandList;
 
@@ -176,27 +183,34 @@ internal sealed class ProbeClipmap : IDisposable
         commandList.ResourceBarrierTransition(depth, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(states, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(rays, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(emissiveSamples, BarrierLayout.UnorderedAccess);
         var trace = traceEffect.Parameters;
         scene.SetParameters(trace);
+        scene.SetEmissiveParameters(trace);
         lighting.SetParameters(device, trace);
         SetSamplingParameters(trace);
         trace.Set(ProbeClipmapTraceKeys.ProbeUpdateStart, updateStart);
+        trace.Set(ProbeClipmapTraceKeys.ProbeFrameIndex, updateFrame);
         trace.Set(ProbeClipmapTraceKeys.ProbeRayLength, settings.ProbeRayLength);
         trace.Set(ProbeClipmapTraceKeys.ProbeRayRotation, rotation);
         trace.Set(ProbeClipmapTraceKeys.ProbeRays, rays);
+        trace.Set(ProbeClipmapTraceKeys.ProbeEmissive, emissiveSamples);
         traceEffect.ThreadGroupCounts = new Int3(count, 1, 1);
         traceEffect.Draw(context);
 
         commandList.ResourceBarrierTransition(rays, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(emissiveSamples, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(irradiance, BarrierLayout.UnorderedAccess);
         commandList.ResourceBarrierTransition(depth, BarrierLayout.UnorderedAccess);
         commandList.ResourceBarrierTransition(states, BarrierLayout.UnorderedAccess);
         var integrate = integrateEffect.Parameters;
         SetSamplingParameters(integrate);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeUpdateStart, updateStart);
+        integrate.Set(ProbeClipmapIntegrateKeys.EmissiveLightCount, scene.EmissiveLightCount);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeRayRotation, rotation);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeHysteresis, Math.Clamp(settings.ProbeHysteresis, 0, 1));
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeRays, rays);
+        integrate.Set(ProbeClipmapIntegrateKeys.ProbeEmissive, emissiveSamples);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeIrradianceOutput, irradiance);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeDepthOutput, depth);
         integrate.Set(ProbeClipmapIntegrateKeys.ProbeStatesOutput, states);
@@ -207,6 +221,7 @@ internal sealed class ProbeClipmap : IDisposable
         commandList.ResourceBarrierTransition(depth, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(states, BarrierLayout.ShaderResource);
         updateStart = (updateStart + count) % ProbeCount;
+        updateFrame++;
     }
 
     public void Dispose()
@@ -217,6 +232,7 @@ internal sealed class ProbeClipmap : IDisposable
         depth.Dispose();
         states.Dispose();
         rays?.Dispose();
+        emissiveSamples?.Dispose();
     }
 
     private float LevelSpacing(int level) => Spacing * (1 << level);

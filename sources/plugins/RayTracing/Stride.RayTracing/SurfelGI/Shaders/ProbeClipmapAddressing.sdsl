@@ -9,6 +9,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
     {
         static const int MaxProbeLevels = 4;
         static const int RaysPerProbe = 64;
+        static const int ProbeEmissiveSamples = 8;
         // Interior texels of a probe tile along each axis; tiles add a border of one texel
         static const int ProbeIrradianceTexels = 4;
         static const int ProbeDepthTexels = 12;

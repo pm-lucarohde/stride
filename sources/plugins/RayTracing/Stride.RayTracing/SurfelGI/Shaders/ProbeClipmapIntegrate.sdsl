@@ -11,9 +11,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         static const float DepthSharpness = 50;
 
         int ProbeUpdateStart;
+        int EmissiveLightCount;
         float4x4 ProbeRayRotation;
         float ProbeHysteresis;
         StructuredBuffer<float4> ProbeRays;
+        StructuredBuffer<float4> ProbeEmissive;
         RWTexture2D<float4> ProbeIrradianceOutput;
         RWTexture2D<float2> ProbeDepthOutput;
         RWStructuredBuffer<int4> ProbeStatesOutput;
@@ -89,9 +91,23 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (writesIrradiance)
             {
                 int2 irradianceTexel = ProbeTile(index, ProbeIrradianceTexels + 2) + texel;
+                float3 emissiveIrr = 0;
+                if (EmissiveLightCount > 0)
+                {
+                    for (int e = 0; e < ProbeEmissiveSamples; e++)
+                    {
+                        float4 emSample = ProbeEmissive[updateSlot * ProbeEmissiveSamples + e];
+                        if (emSample.x + emSample.y + emSample.z > 0.0)
+                        {
+                            float3 emDir = UnpackOct16(asuint(emSample.w));
+                            emissiveIrr += saturate(dot(emDir, irradianceDirection)) * emSample.rgb;
+                        }
+                    }
+                    emissiveIrr /= (float)ProbeEmissiveSamples;
+                }
                 if (irradianceWeight > 0)
                 {
-                    irradiance /= irradianceWeight;
+                    irradiance = irradiance / irradianceWeight + emissiveIrr;
                     float3 previous = ProbeIrradianceOutput[irradianceTexel].rgb;
                     // A settled probe bounds luminance shifts to limit single-batch spikes without stalling dark-to-bright changes
                     if (updates >= 8 && hysteresis > 0.0)

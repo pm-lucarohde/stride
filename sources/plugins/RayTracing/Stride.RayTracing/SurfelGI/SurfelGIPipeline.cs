@@ -443,6 +443,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             ComputeIndirectBarrier(commandList);
             SetCommon(traceEffect.Parameters, gridOrigin, cellSize, frameIndex);
             scene.SetParameters(traceEffect.Parameters);
+            scene.SetEmissiveParameters(traceEffect.Parameters);
             lighting.SetParameters(device, traceEffect.Parameters);
             clipmap.SetSamplingParameters(traceEffect.Parameters);
             traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
@@ -468,6 +469,9 @@ internal sealed class SurfelGIPipeline : IDisposable
             commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
             ComputeIndirectBarrier(commandList);
             SetCommon(integrateEffect.Parameters, gridOrigin, cellSize, frameIndex);
+            scene.SetParameters(integrateEffect.Parameters);
+            scene.SetEmissiveParameters(integrateEffect.Parameters);
+            integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
             integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelAliveList, surfelAliveList);
             integrateEffect.Parameters.Set(SurfelIntegrateKeys.SurfelCounters, surfelCounters);
             integrateEffect.Parameters.Set(SurfelIntegrateKeys.RayData, rayData);

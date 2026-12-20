@@ -5,13 +5,16 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Traces the rays of the probes updated this frame and writes the radiance and distance each one finds.</summary>
     /// <remarks>Hits reflect the directional lights and the probes themselves, so light bounces once more each update.</remarks>
-    shader ProbeClipmapTrace : ComputeShaderBase, RayTracingLightingBase, ProbeClipmapSampling
+    shader ProbeClipmapTrace : ComputeShaderBase, RayTracingLightingBase, RayTracingEmissiveBase, ProbeClipmapSampling
     {
         int ProbeUpdateStart;
+        int ProbeFrameIndex;
         float ProbeRayLength;
         float4x4 ProbeRayRotation;
         // Radiance, and the hit distance (negative for a back face)
         RWStructuredBuffer<float4> ProbeRays;
+        // Omnidirectional emissive NEE flux samples: .rgb = flux, .w = packed direction
+        RWStructuredBuffer<float4> ProbeEmissive;
 
         override void Compute()
         {
@@ -53,13 +56,24 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float3 position = ray.Origin + ray.Direction * distance;
                     float3 albedo = HitAlbedo(instanceId, primitive, barycentrics).rgb;
                     float3 lighting = DirectLightingSeeded(position, normal, 0.01 * LevelSpacing(level), thread ^ (uint)ProbeUpdateStart) + SampleProbeIrradiance(position, normal);
-                    result = float4(HitEmissive(instanceId) + albedo * lighting, distance);
+                    float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), normal, ray.Direction, distance, 1.0 / (4.0 * EmissivePi));
+                    result = float4(HitEmissive(instanceId) * emissiveMis + albedo * lighting, distance);
                 }
             }
             // A NaN would stay in the probe through the hysteresis, so it becomes black here
             if (!all(isfinite(result.rgb)))
                 result.rgb = 0;
             ProbeRays[thread] = result;
+
+            if (rayIndex < (uint)ProbeEmissiveSamples)
+            {
+                float3 sampleDir;
+                uint emSeed = (uint)index * 747796405u ^ (rayIndex * 2654435761u) ^ ((uint)ProbeFrameIndex * 2891336453u + 1013904223u);
+                float3 flux = SampleProbeEmissive(ray.Origin, ProbeRayLength, emSeed, sampleDir);
+                if (!all(isfinite(flux)))
+                    flux = 0;
+                ProbeEmissive[updateSlot * (uint)ProbeEmissiveSamples + rayIndex] = float4(max(flux, 0.0), asfloat(PackOct16(sampleDir)));
+            }
         }
     };
 }

@@ -4,7 +4,7 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Traces binned short surfel rays inline, shading hits with albedo, direct lights and surfel/probe reuse.</summary>
-    shader SurfelTrace : ComputeShaderBase, RayTracingLightingBase, ProbeClipmapSampling, SurfelCommon
+    shader SurfelTrace : ComputeShaderBase, RayTracingLightingBase, RayTracingEmissiveBase, ProbeClipmapSampling, SurfelCommon
     {
         float SurfelRayLength;
         StructuredBuffer<uint> SurfelCounters;
@@ -113,7 +113,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         indirect = SampleProbeIrradiance(hitPos, hitNormal);
                     // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
                     float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
-                    radiance = HitEmissive(instanceId) * emitterShare + albedo * (direct + indirect);
+                    float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
+                    float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);
+                    radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
                 }
             }
             else

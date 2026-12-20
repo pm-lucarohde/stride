@@ -4,8 +4,9 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Integrates traced rays per alive surfel using an adaptive moving average, radial depth and 6x6 ray guiding.</summary>
-    shader SurfelIntegrate : ComputeShaderBase, SurfelCommon
+    shader SurfelIntegrate : ComputeShaderBase, RayTracingEmissiveBase, SurfelCommon
     {
+        float SurfelRayLength;
         StructuredBuffer<uint> SurfelAliveList;
         StructuredBuffer<uint> SurfelCounters;
         StructuredBuffer<uint4> RayData;
@@ -104,6 +105,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             batchIrradiance /= (float)rayCount;
+            if (EmissiveLightCount > 0)
+            {
+                float3 origin = w0.xyz + normal * max(radius * 0.05, 0.005);
+                int draws = (fresh || w2.w < 64.0) ? 2 : 1;
+                uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
+                float3 emissiveIrr = SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, emSeed, draws);
+                if (all(isfinite(emissiveIrr)))
+                    batchIrradiance += max(emissiveIrr, 0.0);
+            }
 
             // Adaptive moving average: fast response to lighting changes, smooth when steady
             uint m = idx * 2u;
