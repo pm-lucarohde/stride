@@ -3,97 +3,199 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Gathers indirect diffuse irradiance at quarter resolution from surfels with probe clipmap fallback.</summary>
+    /// <summary>Gathers quarter-rate indirect diffuse from surfels and blends reprojected history with variance clamping.</summary>
     shader SurfelApplyQuarterBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling
     {
         float4x4 InverseViewProjection;
         float4x4 ViewMatrix;
+        float4x4 PrevViewProjection;
+        float4x4 PrevViewMatrix;
         int2 FullSize;
         int2 QuarterSize;
+        float TemporalBlend;
 
         StructuredBuffer<float4> SurfelStates;
         StructuredBuffer<uint2> GridHeaders;
         StructuredBuffer<uint> GridSurfels;
         Texture2D<float2> SurfelRadialDepth;
+        // Full-resolution indirect diffuse and linear depth of the previous frame
+        Texture2D<float4> PrevIndirectInput;
         RWTexture2D<float4> QuarterIndirectOutput;
         RWTexture2D<float2> QuarterNormalOutput;
+
+        groupshared float4 SharedIrr[64];
 
         float3 LoadFullPixel(int2 pixel)
         {
             return float3(1.0, 0.0, 0.0);
         }
 
+        // Depth-aware 2x2 bilinear reprojection from the previous frame's full-resolution indirect diffuse
+        bool TryReprojectHistory(float3 worldPos, out float3 historyIrr)
+        {
+            historyIrr = 0;
+            if (TemporalBlend >= 0.999)
+                return false;
+
+            float4 prevClip = mul(float4(worldPos, 1.0), PrevViewProjection);
+            if (prevClip.w <= 1e-5 || prevClip.z < 0.0 || prevClip.z > prevClip.w)
+                return false;
+            float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
+            if (any(prevUv <= 0.0) || any(prevUv >= 1.0))
+                return false;
+
+            float prevExpectedDepth = abs(mul(float4(worldPos, 1.0), PrevViewMatrix).z);
+            float depthTol = max(prevExpectedDepth * 0.04, 0.08);
+            float2 fCoord = prevUv * float2(FullSize) - 0.5;
+            int2 baseCoord = int2(floor(fCoord));
+            float2 fracCoord = frac(fCoord);
+
+            float3 sum = 0;
+            float wSum = 0;
+            [unroll]
+            for (int oy = 0; oy <= 1; oy++)
+            {
+                [unroll]
+                for (int ox = 0; ox <= 1; ox++)
+                {
+                    int2 tc = clamp(baseCoord + int2(ox, oy), int2(0, 0), FullSize - int2(1, 1));
+                    float4 sampleVal = PrevIndirectInput.Load(int3(tc, 0));
+                    if (sampleVal.w <= 0.0 || abs(sampleVal.w - prevExpectedDepth) > depthTol)
+                        continue;
+                    float wb = (ox == 0 ? (1.0 - fracCoord.x) : fracCoord.x) * (oy == 0 ? (1.0 - fracCoord.y) : fracCoord.y);
+                    sum += sampleVal.rgb * wb;
+                    wSum += wb;
+                }
+            }
+            if (wSum <= 0.01)
+                return false;
+            historyIrr = sum / wSum;
+            return all(isfinite(historyIrr));
+        }
+
         override void Compute()
         {
             int2 qPixel = int2(streams.DispatchThreadId.xy);
-            if (qPixel.x >= QuarterSize.x || qPixel.y >= QuarterSize.y)
-                return;
+            bool inBounds = qPixel.x < QuarterSize.x && qPixel.y < QuarterSize.y;
+            bool valid = inBounds;
+            float3 worldPos = 0;
+            float3 irradiance = 0;
+            float linearDepth = 0;
 
-            int2 fullPixel = min(qPixel * 2, FullSize - int2(1, 1));
-            float3 depthAndNormal = LoadFullPixel(fullPixel);
-            float depth = depthAndNormal.x;
-            if (depth >= 0.99999)
+            if (valid)
             {
-                QuarterIndirectOutput[qPixel] = float4(0, 0, 0, 0);
-                return;
-            }
-
-            float3 normal = OctahedralDecode(depthAndNormal.yz);
-            // The blur that follows compares view-space normals
-            QuarterNormalOutput[qPixel] = OctahedralEncode(normalize(mul(float4(normal, 0), ViewMatrix).xyz));
-            float2 uv = (float2(fullPixel) + 0.5) / float2(FullSize);
-            float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
-            float4 wp = mul(clip, InverseViewProjection);
-            float3 worldPos = wp.xyz / max(wp.w, 1e-6);
-            float linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
-
-            float3 surfelSum = 0;
-            float weightSum = 0;
-            int cell = WorldToGridCell(worldPos);
-            if (cell >= 0)
-            {
-                uint2 header = GridHeaders[cell];
-                uint count = min(header.y, CellScanLimit);
-                for (uint i = 0u; i < count; i++)
+                int2 fullPixel = min(qPixel * 2, FullSize - int2(1, 1));
+                float3 depthAndNormal = LoadFullPixel(fullPixel);
+                float depth = depthAndNormal.x;
+                if (depth >= 0.99999)
                 {
-                    uint slot = header.x + i;
-                    if (slot >= MaxGridEntries)
-                        break;
-                    uint sIdx = GridSurfels[slot];
-                    uint sOff = sIdx * 4u;
-                    float4 sw0 = SurfelStates[sOff];
-                    float3 delta = worldPos - sw0.xyz;
-                    float maxDist = sw0.w * 1.5;
-                    if (dot(delta, delta) >= maxDist * maxDist)
-                        continue;
-                    float4 sw2 = SurfelStates[sOff + 2u];
-                    if (sw2.w <= 0.0)
-                        continue;
-                    float4 sw1 = SurfelStates[sOff + 1u];
-                    // A young surfel fades in over its first 64 rays, so its first noisy estimates do not show as spots
-                    float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * saturate(sw2.w / 64.0);
-                    if (w > 0.0)
+                    valid = false;
+                }
+                else
+                {
+                    float3 normal = OctahedralDecode(depthAndNormal.yz);
+                    // The blur that follows compares view-space normals
+                    QuarterNormalOutput[qPixel] = OctahedralEncode(normalize(mul(float4(normal, 0), ViewMatrix).xyz));
+                    float2 uv = (float2(fullPixel) + 0.5) / float2(FullSize);
+                    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+                    float4 wp = mul(clip, InverseViewProjection);
+                    worldPos = wp.xyz / max(wp.w, 1e-6);
+                    linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
+
+                    float3 surfelSum = 0;
+                    float weightSum = 0;
+                    int cell = WorldToGridCell(worldPos);
+                    if (cell >= 0)
                     {
-                        surfelSum += sw2.rgb * w;
-                        weightSum += w;
+                        uint2 header = GridHeaders[cell];
+                        uint count = min(header.y, CellScanLimit);
+                        for (uint i = 0u; i < count; i++)
+                        {
+                            uint slot = header.x + i;
+                            if (slot >= MaxGridEntries)
+                                break;
+                            uint sIdx = GridSurfels[slot];
+                            uint sOff = sIdx * 4u;
+                            float4 sw0 = SurfelStates[sOff];
+                            float3 delta = worldPos - sw0.xyz;
+                            float maxDist = sw0.w * 1.5;
+                            if (dot(delta, delta) >= maxDist * maxDist)
+                                continue;
+                            float4 sw2 = SurfelStates[sOff + 2u];
+                            if (sw2.w <= 0.0)
+                                continue;
+                            float4 sw1 = SurfelStates[sOff + 1u];
+                            // Fade young surfels in over their first 64 rays so spawning never pops
+                            float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * saturate(sw2.w / 64.0);
+                            if (w > 0.0)
+                            {
+                                surfelSum += sw2.rgb * w;
+                                weightSum += w;
+                            }
+                        }
+                    }
+
+                    if (weightSum >= 0.15)
+                    {
+                        irradiance = surfelSum / weightSum;
+                    }
+                    else if (weightSum > 0.01)
+                    {
+                        float3 probeIrr = SampleProbeIrradiance(worldPos, normal);
+                        float t = saturate((weightSum - 0.01) / 0.14);
+                        irradiance = lerp(probeIrr, surfelSum / weightSum, t);
+                    }
+                    else
+                    {
+                        irradiance = SampleProbeIrradiance(worldPos, normal);
                     }
                 }
             }
 
-            float3 irradiance;
-            if (weightSum >= 0.35)
+            uint localIdx = streams.GroupThreadId.y * 8u + streams.GroupThreadId.x;
+            SharedIrr[localIdx] = float4(irradiance, valid ? linearDepth : 0.0);
+            GroupMemoryBarrierWithGroupSync();
+
+            if (!valid)
             {
-                irradiance = surfelSum / weightSum;
+                if (inBounds)
+                    QuarterIndirectOutput[qPixel] = float4(0, 0, 0, 0);
+                return;
             }
-            else if (weightSum > 0.02)
+
+            // Clamp reprojected history to the 3x3 same-depth neighborhood moments to stop ghosting while damping flicker
+            float3 historyIrr;
+            if (TryReprojectHistory(worldPos, historyIrr))
             {
-                float3 probeIrr = SampleProbeIrradiance(worldPos, normal);
-                float t = saturate((weightSum - 0.02) / 0.33);
-                irradiance = lerp(probeIrr, surfelSum / weightSum, t);
-            }
-            else
-            {
-                irradiance = SampleProbeIrradiance(worldPos, normal);
+                float3 m1 = 0;
+                float3 m2 = 0;
+                float nCount = 0;
+                int2 lCoord = int2(streams.GroupThreadId.xy);
+                float nDepthTol = max(linearDepth * 0.05, 0.1);
+                [unroll]
+                for (int oy = -1; oy <= 1; oy++)
+                {
+                    [unroll]
+                    for (int ox = -1; ox <= 1; ox++)
+                    {
+                        int2 nc = clamp(lCoord + int2(ox, oy), int2(0, 0), int2(7, 7));
+                        float4 nv = SharedIrr[nc.y * 8 + nc.x];
+                        if (nv.w > 0.0 && abs(nv.w - linearDepth) <= nDepthTol)
+                        {
+                            m1 += nv.rgb;
+                            m2 += nv.rgb * nv.rgb;
+                            nCount += 1.0;
+                        }
+                    }
+                }
+                if (nCount > 0.5)
+                {
+                    float3 mean = m1 / nCount;
+                    float3 stdDev = sqrt(max(m2 / nCount - mean * mean, 0.0));
+                    float3 margin = stdDev * 1.5 + 0.015;
+                    historyIrr = clamp(historyIrr, max(mean - margin, 0.0), mean + margin);
+                }
+                irradiance = lerp(historyIrr, irradiance, TemporalBlend);
             }
 
             QuarterIndirectOutput[qPixel] = float4(irradiance, linearDepth);

@@ -3,8 +3,8 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>One pass of an edge-aware 3x3 a-trous blur of the quarter-rate indirect diffuse, within each surface.</summary>
-    /// <remarks>Neighbors count only on the plane of the center pixel and with a matching normal, so blotches of single surfels smooth out and edges stay.</remarks>
+    /// <summary>One pass of an isotropic 9-tap circular world-space bilateral blur of the quarter-rate indirect diffuse.</summary>
+    /// <remarks>Weights combine world distance, Gaussian plane distance, normal alignment, midpoint occlusion and contrast stopping.</remarks>
     shader SurfelDenoise : ComputeShaderBase, SurfelCommon
     {
         // Unprojects quarter-res NDC into view space for perspective, off-center stereo and orthographic views
@@ -12,7 +12,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float2 ViewOffset;
         float DepthScale;
         int2 QuarterSize;
-        int StepSize;
+        float FilterRadius;
+        // Per-pass rotation (cos, sin) so the 8-tap circular disk covers all 8 octants across two passes
+        float2 FilterRotation;
 
         // Read as storage like the output, so the passes swap the two textures without changing their layouts
         RWTexture2D<float4> QuarterIndirectInput;
@@ -25,6 +27,52 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float2 ndc = (float2(pixel) + 0.5) / float2(QuarterSize) * float2(2, -2) + float2(-1, 1);
             float scale = DepthScale > 0.5 ? linearDepth : 1.0;
             return float3((ndc + ViewOffset) * ViewScale * scale, -linearDepth);
+        }
+
+        void AccumulateTap(int2 pixel, float2 baseOffset, bool checkMidpoint, float radialWeight,
+                           float4 center, float3 centerNormal, float3 centerPosition, float centerLuma,
+                           float invPlane, float invWorld, inout float3 sum, inout float weightSum)
+        {
+            float2 rotated = float2(baseOffset.x * FilterRotation.x - baseOffset.y * FilterRotation.y,
+                                    baseOffset.x * FilterRotation.y + baseOffset.y * FilterRotation.x);
+            int2 offset = int2(round(rotated * FilterRadius));
+            if (offset.x == 0 && offset.y == 0)
+                return;
+            int2 tap = pixel + offset;
+            if (any(tap < 0) || any(tap >= QuarterSize))
+                return;
+            float4 value = QuarterIndirectInput[tap];
+            if (value.w <= 0.0)
+                return;
+
+            // Reject outer-ring taps that jump across a closer foreground occluder (such as a ceiling lamp box)
+            if (checkMidpoint)
+            {
+                int2 mid = pixel + offset / 2;
+                float midDepth = QuarterIndirectInput[mid].w;
+                float expectedDepth = 0.5 * (center.w + value.w);
+                if (midDepth > 0.0 && midDepth < expectedDepth - max(expectedDepth * 0.02, 0.06))
+                    return;
+            }
+
+            float3 normal = OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0)));
+            float facing = saturate(dot(normal, centerNormal));
+            float facing2 = facing * facing;
+            float facing4 = facing2 * facing2;
+            float wNormal = facing4 * facing4 * facing4 * facing4;
+            if (wNormal < 1e-4)
+                return;
+
+            float3 deltaPos = ViewPosition(tap, value.w) - centerPosition;
+            float planeDist = abs(dot(deltaPos, centerNormal));
+            float tapLuma = dot(value.rgb, float3(0.2126, 0.7152, 0.0722));
+            float contrast = abs(tapLuma - centerLuma) / max(centerLuma + tapLuma, 0.04);
+
+            // Combine plane, world-space distance and luminance edge-stopping into a single exp2 evaluation
+            float exponent = planeDist * planeDist * invPlane + dot(deltaPos, deltaPos) * invWorld + contrast * 3.5;
+            float w = radialWeight * wNormal * exp2(-exponent);
+            sum += value.rgb * w;
+            weightSum += w;
         }
 
         override void Compute()
@@ -41,35 +89,28 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             float3 centerNormal = OctahedralDecode(QuarterNormalInput.Load(int3(pixel, 0)));
             float3 centerPosition = ViewPosition(pixel, center.w);
-            // Cap plane tolerance so coplanar steps (such as ceiling lamps) never bleed across into the ceiling
-            float planeTolerance = min(center.w * 0.003 * StepSize, 0.08) + 0.01;
+            float centerLuma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
 
-            float3 sum = 0;
-            float weightSum = 0;
-            for (int y = -1; y <= 1; y++)
-            {
-                for (int x = -1; x <= 1; x++)
-                {
-                    int2 tap = pixel + int2(x, y) * StepSize;
-                    if (any(tap < 0) || any(tap >= QuarterSize))
-                        continue;
-                    float4 value = QuarterIndirectInput[tap];
-                    if (value.w <= 0.0)
-                        continue;
-                    float3 normal = OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0)));
-                    float facing = saturate(dot(normal, centerNormal));
-                    float facing2 = facing * facing;
-                    float facing4 = facing2 * facing2;
-                    float planeDistance = abs(dot(ViewPosition(tap, value.w) - centerPosition, centerNormal));
-                    float plane = saturate(1.0 - planeDistance / planeTolerance);
-                    // Binomial 3x3 weights: 1/2 in the middle, 1/4 at the sides
-                    float kernel = (x == 0 ? 0.5 : 0.25) * (y == 0 ? 0.5 : 0.25);
-                    float w = kernel * facing4 * facing4 * facing4 * facing4 * plane;
-                    sum += value.rgb * w;
-                    weightSum += w;
-                }
-            }
-            QuarterIndirectOutput[pixel] = float4(weightSum > 0.0 ? sum / weightSum : center.rgb, center.w);
+            // Pre-multiply by log2(e) / 2 so Gaussian terms combine in one exp2
+            float worldRadius = max(0.18, center.w * 0.055);
+            float invWorld = 0.7213475 / (worldRadius * worldRadius);
+            float sigmaPlane = min(center.w * 0.002 * FilterRadius, 0.05) + 0.008;
+            float invPlane = 0.7213475 / (sigmaPlane * sigmaPlane);
+            bool checkMid = FilterRadius > 3.0;
+
+            float3 sum = center.rgb;
+            float weightSum = 1.0;
+            // 4 inner taps at r = 0.45 (rotated 22.5 deg) + 4 outer taps at r = 1.0 (rotated 67.5 deg)
+            AccumulateTap(pixel, float2( 0.4157,  0.1722), false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.1722,  0.4157), false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.4157, -0.1722), false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.1722, -0.4157), false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.3827,  0.9239), checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.9239,  0.3827), checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.3827, -0.9239), checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.9239, -0.3827), checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, sum, weightSum);
+
+            QuarterIndirectOutput[pixel] = float4(sum / weightSum, center.w);
         }
     };
 }

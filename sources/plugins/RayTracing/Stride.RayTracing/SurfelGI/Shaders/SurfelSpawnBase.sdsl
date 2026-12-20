@@ -105,6 +105,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         }
                     }
 
+                    // Spawn above the apply probe-fallback threshold (0.15) while keeping the surfel count lean
                     if (coverage < 0.35 && cell >= 0 && !cellFull)
                     {
                         uint rng = HashUint((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
