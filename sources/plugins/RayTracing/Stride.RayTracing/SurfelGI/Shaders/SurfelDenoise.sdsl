@@ -41,8 +41,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             float3 centerNormal = OctahedralDecode(QuarterNormalInput.Load(int3(pixel, 0)));
             float3 centerPosition = ViewPosition(pixel, center.w);
-            // The plane tolerance grows with depth and with the step, as the spacing of the taps does
-            float planeTolerance = center.w * 0.004 * StepSize + 0.01;
+            // Cap plane tolerance so coplanar steps (such as ceiling lamps) never bleed across into the ceiling
+            float planeTolerance = min(center.w * 0.003 * StepSize, 0.08) + 0.01;
 
             float3 sum = 0;
             float weightSum = 0;

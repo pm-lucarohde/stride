@@ -21,8 +21,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int RayBinCount = 256;
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;
-    // Blur steps in quarter pixels: 3x3 taps at steps of powers of 3 leave no gaps and reach 13 quarter pixels
-    private static readonly int[] DenoiseSteps = [1, 3, 9];
+    // Blur steps in quarter pixels: powers of 2 keep the 3x3 binomial filter monotonic with no ghost rings
+    private static readonly int[] DenoiseSteps = [1, 2, 4, 8];
 
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader initEffect;
