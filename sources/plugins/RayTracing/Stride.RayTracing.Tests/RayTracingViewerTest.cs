@@ -184,6 +184,7 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     {
         if (cameraEntity is null || content is null)
             return;
+        dt = Math.Min(dt, 0.1f);
         if (move != Vector3.Zero)
         {
             var speed = Input.IsKeyDown(Keys.LeftShift) ? 4.5f : 1.8f;

@@ -233,6 +233,7 @@ public class TemporalStabilityTest : RayTracingGameTestBase
         foreach (var (kept, jumped, replaced) in game.SurfelChanges)
         {
             Console.WriteLine($"Surfels: {kept} kept, {jumped} with a jump over 5 %, {replaced} replaced");
+            Assert.True(kept > 0, "Expected live surfels to be tracked across frames in a still scene.");
             Assert.True(jumped < kept / 100 + 1, $"{jumped} of {kept} surfels changed their irradiance by more than 5 % in one frame of a still scene.");
             Assert.True(replaced < kept / 100 + 1, $"{replaced} surfels were replaced in one frame of a still scene.");
         }
@@ -253,5 +254,8 @@ public class TemporalStabilityTest : RayTracingGameTestBase
         var withoutGI = game.Results["MovingGIOff"].MeanSecondDifference;
         foreach (var name in new[] { "MovingGIOn", "MovingProbesOnly" })
             Assert.True(game.Results[name].MeanSecondDifference < withoutGI * 1.15f, $"{name} flickers more than the same view without GI.");
+        var withoutGITraced = game.Results["MovingGIOffTracedShadows"].MeanSecondDifference;
+        Assert.True(game.Results["MovingGIOnTracedShadows"].MeanSecondDifference < withoutGITraced * 1.15f,
+            "MovingGIOnTracedShadows flickers more than the same view without GI.");
     }
 }
