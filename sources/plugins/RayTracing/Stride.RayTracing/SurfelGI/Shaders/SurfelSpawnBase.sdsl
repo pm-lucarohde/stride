@@ -15,6 +15,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         Texture2D<float2> SurfelRadialDepth;
         StructuredBuffer<uint2> GridHeaders;
+        StructuredBuffer<uint> GridCellCounts;
         StructuredBuffer<uint> GridSurfels;
         StructuredBuffer<uint> SurfelFreeStack;
         RWStructuredBuffer<float4> SurfelStates;
@@ -67,8 +68,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     {
                         uint2 header = GridHeaders[cell];
                         uint count = min(header.y, CellScanLimit);
-                        // A cell the grid already thins gets no more surfels, whatever its coverage
-                        cellFull = header.y >= CellReadLimit;
+                        // Check pre-thinning count so cells already over CellReadLimit get no new surfels
+                        cellFull = GridCellCounts[cell] >= CellReadLimit;
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;

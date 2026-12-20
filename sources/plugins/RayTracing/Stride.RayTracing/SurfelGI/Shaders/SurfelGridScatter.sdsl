@@ -11,7 +11,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         StructuredBuffer<uint> SurfelCounters;
         RWStructuredBuffer<uint2> GridHeaders;
         RWStructuredBuffer<uint> GridSurfels;
-        RWStructuredBuffer<uint> GridCellCounts;
+        StructuredBuffer<uint> GridCellCounts;
 
         void InsertCell(int cell, uint surfelIndex)
         {

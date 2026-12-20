@@ -300,6 +300,7 @@ internal sealed class SurfelGIPipeline : IDisposable
 
             // 3. Prefix sum grid headers and write alive indirect dispatch args
             commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.UnorderedAccess);
+            commandList.ResourceBarrierTransition(gridCellCounts, BarrierLayout.UnorderedAccess);
             SetCommon(gridPrepareEffect.Parameters, gridOrigin, cellSize, frameIndex);
             gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelCounters, surfelCounters);
             gridPrepareEffect.Parameters.Set(SurfelGridPrepareKeys.SurfelIndirectArgs, surfelIndirectArgs);
@@ -312,6 +313,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelAliveList, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(gridCellCounts, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelIndirectArgs, BarrierLayout.IndirectArgument);
             commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.UnorderedAccess);
             ComputeIndirectBarrier(commandList);
@@ -349,6 +351,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             spawn.Parameters.Set(SurfelSpawnBaseKeys.PixelsPerUnit, renderView.Projection.M22 * height * 0.5f);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridHeaders, gridHeaders);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.GridCellCounts, gridCellCounts);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridSurfels, gridSurfels);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelFreeStack, surfelFreeStack);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelStates, surfelStates);
