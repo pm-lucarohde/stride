@@ -68,6 +68,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint4 rayInfo = BinnedRays[binnedIdx];
             uint surfelIdx = rayInfo.x;
             float3 dir = UnpackOct16(rayInfo.y);
+            float sampleWeight = max(asfloat(rayInfo.z), 1e-4);
             uint originalIdx = rayInfo.w;
 
             uint sOff = surfelIdx * 4u;
@@ -102,21 +103,24 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 hitDist = query.CommittedRayT();
                 bool backFace;
                 float3 hitNormal = HitNormal(instanceId, primitive, barycentrics, query.CommittedWorldToObject3x4(), dir, backFace);
-                if (!backFace)
+                if (backFace)
                 {
-                    float3 hitPos = origin + dir * hitDist;
-                    float mipLevel = clamp(log2(max(hitDist * 0.5, 1.0)), 0.0, 6.0);
-                    float3 albedo = HitAlbedoMip(instanceId, primitive, barycentrics, mipLevel).rgb;
-                    float3 direct = DirectLightingSeeded(hitPos, hitNormal, max(0.01 * hitDist, 0.01), originalIdx ^ (SurfelFrameIndex * 747796405u));
-                    float3 indirect;
-                    if (!QueryHitSurfels(hitPos, hitNormal, indirect))
-                        indirect = SampleProbeIrradiance(hitPos, hitNormal);
-                    // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
-                    float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
-                    float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
-                    float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);
-                    radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
+                    // Negative hit distance marks a backface so integration can recycle surfels stuck inside geometry
+                    RayHits[originalIdx] = float4(0, 0, 0, -max(hitDist, 1e-4));
+                    return;
                 }
+                float3 hitPos = origin + dir * hitDist;
+                float mipLevel = clamp(log2(max(hitDist * 0.5, 1.0)), 0.0, 6.0);
+                float3 albedo = HitAlbedoMip(instanceId, primitive, barycentrics, mipLevel).rgb;
+                float3 direct = DirectLightingSeeded(hitPos, hitNormal, max(0.01 * hitDist, 0.01), originalIdx ^ (SurfelFrameIndex * 747796405u));
+                float3 indirect;
+                if (!QueryHitSurfels(hitPos, hitNormal, indirect))
+                    indirect = SampleProbeIrradiance(hitPos, hitNormal);
+                // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
+                float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
+                float actualPdf = max(dot(sw1.xyz, dir), 0.01) / (SurfelPi * sampleWeight);
+                float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, actualPdf);
+                radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
             }
             else
             {

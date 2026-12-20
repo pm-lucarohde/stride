@@ -56,7 +56,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             int centerCell = WorldToGridCell(pos);
             uint freeRemaining = SurfelCounters[CounterFreeTop];
             bool poolLow = freeRemaining < (MaxSurfels >> 2u);
-            bool stale = centerCell < 0 || age > (poolLow ? max(RecycleFrames >> 2u, 4u) : RecycleFrames);
+            bool stale = radius <= 0.0 || centerCell < 0 || age > (poolLow ? max(RecycleFrames >> 2u, 4u) : RecycleFrames);
 
             if (stale)
             {
