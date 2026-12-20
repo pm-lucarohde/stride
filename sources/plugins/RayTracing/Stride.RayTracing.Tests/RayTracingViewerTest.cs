@@ -20,8 +20,7 @@ using Xunit;
 namespace Stride.Rendering.RayTracing.Tests;
 
 /// <summary>Shows the realistic scene with surfel GI; in the interactive mode of the test runner it stays open to walk through.</summary>
-/// <remarks>Keys: mouse + WASD to walk (Shift runs), F flies instead (right mouse to look, QE up and down), G toggles GI, P the surfels,
-/// R ray-traced shadows, X auto exposure, V and B the debug views, Space pauses, F12 saves the image to STRIDE_RT_VIEWER_CAPTURE_DIR.</remarks>
+/// <remarks>Keys: mouse + WASD to walk (Shift runs), F flies, G/P/R toggle GI/surfels/shadows, X exposure, V/B debug views, Space pauses, F11 fullscreen, F12 screenshot.</remarks>
 public class RayTracingViewerTest : RayTracingGameTestBase
 {
     // Without the interactive mode: the frames at which each image is taken once the GI has converged
@@ -77,6 +76,11 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
         toneMap = (Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>();
         SetAutoExposure(false);
+        if (ForceInteractiveMode && Window is not null)
+        {
+            Window.FullscreenIsBorderlessWindow = true;
+            Window.PreferredWindowedSize = new Int2(GraphicsDeviceManager.PreferredBackBufferWidth, GraphicsDeviceManager.PreferredBackBufferHeight);
+        }
 
         cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
         var camera = cameraEntity.Get<CameraComponent>();
@@ -133,6 +137,8 @@ public class RayTracingViewerTest : RayTracingGameTestBase
             viewIndex = (viewIndex + Views.Length - 1) % Views.Length;
         if (Input.IsKeyPressed(Keys.Space))
             paused = !paused;
+        if (Input.IsKeyPressed(Keys.F11) && Window is not null)
+            Window.IsFullscreen = !Window.IsFullscreen;
         if (Input.IsKeyPressed(Keys.F12))
             Capture($"view-{DateTime.Now:yyyyMMdd-HHmmss}");
         if (Input.IsKeyPressed(Keys.F))
