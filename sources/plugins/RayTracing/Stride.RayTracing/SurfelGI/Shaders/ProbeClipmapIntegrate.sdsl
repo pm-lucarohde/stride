@@ -109,16 +109,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     irradiance = irradiance / irradianceWeight + emissiveIrr;
                     float3 previous = ProbeIrradianceOutput[irradianceTexel].rgb;
-                    // A settled probe bounds luminance shifts to limit single-batch spikes without stalling dark-to-bright changes
+                    // A settled probe caps upward luminance spikes without shifting hue or amplifying near-zero dark samples
                     if (updates >= 8 && hysteresis > 0.0)
                     {
                         float prevLuma = dot(previous, float3(0.2126, 0.7152, 0.0722));
                         float currLuma = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
-                        if (currLuma > 1e-6)
-                        {
-                            float clampedLuma = clamp(currLuma, prevLuma * 0.5, prevLuma * 1.5 + 0.05);
-                            irradiance *= clampedLuma / currLuma;
-                        }
+                        float maxLuma = prevLuma * 1.5 + 0.05;
+                        if (currLuma > maxLuma)
+                            irradiance *= maxLuma / currLuma;
                     }
                     float3 blended = fresh ? irradiance : lerp(irradiance, previous, hysteresis);
                     ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
