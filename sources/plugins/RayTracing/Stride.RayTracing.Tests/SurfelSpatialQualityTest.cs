@@ -212,8 +212,8 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         (int wx0, int wy0, int wx1, int wy1) = name switch
         {
             "WallFront" => (w * 15 / 100, h * 15 / 100, w * 85 / 100, h * 65 / 100),
-            "WallOblique" => (w * 20 / 100, h * 18 / 100, w * 90 / 100, h * 68 / 100),
-            _ => (w * 20 / 100, h * 45 / 100, w * 90 / 100, h * 90 / 100),
+            "WallOblique" => (w * 36 / 100, h * 18 / 100, w * 95 / 100, h * 65 / 100),
+            _ => (w * 36 / 100, h * 40 / 100, w * 95 / 100, h * 85 / 100),
         };
         var (wRms, wP95, wChroma) = QuadraticResidual(finalImg, w, wx0, wy0, wx1, wy1);
         var (iRms, iP95, _) = QuadraticResidual(indirectImg, w, wx0, wy0, wx1, wy1);
@@ -387,10 +387,14 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Assert.Equal(0, front.FloorDarkPixels);
 
         var oblique = game.Metrics["WallOblique"];
+        Assert.True(oblique.WallBlotchRms < 2.0f, $"Oblique wall blotch RMS too high: {oblique.WallBlotchRms:F2}");
+        Assert.True(oblique.IndirectWallRms < 2.0f, $"Oblique wall indirect RMS too high: {oblique.IndirectWallRms:F2}");
         Assert.True(oblique.CreaseMaxDip < 6.0f, $"Oblique wall-floor crease dip too high: {oblique.CreaseMaxDip:F2}");
         Assert.Equal(0, oblique.CreaseDarkPixels);
 
         var upper = game.Metrics["UpperWallCeiling"];
+        Assert.True(upper.WallBlotchRms < 2.0f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
+        Assert.True(upper.IndirectWallRms < 2.0f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
         Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
         Assert.Equal(0, upper.CreaseDarkPixels);
     }

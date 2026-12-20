@@ -49,7 +49,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             float prevExpectedDepth = abs(mul(float4(worldPos, 1.0), PrevViewMatrix).z);
             float depthTol = max(prevExpectedDepth * 0.04, 0.08);
-            float2 fCoord = prevUv * float2(FullSize) - 0.5;
+            float2 fCoord = prevUv * float2(FullSize) - (0.5 + DepthSampleOffset);
             int2 baseCoord = int2(floor(fCoord));
             float2 fracCoord = frac(fCoord);
 

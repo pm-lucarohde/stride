@@ -13,7 +13,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float DepthScale;
         int2 QuarterSize;
         float FilterRadius;
-        // Per-pass rotation (cos, sin) so the 8-tap circular disk covers all 8 octants across two passes
+        // Per-pass rotation (cos, sin) so the 8-tap circular disk covers all directions across passes
         float2 FilterRotation;
 
         // Read as storage like the output, so the passes swap the two textures without changing their layouts

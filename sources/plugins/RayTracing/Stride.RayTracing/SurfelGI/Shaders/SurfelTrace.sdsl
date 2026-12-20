@@ -69,7 +69,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint4 rayInfo = BinnedRays[binnedIdx];
             uint surfelIdx = rayInfo.x;
             float3 dir = UnpackOct16(rayInfo.y);
-            float sampleWeight = max(asfloat(rayInfo.z), 1e-4);
             uint originalIdx = rayInfo.w;
 
             uint sOff = surfelIdx * 4u;
@@ -119,8 +118,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     indirect = SampleProbeIrradiance(hitPos, hitNormal);
                 // An emitter closer than the surfel radius lights only part of its disc, so it counts in that share
                 float emitterShare = saturate(hitDist / max(sw0.w, 0.01));
-                float actualPdf = max(dot(sw1.xyz, dir), 0.01) / (SurfelPi * sampleWeight);
-                float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, actualPdf);
+                float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
+                float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);
                 radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
             }
             else
