@@ -1,0 +1,397 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Stride.Core.Mathematics;
+using Stride.Engine;
+using Stride.Engine.Processors;
+using Stride.Games;
+using Stride.Graphics;
+using Stride.Rendering.Images;
+using Stride.Rendering.Lights;
+using Stride.Rendering.RayTracing.SurfelGI;
+using Xunit;
+
+namespace Stride.Rendering.RayTracing.Tests;
+
+/// <summary>Verifies that flat indirect-lit walls, creases and floors stay free of blotches, dark beads and submerged surfels under MSAA.</summary>
+public class SurfelSpatialQualityTest : RayTracingGameTestBase
+{
+    private const int WalkFrames = 24;
+    private const int ApproachFrames = 20;
+    private const int SettleFrames = 90;
+    private const float FixedExposure = -1.5f;
+
+    private static readonly (string Name, Vector3 Pos, float Yaw, float Pitch)[] Poses =
+    [
+        ("WallFront", new Vector3(0.0f, 1.65f, -8.7f), 0.0f, -0.06f),
+        ("WallOblique", new Vector3(-8.2f, 1.65f, -9.8f), 0.55f, -0.08f),
+        ("UpperWallCeiling", new Vector3(-8.2f, 5.4f, -9.8f), 0.55f, 0.14f),
+        ("CeilingLamps", new Vector3(-6.2f, 4.9f, -5.8f), -0.68f, 0.34f),
+    ];
+
+    private readonly string? outputDirectory = Environment.GetEnvironmentVariable("STRIDE_RT_SPATIAL_DIR");
+    private RealisticScene? content;
+    private Entity? cameraEntity;
+    private int width;
+    private int height;
+
+    public SurfelSpatialQualityTest()
+    {
+        GraphicsDeviceManager.PreferredBackBufferWidth = 1920;
+        GraphicsDeviceManager.PreferredBackBufferHeight = 1080;
+        GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
+    }
+
+    protected override bool UsesPostEffects => true;
+
+    private static int PoseStart(int poseIndex) => WalkFrames + ApproachFrames + poseIndex * (SettleFrames + 2);
+
+    protected override int CheckedFrame => PoseStart(Poses.Length) + 1;
+
+    /// <summary>Gets the per-pose blotchiness, crease dip and floor dot measurements.</summary>
+    public Dictionary<string, SpatialMetrics> Metrics { get; } = [];
+
+    /// <summary>Gets the surfel pool audit recorded after walking into the gallery under 4x MSAA.</summary>
+    public SurfelAuditStats SurfelStats { get; private set; }
+
+    /// <summary>Spatial residual and local dark-dip statistics for one camera pose.</summary>
+    public readonly record struct SpatialMetrics(
+        float WallBlotchRms, float WallBlotchP95, float WallChromaRms,
+        float IndirectWallRms, float IndirectWallP95,
+        float CreaseMaxDip, int CreaseDarkPixels,
+        float FloorMaxDip, int FloorDarkPixels);
+
+    /// <summary>Counts of alive, submerged and near-black surfels in the GPU pool.</summary>
+    public readonly record struct SurfelAuditStats(
+        int Alive, int SubmergedFloor, int SubmergedWall, int NearBlack, float WallSurfelCoV, float WallSurfelMeanLuma);
+
+    private readonly Dictionary<string, Color4[]> finalCaptures = [];
+    private readonly Dictionary<string, Color4[]> indirectCaptures = [];
+
+    protected override void SetUpScene()
+    {
+        Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
+        Renderer.MSAALevel = MultisampleCount.X4;
+        Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
+        content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
+        content.Animate(0);
+        TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+
+        if ((Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>() is { } toneMap)
+        {
+            toneMap.AutoExposure = false;
+            toneMap.AutoKeyValue = false;
+            toneMap.Exposure = FixedExposure;
+        }
+
+        cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
+        var camera = cameraEntity.Get<CameraComponent>();
+        camera.Projection = CameraProjectionMode.Perspective;
+        camera.VerticalFieldOfView = 60;
+        camera.NearClipPlane = 0.1f;
+        camera.FarClipPlane = 120;
+        cameraEntity.Transform.Position = new Vector3(0, 1.65f, 18.0f);
+        cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, -0.1f, 0);
+    }
+
+    protected override void Update(GameTime gameTime)
+    {
+        base.Update(gameTime);
+        if (Renderer is null || cameraEntity is null)
+            return;
+
+        int f = FrameGameSystem.CurrentFrame;
+        Renderer.DebugView = RayTracingDebugView.None;
+        if (f < WalkFrames)
+        {
+            cameraEntity.Transform.Position = new Vector3(0, 1.65f, 18.0f);
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, -0.1f, 0);
+            return;
+        }
+        if (f < WalkFrames + ApproachFrames)
+        {
+            float t = (float)(f - WalkFrames) / ApproachFrames;
+            cameraEntity.Transform.Position = Vector3.Lerp(new Vector3(0, 1.65f, 18.0f), Poses[0].Pos, t);
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, MathUtil.Lerp(-0.1f, Poses[0].Pitch, t), 0);
+            return;
+        }
+
+        int rel = f - (WalkFrames + ApproachFrames);
+        int block = SettleFrames + 2;
+        int poseIndex = Math.Clamp(rel / block, 0, Poses.Length - 1);
+        int local = rel % block;
+        var pose = Poses[poseIndex];
+        cameraEntity.Transform.Position = pose.Pos;
+        cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(pose.Yaw, pose.Pitch, 0);
+        if (local == SettleFrames + 1)
+            Renderer.DebugView = RayTracingDebugView.IndirectDiffuse;
+    }
+
+    protected override void Draw(GameTime gameTime)
+    {
+        base.Draw(gameTime);
+        if (Renderer is null)
+            return;
+
+        int f = FrameGameSystem.CurrentFrame;
+        int rel = f - (WalkFrames + ApproachFrames);
+        if (rel < 0)
+            return;
+        int block = SettleFrames + 2;
+        int poseIndex = rel / block;
+        int local = rel % block;
+        if (poseIndex >= Poses.Length)
+            return;
+
+        var pose = Poses[poseIndex];
+        if (local == SettleFrames)
+        {
+            finalCaptures[pose.Name] = ReadBackBuffer(pose.Name + "-final");
+            if (poseIndex == 0 && Renderer.SurfelGI is { } gi)
+                SurfelStats = AuditSurfelBuffer(gi.States.GetData<Vector4>(GraphicsContext.CommandList));
+        }
+        else if (local == SettleFrames + 1)
+        {
+            indirectCaptures[pose.Name] = ReadBackBuffer(pose.Name + "-indirect");
+            if (pose.Name != "CeilingLamps")
+                Metrics[pose.Name] = AnalyzePose(pose.Name, finalCaptures[pose.Name], indirectCaptures[pose.Name], width, height);
+        }
+    }
+
+    private Color4[] ReadBackBuffer(string name)
+    {
+        using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+        width = image.Description.Width;
+        height = image.Description.Height;
+        var swap = image.Description.Format is PixelFormat.B8G8R8A8_UNorm or PixelFormat.B8G8R8A8_UNorm_SRgb;
+        if (outputDirectory is not null)
+        {
+            Directory.CreateDirectory(outputDirectory);
+            using var stream = File.Create(Path.Combine(outputDirectory, name + ".png"));
+            image.Save(stream, ImageFileType.Png);
+        }
+        return image.PixelBuffer[0].GetPixels<Color>().Select(c => (swap ? new Color(c.B, c.G, c.R, c.A) : c).ToColor4()).ToArray();
+    }
+
+    private static SurfelAuditStats AuditSurfelBuffer(Vector4[] states)
+    {
+        int alive = 0, subFloor = 0, subWall = 0, nearBlack = 0;
+        var wallLumas = new List<float>();
+        for (int i = 0; i + 3 < states.Length; i += 4)
+        {
+            var w0 = states[i];
+            var w1 = states[i + 1];
+            var w2 = states[i + 2];
+            uint transformId = BitConverter.SingleToUInt32Bits(w1.W);
+            if (transformId == 0u)
+                continue;
+            alive++;
+            float luma = 0.2126f * w2.X + 0.7152f * w2.Y + 0.0722f * w2.Z;
+            if (w2.W >= 16.0f && luma < 0.01f)
+                nearBlack++;
+            if (w1.Y > 0.9f && w0.Y < -0.001f && w0.Z > -14.0f && w0.Z < 0.0f)
+                subFloor++;
+            if (w1.Z > 0.9f && w0.Z > -13.8f && w0.Z < -13.6f && (w0.Y < -0.0005f || w0.Z < -13.701f))
+                subWall++;
+            if (w1.Z > 0.9f && w0.Z > -13.75f && w0.Z < -13.65f && w0.Y > 0.4f && w0.Y < 3.4f && MathF.Abs(w0.X) < 5.0f && w2.W >= 16.0f)
+                wallLumas.Add(luma);
+        }
+        float mean = wallLumas.Count > 0 ? wallLumas.Average() : 0f;
+        float varSum = wallLumas.Count > 0 ? wallLumas.Average(v => (v - mean) * (v - mean)) : 0f;
+        float cov = mean > 1e-4f ? MathF.Sqrt(varSum) / mean : 0f;
+        return new SurfelAuditStats(alive, subFloor, subWall, nearBlack, cov, mean);
+    }
+
+    // Measures medium-frequency blotchiness via quadratic surface residual and local dark dips along creases and floors
+    private static SpatialMetrics AnalyzePose(string name, Color4[] finalImg, Color4[] indirectImg, int w, int h)
+    {
+        (int wx0, int wy0, int wx1, int wy1) = name switch
+        {
+            "WallFront" => (w * 15 / 100, h * 15 / 100, w * 85 / 100, h * 65 / 100),
+            "WallOblique" => (w * 20 / 100, h * 18 / 100, w * 90 / 100, h * 68 / 100),
+            _ => (w * 20 / 100, h * 45 / 100, w * 90 / 100, h * 90 / 100),
+        };
+        var (wRms, wP95, wChroma) = QuadraticResidual(finalImg, w, wx0, wy0, wx1, wy1);
+        var (iRms, iP95, _) = QuadraticResidual(indirectImg, w, wx0, wy0, wx1, wy1);
+
+        (int cx0, int cy0, int cx1, int cy1) = name switch
+        {
+            "WallFront" => (w * 10 / 100, h * 66 / 100, w * 90 / 100, h * 76 / 100),
+            "WallOblique" => (w * 15 / 100, h * 65 / 100, w * 85 / 100, h * 95 / 100),
+            _ => (w * 15 / 100, h * 15 / 100, w * 85 / 100, h * 50 / 100),
+        };
+        var (cMaxDip, cDarkPx) = HorizontalDipMetric(indirectImg, w, cx0, cy0, cx1, cy1, halfWindow: 48, darkThreshold: 6.0f);
+
+        var (fMaxDip, fDarkPx) = name == "UpperWallCeiling"
+            ? (0f, 0)
+            : RingDipMetric(indirectImg, w, w * 10 / 100, h * 77 / 100, w * 90 / 100, h * 94 / 100, ringRadius: 24, darkThreshold: 6.0f);
+
+        return new SpatialMetrics(wRms, wP95, wChroma, iRms, iP95, cMaxDip, cDarkPx, fMaxDip, fDarkPx);
+    }
+
+    private static float Luma255(Color4 c) => (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) * 255.0f;
+
+    private static (float Rms, float P95, float ChromaRms) QuadraticResidual(Color4[] img, int w, int x0, int y0, int x1, int y1)
+    {
+        double[,] ata = new double[6, 6];
+        double[] atyL = new double[6];
+        double[] atyC = new double[6];
+        int step = 2;
+        double invW = 2.0 / Math.Max(x1 - x0, 1);
+        double invH = 2.0 / Math.Max(y1 - y0, 1);
+        double[] b = new double[6];
+
+        for (int y = y0; y < y1; y += step)
+        {
+            double ny = (y - y0) * invH - 1.0;
+            for (int x = x0; x < x1; x += step)
+            {
+                double nx = (x - x0) * invW - 1.0;
+                b[0] = 1; b[1] = nx; b[2] = ny; b[3] = nx * nx; b[4] = nx * ny; b[5] = ny * ny;
+                var c = img[y * w + x];
+                double l = Luma255(c);
+                double ch = (c.R - c.B) * 255.0;
+                for (int r = 0; r < 6; r++)
+                {
+                    atyL[r] += b[r] * l;
+                    atyC[r] += b[r] * ch;
+                    for (int k = 0; k < 6; k++)
+                        ata[r, k] += b[r] * b[k];
+                }
+            }
+        }
+        var coefL = Solve6(ata, atyL);
+        var coefC = Solve6(ata, atyC);
+
+        var absErrs = new List<float>();
+        double sumL2 = 0, sumC2 = 0;
+        int n = 0;
+        for (int y = y0; y < y1; y += step)
+        {
+            double ny = (y - y0) * invH - 1.0;
+            for (int x = x0; x < x1; x += step)
+            {
+                double nx = (x - x0) * invW - 1.0;
+                double fitL = coefL[0] + coefL[1] * nx + coefL[2] * ny + coefL[3] * nx * nx + coefL[4] * nx * ny + coefL[5] * ny * ny;
+                double fitC = coefC[0] + coefC[1] * nx + coefC[2] * ny + coefC[3] * nx * nx + coefC[4] * nx * ny + coefC[5] * ny * ny;
+                var c = img[y * w + x];
+                double eL = Luma255(c) - fitL;
+                double eC = (c.R - c.B) * 255.0 - fitC;
+                sumL2 += eL * eL;
+                sumC2 += eC * eC;
+                absErrs.Add((float)Math.Abs(eL));
+                n++;
+            }
+        }
+        absErrs.Sort();
+        float p95 = absErrs.Count > 0 ? absErrs[(int)(absErrs.Count * 0.95)] : 0f;
+        return ((float)Math.Sqrt(sumL2 / Math.Max(n, 1)), p95, (float)Math.Sqrt(sumC2 / Math.Max(n, 1)));
+    }
+
+    private static (float MaxDip, int DarkPixels) HorizontalDipMetric(Color4[] img, int w, int x0, int y0, int x1, int y1, int halfWindow, float darkThreshold)
+    {
+        float maxDip = 0;
+        int darkCount = 0;
+        for (int y = y0; y < y1; y += 2)
+        {
+            for (int x = x0 + halfWindow; x < x1 - halfWindow; x += 2)
+            {
+                float c = Luma255(img[y * w + x]);
+                float left = Luma255(img[y * w + x - halfWindow]);
+                float right = Luma255(img[y * w + x + halfWindow]);
+                float leftMid = Luma255(img[y * w + x - halfWindow / 2]);
+                float rightMid = Luma255(img[y * w + x + halfWindow / 2]);
+                float baseline = Math.Min(Math.Max(left, leftMid), Math.Max(right, rightMid));
+                float dip = baseline - c;
+                if (dip > maxDip) maxDip = dip;
+                if (dip > darkThreshold) darkCount++;
+            }
+        }
+        return (maxDip, darkCount);
+    }
+
+    private static (float MaxDip, int DarkPixels) RingDipMetric(Color4[] img, int w, int x0, int y0, int x1, int y1, int ringRadius, float darkThreshold)
+    {
+        float maxDip = 0;
+        int darkCount = 0;
+        for (int y = y0 + ringRadius; y < y1 - ringRadius; y += 2)
+        {
+            for (int x = x0 + ringRadius; x < x1 - ringRadius; x += 2)
+            {
+                float c = Luma255(img[y * w + x]);
+                float ring = 0.25f * (
+                    Luma255(img[y * w + x - ringRadius]) +
+                    Luma255(img[y * w + x + ringRadius]) +
+                    Luma255(img[(y - ringRadius) * w + x]) +
+                    Luma255(img[(y + ringRadius) * w + x]));
+                float dip = ring - c;
+                if (dip > maxDip) maxDip = dip;
+                if (dip > darkThreshold) darkCount++;
+            }
+        }
+        return (maxDip, darkCount);
+    }
+
+    private static double[] Solve6(double[,] aIn, double[] bIn)
+    {
+        double[,] m = new double[6, 7];
+        for (int i = 0; i < 6; i++)
+        {
+            for (int j = 0; j < 6; j++) m[i, j] = aIn[i, j];
+            m[i, 6] = bIn[i];
+        }
+        for (int col = 0; col < 6; col++)
+        {
+            int piv = col;
+            for (int r = col + 1; r < 6; r++)
+                if (Math.Abs(m[r, col]) > Math.Abs(m[piv, col])) piv = r;
+            for (int k = col; k <= 6; k++) (m[col, k], m[piv, k]) = (m[piv, k], m[col, k]);
+            double div = Math.Abs(m[col, col]) > 1e-12 ? m[col, col] : 1e-12;
+            for (int k = col; k <= 6; k++) m[col, k] /= div;
+            for (int r = 0; r < 6; r++)
+            {
+                if (r == col) continue;
+                double f = m[r, col];
+                for (int k = col; k <= 6; k++) m[r, k] -= f * m[col, k];
+            }
+        }
+        double[] res = new double[6];
+        for (int i = 0; i < 6; i++) res[i] = m[i, 6];
+        return res;
+    }
+
+    [SkippableFact]
+    public void GalleryWallAndCreaseAreFreeOfBlotchesAndDarkDots()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "Spatial quality test runs only when STRIDE_TESTS_GPU is set.");
+        var game = new SurfelSpatialQualityTest();
+        RunGameTest(game);
+        Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+
+        var s = game.SurfelStats;
+        Assert.True(s.Alive > 1000, $"Expected alive surfels in the gallery, got {s.Alive}.");
+        Assert.Equal(0, s.SubmergedFloor);
+        Assert.Equal(0, s.SubmergedWall);
+        Assert.Equal(0, s.NearBlack);
+
+        var front = game.Metrics["WallFront"];
+        Assert.True(front.WallBlotchRms < 1.6f, $"Front wall blotch RMS too high: {front.WallBlotchRms:F2}");
+        Assert.True(front.IndirectWallRms < 1.8f, $"Front wall indirect RMS too high: {front.IndirectWallRms:F2}");
+        Assert.True(front.CreaseMaxDip < 5.0f, $"Front wall-floor crease dip too high: {front.CreaseMaxDip:F2}");
+        Assert.Equal(0, front.CreaseDarkPixels);
+        Assert.True(front.FloorMaxDip < 4.0f, $"Flat floor dark-dot dip too high: {front.FloorMaxDip:F2}");
+        Assert.Equal(0, front.FloorDarkPixels);
+
+        var oblique = game.Metrics["WallOblique"];
+        Assert.True(oblique.CreaseMaxDip < 6.0f, $"Oblique wall-floor crease dip too high: {oblique.CreaseMaxDip:F2}");
+        Assert.Equal(0, oblique.CreaseDarkPixels);
+
+        var upper = game.Metrics["UpperWallCeiling"];
+        Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
+        Assert.Equal(0, upper.CreaseDarkPixels);
+    }
+}
