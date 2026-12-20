@@ -55,7 +55,7 @@ namespace Stride.Rendering.RayTracing
             if (SunShadowCascadeCount <= 0)
                 return false;
             float4 clip = mul(float4(position, 1.0), SunShadowCameraViewProjection);
-            if (clip.w <= 0.0 || any(abs(clip.xy) > clip.w))
+            if (clip.w <= 0.0 || any(abs(clip.xy) > clip.w) || clip.z < 0.0 || clip.z > clip.w)
                 return false;
             float viewDepth = -mul(float4(position, 1.0), SunShadowCameraView).z;
             if (viewDepth > SunShadowSplits[SunShadowCascadeCount - 1])
