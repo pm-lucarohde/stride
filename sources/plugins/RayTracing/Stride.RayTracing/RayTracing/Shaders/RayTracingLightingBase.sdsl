@@ -153,11 +153,12 @@ namespace Stride.Rendering.RayTracing
                 }
             }
 
-            // Weighted reservoir sampling over local lights: up to 8 candidates, 1 shadow ray
+            // Weighted reservoir sampling over local lights: scan up to 32 candidates without replacement, 1 shadow ray
             if (LocalLightCount > 0)
             {
                 uint rng = LightHash(seed);
-                int candidates = min(LocalLightCount, 8);
+                int candidates = min(LocalLightCount, 32);
+                int start = LocalLightCount <= 32 ? 0 : (int)(LightHash(rng ^ 0x9E3779B9u) % (uint)LocalLightCount);
                 float weightSum = 0.0;
                 int chosenIdx = -1;
                 float chosenPdf = 0.0;
@@ -165,9 +166,10 @@ namespace Stride.Rendering.RayTracing
                 float3 chosenDir = 0;
                 float chosenDist = 0;
 
+                int stride = LocalLightCount % 13 != 0 ? 13 : 17;
                 for (int c = 0; c < candidates; c++)
                 {
-                    int idx = LocalLightCount <= 8 ? c : (int)(LightHash(rng + (uint)c * 7919u) % (uint)LocalLightCount);
+                    int idx = LocalLightCount <= 32 ? c : (start + c * stride) % LocalLightCount;
                     float3 dir;
                     float d;
                     float3 contrib = EvaluateLocalLightUnshadowed(idx, position, normal, dir, d);
