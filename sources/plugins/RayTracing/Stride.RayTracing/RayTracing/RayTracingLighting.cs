@@ -128,6 +128,7 @@ internal sealed class RayTracingLighting : IDisposable
             localLightBuffer = Buffer.Structured.New<Vector4>(device, MaxLocalLights * RowsPerLocalLight);
         if (localLightCount > 0)
             localLightBuffer.SetData(commandList, (ReadOnlySpan<Vector4>)localLightRows.AsSpan(0, localLightCount * RowsPerLocalLight));
+        commandList.ResourceBarrierTransition(localLightBuffer, BarrierLayout.ShaderResource);
     }
 
     /// <summary>Sets the lights and optional shadow map that <c>RayTracingLightingBase</c> reads.</summary>

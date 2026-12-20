@@ -863,6 +863,10 @@ internal sealed class RayTracingScene : IDisposable
             instanceTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingInstanceData>)CollectionsMarshal.AsSpan(instanceData));
         if (emissiveLightCount > 0)
             emissiveLightBuffer.SetData(commandList, (ReadOnlySpan<Vector4>)emissiveRows.AsSpan(0, emissiveLightCount * RowsPerEmissiveLight));
+        commandList.ResourceBarrierTransition(geometryTableBuffer, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(materialTableBuffer, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(instanceTableBuffer, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(emissiveLightBuffer, BarrierLayout.ShaderResource);
     }
 
     private void AddEmissiveCandidate(int instanceIndex, int geometrySlot, int triangleCount, in Matrix world, Vector3 emissive, Vector3 extent)
