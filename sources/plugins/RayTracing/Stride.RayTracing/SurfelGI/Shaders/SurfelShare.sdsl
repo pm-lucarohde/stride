@@ -43,7 +43,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             {
                 uint2 header = GridHeaders[cell];
                 uint count = min(header.y, CellScanLimit);
-                float shareRadius = max(radius * 3.0, SurfelGridCellSize * 0.9);
+                float shareRadius = min(max(radius * 2.5, SurfelGridCellSize * 0.9), 0.75);
                 float shareRadiusSq = shareRadius * shareRadius;
                 float maxPlane = max(radius * 0.25, 0.04);
 
@@ -81,7 +81,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             float3 sharedIrr = weightSum > 1e-4 ? (sum / weightSum) : w2.rgb;
-            SurfelSharedOutput[idx] = PackHalf4(float4(sharedIrr, saturate(w2.w / 64.0)));
+            SurfelSharedOutput[idx] = PackHalf4(float4(sharedIrr, saturate(w2.w / 16.0)));
         }
     };
 }

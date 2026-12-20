@@ -106,7 +106,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float centerLuma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
 
             // Pre-multiply by log2(e) / 2 so Gaussian terms combine in one exp2
-            float worldRadius = max(0.50, center.w * 0.14);
+            float worldRadius = clamp(center.w * 0.08, 0.35, 0.70);
             float invWorld = 0.7213475 / (worldRadius * worldRadius);
             float sigmaPlane = min(center.w * 0.002 * FilterRadius, 0.05) + 0.008;
             float invPlane = 0.7213475 / (sigmaPlane * sigmaPlane);

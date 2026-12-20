@@ -241,9 +241,10 @@ namespace Stride.Rendering.RayTracing
                 if (cosEmitter <= 1e-4)
                     continue;
 
-                // Omnidirectional flux factor: ProbeClipmapIntegrate multiplies by saturate(dot(dir, texelNormal))
+                // Omnidirectional flux factor: dampen sub-0.5 m singularities so probes near fixtures do not spike
                 float neePdf = areaPdf * distSq / cosEmitter;
-                float3 contrib = emissive / (EmissivePi * (neePdf + hemiPdf));
+                float nearDamp = saturate(dist / 0.5);
+                float3 contrib = emissive * (nearDamp / (EmissivePi * (neePdf + hemiPdf)));
                 float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                 if (!(w > 0.0))
                     continue;
