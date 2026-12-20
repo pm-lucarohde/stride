@@ -60,20 +60,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return normalize(float3(p.x, p.y, z));
         }
 
-        uint PackOct16(float3 dir)
-        {
-            float2 e = saturate(OctahedralEncode(dir) * 0.5 + 0.5);
-            uint x = (uint)round(e.x * 65535.0);
-            uint y = (uint)round(e.y * 65535.0);
-            return (x & 0xFFFFu) | ((y & 0xFFFFu) << 16);
-        }
-
-        float3 UnpackOct16(uint packed)
-        {
-            float2 e = float2((packed & 0xFFFFu) / 65535.0, ((packed >> 16) & 0xFFFFu) / 65535.0);
-            return OctahedralDecode(e * 2.0 - 1.0);
-        }
-
         int2 SurfelTileOrigin(uint surfelIndex, int tileSize)
         {
             return int2((int)(surfelIndex % (uint)SurfelsPerRow), (int)(surfelIndex / (uint)SurfelsPerRow)) * tileSize;

@@ -33,10 +33,13 @@ internal struct RayTracingMaterialData
     private readonly uint padding1, padding2;
 }
 
-/// <summary>The geometry and material table entries of a top-level instance, found by its instance ID.</summary>
+/// <summary>The geometry, material and emissive sampling PDF of a top-level instance, found by its instance ID.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RayTracingInstanceData
 {
     public uint Geometry;
     public uint Material;
+    // Bit-cast float P(instance) / triangleCount for emissive NEE MIS, or 0 when not in the emissive table
+    public uint EmissiveProbOverTris;
+    private readonly uint padding;
 }

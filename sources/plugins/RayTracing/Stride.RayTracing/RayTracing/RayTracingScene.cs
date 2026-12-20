@@ -24,6 +24,8 @@ internal sealed class RayTracingScene : IDisposable
     private const AccelerationStructureBuildFlags BottomLevelFlags = AccelerationStructureBuildFlags.PreferFastTrace | AccelerationStructureBuildFlags.AllowCompaction;
     private const AccelerationStructureBuildFlags DeformedBottomLevelFlags = AccelerationStructureBuildFlags.PreferFastBuild | AccelerationStructureBuildFlags.AllowUpdate;
     private const int TableStride = 16;
+    private const int MaxEmissiveLights = 256;
+    private const int RowsPerEmissiveLight = 5;
     private static readonly Color4 FallbackAlbedo = new(0.5f, 0.5f, 0.5f, 1);
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(RayTracingScene));
 
@@ -49,15 +51,18 @@ internal sealed class RayTracingScene : IDisposable
     private readonly List<GeometryKey> releasedDraws = [];
     private readonly List<RenderMesh> releasedDeformed = [];
     private readonly List<MaterialKey> releasedMaterials = [];
+    private readonly List<EmissiveCandidate> emissiveCandidates = [];
+    private readonly Vector4[] emissiveRows = new Vector4[MaxEmissiveLights * RowsPerEmissiveLight];
     private readonly Buffer[] instanceBuffers = new Buffer[InstanceBufferRingSize];
     private RayTracingGeometryData[] geometryTable = new RayTracingGeometryData[16];
     private RayTracingMaterialData[] materialTable = new RayTracingMaterialData[16];
 
-    private Buffer instanceTableBuffer, geometryTableBuffer, materialTableBuffer;
+    private Buffer instanceTableBuffer, geometryTableBuffer, materialTableBuffer, emissiveLightBuffer;
     private Buffer bottomLevelScratch, topLevelScratch;
     private AccelerationStructure topLevel;
     private long topLevelSize;
     private int instanceCapacity;
+    private int emissiveLightCount;
     private int lastFrame = -1;
 
     public RayTracingScene(GraphicsDevice device)
@@ -74,6 +79,9 @@ internal sealed class RayTracingScene : IDisposable
     /// <summary>Gets the number of active per-instance deformed bottom-level structures.</summary>
     internal int DeformedCount => deformedGeometries.Count;
 
+    /// <summary>Gets the number of emissive instances in the emissive light table of the last <see cref="Update"/>.</summary>
+    internal int EmissiveLightCount => emissiveLightCount;
+
     /// <summary>Gets GPU memory used by acceleration structures and by scratch/table buffers, in bytes.</summary>
     internal (long AccelerationStructuresBytes, long ScratchAndTablesBytes) GetMemoryUsage()
     {
@@ -87,7 +95,8 @@ internal sealed class RayTracingScene : IDisposable
             + (topLevelScratch?.SizeInBytes ?? 0L)
             + (instanceTableBuffer?.SizeInBytes ?? 0L)
             + (geometryTableBuffer?.SizeInBytes ?? 0L)
-            + (materialTableBuffer?.SizeInBytes ?? 0L);
+            + (materialTableBuffer?.SizeInBytes ?? 0L)
+            + (emissiveLightBuffer?.SizeInBytes ?? 0L);
         for (int i = 0; i < instanceBuffers.Length; i++)
             auxBytes += instanceBuffers[i]?.SizeInBytes ?? 0L;
         return (asBytes, auxBytes);
@@ -139,6 +148,7 @@ internal sealed class RayTracingScene : IDisposable
         EnsureTable(ref instanceTableBuffer, Math.Max(meshes, 2) * Unsafe.SizeOf<RayTracingInstanceData>(), Unsafe.SizeOf<RayTracingInstanceData>());
         EnsureTable(ref geometryTableBuffer, Math.Max(geometrySlots.Count + meshes, 1) * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
         EnsureTable(ref materialTableBuffer, Math.Max(materialSlots.Count + meshes, 1) * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
+        emissiveLightBuffer ??= Buffer.Structured.New<Vector4>(device, MaxEmissiveLights * RowsPerEmissiveLight);
     }
 
     /// <summary>Builds the structures and tables of the enabled models of <paramref name="modelProcessor"/>, once per frame.</summary>
@@ -153,11 +163,13 @@ internal sealed class RayTracingScene : IDisposable
         var bottomLevelsChanged = CompactBottomLevels(commandList);
         instances.Clear();
         instanceData.Clear();
+        emissiveCandidates.Clear();
         if (modelProcessor is not null)
         {
             foreach (var (component, renderModel) in modelProcessor.RenderModels)
                 AddModel(component, renderModel, modelProcessor, viewPosition, frame);
         }
+        BuildEmissiveTable();
         ReleaseUnused(frame);
 
         // The previous frame traced the top level (in compute and in light shaders) and built into the same scratch memory
@@ -213,6 +225,14 @@ internal sealed class RayTracingScene : IDisposable
         parameters.Set(keys.Sampler, device.SamplerStates.LinearWrap);
     }
 
+    /// <summary>Sets the emissive area-light table that <c>RayTracingEmissiveBase</c> samples.</summary>
+    public void SetEmissiveParameters(ParameterCollection parameters)
+    {
+        emissiveLightBuffer ??= Buffer.Structured.New<Vector4>(device, MaxEmissiveLights * RowsPerEmissiveLight);
+        parameters.Set(RayTracingEmissiveBaseKeys.EmissiveLightCount, emissiveLightCount);
+        parameters.Set(RayTracingEmissiveBaseKeys.EmissiveLights, emissiveLightBuffer);
+    }
+
     public void Dispose()
     {
         foreach (var geometry in geometries.Values)
@@ -239,6 +259,7 @@ internal sealed class RayTracingScene : IDisposable
         instanceTableBuffer?.Dispose();
         geometryTableBuffer?.Dispose();
         materialTableBuffer?.Dispose();
+        emissiveLightBuffer?.Dispose();
         bottomLevelScratch?.Dispose();
         topLevelScratch?.Dispose();
     }
@@ -295,8 +316,11 @@ internal sealed class RayTracingScene : IDisposable
 
             var material = GetMaterial(materialPass, alphaCutoff, frame);
             var mask = InstanceMask(renderMesh.RenderGroup);
-            instances.Add(new RayTracingInstance(renderMesh.World, bottomLevel, (uint)instanceData.Count, mask));
+            var instanceIndex = instanceData.Count;
+            instances.Add(new RayTracingInstance(renderMesh.World, bottomLevel, (uint)instanceIndex, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometrySlot, Material = (uint)material.Slot });
+            if (!alphaTested)
+                AddEmissiveCandidate(instanceIndex, geometrySlot, draw.DrawCount / 3, renderMesh.World, material.Emissive, bounds.Extent);
         }
     }
 
@@ -341,8 +365,11 @@ internal sealed class RayTracingScene : IDisposable
                 continue;
             var material = GetMaterial(materialPass, alphaCutoff, frame);
             var meshWorld = (uint)mesh.NodeIndex < (uint)nodeMatrices.Length ? nodeMatrices[mesh.NodeIndex] * world : world;
-            instances.Add(new RayTracingInstance(meshWorld, geometry.BottomLevel, (uint)instanceData.Count, mask));
+            var instanceIndex = instanceData.Count;
+            instances.Add(new RayTracingInstance(meshWorld, geometry.BottomLevel, (uint)instanceIndex, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometry.Slot, Material = (uint)material.Slot });
+            if (!alphaTested)
+                AddEmissiveCandidate(instanceIndex, geometry.Slot, draw.DrawCount / 3, meshWorld, material.Emissive, bounds.Extent);
         }
     }
 
@@ -607,6 +634,7 @@ internal sealed class RayTracingScene : IDisposable
             var emissive = parameters.ContainsKey(MaterialKeys.EmissiveValue) ? parameters.Get(MaterialKeys.EmissiveValue).ToVector3() : Vector3.Zero;
             if (parameters.ContainsKey(MaterialKeys.EmissiveIntensity))
                 emissive *= parameters.Get(MaterialKeys.EmissiveIntensity);
+            material.Emissive = emissive;
 
             SetTableEntry(ref materialTable, material.Slot, new RayTracingMaterialData
             {
@@ -824,14 +852,85 @@ internal sealed class RayTracingScene : IDisposable
     {
         EnsureTable(ref geometryTableBuffer, Math.Max(geometrySlots.Count, 1) * Unsafe.SizeOf<RayTracingGeometryData>(), TableStride);
         EnsureTable(ref materialTableBuffer, Math.Max(materialSlots.Count, 1) * Unsafe.SizeOf<RayTracingMaterialData>(), TableStride);
-        // An empty scene still gets two 8-byte rows to bind with matching uint2 structured stride
+        // An empty scene still gets two 16-byte rows to bind with matching uint4 structured stride
         EnsureTable(ref instanceTableBuffer, Math.Max(instanceData.Count, 2) * Unsafe.SizeOf<RayTracingInstanceData>(), Unsafe.SizeOf<RayTracingInstanceData>());
+        emissiveLightBuffer ??= Buffer.Structured.New<Vector4>(device, MaxEmissiveLights * RowsPerEmissiveLight);
         if (geometrySlots.Count > 0)
             geometryTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingGeometryData>)geometryTable.AsSpan(0, geometrySlots.Count));
         if (materialSlots.Count > 0)
             materialTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingMaterialData>)materialTable.AsSpan(0, materialSlots.Count));
         if (instanceData.Count > 0)
             instanceTableBuffer.SetData(commandList, (ReadOnlySpan<RayTracingInstanceData>)CollectionsMarshal.AsSpan(instanceData));
+        if (emissiveLightCount > 0)
+            emissiveLightBuffer.SetData(commandList, (ReadOnlySpan<Vector4>)emissiveRows.AsSpan(0, emissiveLightCount * RowsPerEmissiveLight));
+    }
+
+    private void AddEmissiveCandidate(int instanceIndex, int geometrySlot, int triangleCount, in Matrix world, Vector3 emissive, Vector3 extent)
+    {
+        if (triangleCount <= 0)
+            return;
+        var luma = 0.2126f * emissive.X + 0.7152f * emissive.Y + 0.0722f * emissive.Z;
+        if (luma <= 1e-6f || !float.IsFinite(luma))
+            return;
+        var approxArea = 8.0f * (extent.X * extent.Y + extent.Y * extent.Z + extent.Z * extent.X);
+        var power = luma * MathF.Max(approxArea, 0.01f);
+        emissiveCandidates.Add(new EmissiveCandidate(instanceIndex, geometrySlot, triangleCount, world, emissive, power));
+    }
+
+    // Normalizes emissive instance selection weights into a CDF and stamps P(instance)/triangleCount onto SceneInstances
+    private void BuildEmissiveTable()
+    {
+        var count = emissiveCandidates.Count;
+        if (count == 0)
+        {
+            emissiveLightCount = 0;
+            return;
+        }
+        if (count > MaxEmissiveLights)
+        {
+            emissiveCandidates.Sort(static (a, b) => b.Power.CompareTo(a.Power));
+            count = MaxEmissiveLights;
+        }
+
+        double totalPower = 0;
+        for (int i = 0; i < count; i++)
+            totalPower += emissiveCandidates[i].Power;
+        if (totalPower <= 0)
+        {
+            emissiveLightCount = 0;
+            return;
+        }
+
+        double running = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var c = emissiveCandidates[i];
+            var prob = (float)(c.Power / totalPower);
+            running += prob;
+            var cdf = i == count - 1 ? 1.0f : (float)Math.Min(running, 1.0);
+            var probOverTris = prob / c.TriangleCount;
+
+            var inst = instanceData[c.InstanceIndex];
+            inst.EmissiveProbOverTris = BitConverter.SingleToUInt32Bits(probOverTris);
+            instanceData[c.InstanceIndex] = inst;
+
+            var m = c.World;
+            var det = m.M11 * (m.M22 * m.M33 - m.M23 * m.M32)
+                    - m.M12 * (m.M21 * m.M33 - m.M23 * m.M31)
+                    + m.M13 * (m.M21 * m.M32 - m.M22 * m.M31);
+            var flags = det < 0.0f ? 1u : 0u;
+            var row = i * RowsPerEmissiveLight;
+            emissiveRows[row] = new Vector4(m.M11, m.M21, m.M31, m.M41);
+            emissiveRows[row + 1] = new Vector4(m.M12, m.M22, m.M32, m.M42);
+            emissiveRows[row + 2] = new Vector4(m.M13, m.M23, m.M33, m.M43);
+            emissiveRows[row + 3] = new Vector4(c.Emissive.X, c.Emissive.Y, c.Emissive.Z, cdf);
+            emissiveRows[row + 4] = new Vector4(
+                BitConverter.UInt32BitsToSingle((uint)c.GeometrySlot),
+                BitConverter.UInt32BitsToSingle((uint)c.TriangleCount),
+                probOverTris,
+                BitConverter.UInt32BitsToSingle(flags));
+        }
+        emissiveLightCount = count;
     }
 
     private void BuildTopLevel(CommandList commandList, int frame)
@@ -971,6 +1070,8 @@ internal sealed class RayTracingScene : IDisposable
 
     private readonly record struct VertexStream(Buffer Buffer, int Offset, int Stride, int VertexCount, PixelFormat Format);
 
+    private readonly record struct EmissiveCandidate(int InstanceIndex, int GeometrySlot, int TriangleCount, Matrix World, Vector3 Emissive, float Power);
+
     private struct BindlessEntry
     {
         public int Index;
@@ -1057,6 +1158,7 @@ internal sealed class RayTracingScene : IDisposable
         public int LastUsedFrame;
         public Texture AlbedoTexture;
         public uint AlbedoIndex = RayTracingGeometryData.None;
+        public Vector3 Emissive;
     }
 
     /// <summary>Hands out table slots, reusing freed ones first.</summary>

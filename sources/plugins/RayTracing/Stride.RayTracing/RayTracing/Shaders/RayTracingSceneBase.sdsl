@@ -13,7 +13,7 @@ namespace Stride.Rendering.RayTracing
         rgroup PerView.Lighting
         {
             RaytracingAccelerationStructure Scene;
-            StructuredBuffer<uint2> SceneInstances;
+            StructuredBuffer<uint4> SceneInstances;
             StructuredBuffer<uint4> SceneGeometries;
             StructuredBuffer<float4> SceneMaterials;
             SamplerState SceneSampler;
@@ -86,10 +86,31 @@ namespace Stride.Rendering.RayTracing
             return SceneMaterials[SceneInstances[instanceId].y * 3 + 1].xyz;
         }
 
+        /// <summary>Gets P(instance) divided by triangle count when the instance is in the emissive light table, else 0.</summary>
+        float InstanceEmissiveProbOverTris(uint instanceId)
+        {
+            return asfloat(SceneInstances[instanceId].z);
+        }
+
+        /// <summary>Gets the world-space area of a hit triangle.</summary>
+        float HitTriangleArea(uint instanceId, uint primitive, float3x4 objectToWorld)
+        {
+            uint geometry = SceneInstances[instanceId].x * 3;
+            uint4 geometry0 = SceneGeometries[geometry];
+            uint4 geometry2 = SceneGeometries[geometry + 2];
+            uint3 vertices = TriangleVertices(geometry2, primitive);
+            float3 p0 = LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.x);
+            float3 e1 = LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.y) - p0;
+            float3 e2 = LoadFloat3(geometry0.x, geometry0.y, geometry0.z, vertices.z) - p0;
+            float3 we1 = float3(dot(e1, objectToWorld[0].xyz), dot(e1, objectToWorld[1].xyz), dot(e1, objectToWorld[2].xyz));
+            float3 we2 = float3(dot(e2, objectToWorld[0].xyz), dot(e2, objectToWorld[1].xyz), dot(e2, objectToWorld[2].xyz));
+            return 0.5 * length(cross(we1, we2));
+        }
+
         /// <summary>Gets the albedo of a triangle hit at a chosen mip level: base color times optional albedo texture.</summary>
         float4 HitAlbedoMip(uint instanceId, uint primitive, float2 barycentrics, float mipLevel)
         {
-            uint2 instance = SceneInstances[instanceId];
+            uint4 instance = SceneInstances[instanceId];
             uint material = instance.y * 3;
             float4 albedo = SceneMaterials[material];
             uint albedoTexture = asuint(SceneMaterials[material + 1].w);

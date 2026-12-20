@@ -1,0 +1,263 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing
+{
+    /// <summary>Samples emissive mesh triangles directly with resampled importance sampling and balance-heuristic MIS.</summary>
+    shader RayTracingEmissiveBase : RayTracingSceneBase
+    {
+        static const float EmissivePi = 3.14159265;
+        static const uint RowsPerEmissive = 5u;
+
+        // Opaque emissive instances: 3x4 ObjectToWorld rows, float4(emissive.rgb, cdf), float4(geom, tris, prob/tris, flags)
+        int EmissiveLightCount;
+        StructuredBuffer<float4> EmissiveLights;
+
+        uint EmissiveHash(uint seed)
+        {
+            seed = (seed ^ 61u) ^ (seed >> 16u);
+            seed *= 9u;
+            seed = seed ^ (seed >> 4u);
+            seed *= 0x27d4eb2du;
+            seed = seed ^ (seed >> 15u);
+            return seed;
+        }
+
+        float EmissiveRand01(inout uint rng)
+        {
+            rng = EmissiveHash(rng);
+            return (float)(rng & 0x00FFFFFFu) / 16777216.0;
+        }
+
+        uint PickEmissiveLight(float u)
+        {
+            uint lo = 0u;
+            uint hi = (uint)(EmissiveLightCount - 1);
+            while (lo < hi)
+            {
+                uint mid = (lo + hi) >> 1u;
+                if (u <= EmissiveLights[mid * RowsPerEmissive + 3u].w)
+                    hi = mid;
+                else
+                    lo = mid + 1u;
+            }
+            return lo;
+        }
+
+        // Draws a uniform point on a uniform triangle of the chosen emissive instance and returns its world area PDF
+        bool SampleEmissivePoint(uint lightIdx, inout uint rng, out float3 worldPos, out float3 triNormal, out bool twoSided, out float3 emissive, out float areaPdf)
+        {
+            uint row = lightIdx * RowsPerEmissive;
+            float4 r0 = EmissiveLights[row];
+            float4 r1 = EmissiveLights[row + 1u];
+            float4 r2 = EmissiveLights[row + 2u];
+            float4 r3 = EmissiveLights[row + 3u];
+            float4 r4 = EmissiveLights[row + 4u];
+
+            uint geometrySlot = asuint(r4.x);
+            uint triangleCount = asuint(r4.y);
+            float probOverTris = r4.z;
+            bool hasNegDet = (asuint(r4.w) & 1u) != 0u;
+
+            uint tri = min((uint)(EmissiveRand01(rng) * (float)triangleCount), triangleCount - 1u);
+            float u1 = EmissiveRand01(rng);
+            float u2 = EmissiveRand01(rng);
+            if (u1 + u2 > 1.0)
+            {
+                u1 = 1.0 - u1;
+                u2 = 1.0 - u2;
+            }
+            float b0 = 1.0 - u1 - u2;
+
+            uint g = geometrySlot * 3u;
+            uint4 g0 = SceneGeometries[g];
+            uint4 g1 = SceneGeometries[g + 1u];
+            uint4 g2 = SceneGeometries[g + 2u];
+            uint3 verts = TriangleVertices(g2, tri);
+            float3 p0 = LoadFloat3(g0.x, g0.y, g0.z, verts.x);
+            float3 p1 = LoadFloat3(g0.x, g0.y, g0.z, verts.y);
+            float3 p2 = LoadFloat3(g0.x, g0.y, g0.z, verts.z);
+
+            float3 w0 = float3(dot(float4(p0, 1.0), r0), dot(float4(p0, 1.0), r1), dot(float4(p0, 1.0), r2));
+            float3 w1 = float3(dot(float4(p1, 1.0), r0), dot(float4(p1, 1.0), r1), dot(float4(p1, 1.0), r2));
+            float3 w2 = float3(dot(float4(p2, 1.0), r0), dot(float4(p2, 1.0), r1), dot(float4(p2, 1.0), r2));
+            float3 worldCross = cross(w1 - w0, w2 - w0);
+            float twoArea = length(worldCross);
+            if (twoArea <= 1e-7)
+            {
+                worldPos = 0;
+                triNormal = float3(0, 1, 0);
+                twoSided = true;
+                emissive = 0;
+                areaPdf = 0;
+                return false;
+            }
+
+            triNormal = worldCross / twoArea;
+            twoSided = g0.w == NoIndex;
+            if (!twoSided)
+            {
+                float3 localCross = cross(p1 - p0, p2 - p0);
+                float3 vn = LoadFloat3(g0.w, g1.x, g1.y, verts.x) * b0
+                          + LoadFloat3(g0.w, g1.x, g1.y, verts.y) * u1
+                          + LoadFloat3(g0.w, g1.x, g1.y, verts.z) * u2;
+                // World cross flips sign relative to the inverse-transpose normal when the transform has negative determinant
+                if ((dot(localCross, vn) < 0.0) != hasNegDet)
+                    triNormal = -triNormal;
+            }
+
+            worldPos = w0 * b0 + w1 * u1 + w2 * u2;
+            emissive = r3.rgb;
+            areaPdf = probOverTris / (0.5 * twoArea);
+            return true;
+        }
+
+        /// <summary>Gets the balance-heuristic MIS weight for a hemisphere or sphere ray hitting an emissive triangle.</summary>
+        float EmissiveHitMisWeight(uint instanceId, uint primitive, float3x4 objectToWorld, float3 hitNormal, float3 rayDir, float hitDist, float hemiPdf)
+        {
+            if (EmissiveLightCount <= 0)
+                return 1.0;
+            float probOverTris = InstanceEmissiveProbOverTris(instanceId);
+            if (probOverTris <= 0.0)
+                return 1.0;
+            float cosEmitter = abs(dot(hitNormal, -rayDir));
+            if (cosEmitter <= 1e-4)
+                return 1.0;
+            float area = HitTriangleArea(instanceId, primitive, objectToWorld);
+            if (area <= 1e-8)
+                return 1.0;
+            float neePdf = (probOverTris / area) * (hitDist * hitDist) / cosEmitter;
+            return hemiPdf / (hemiPdf + neePdf);
+        }
+
+        /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 16 candidates per draw.</summary>
+        float3 SampleSurfelEmissive(float3 origin, float3 normal, float radius, float maxDist, uint seed, int draws)
+        {
+            if (EmissiveLightCount <= 0)
+                return 0;
+
+            uint rng = EmissiveHash(seed);
+            float maxDistSq = maxDist * maxDist;
+            float3 total = 0;
+            for (int d = 0; d < draws; d++)
+            {
+                float weightSum = 0.0;
+                float winnerWeight = 0.0;
+                float3 winnerContrib = 0;
+                float3 winnerDir = 0;
+                float winnerDist = 0.0;
+
+                for (int c = 0; c < 16; c++)
+                {
+                    uint lightIdx = PickEmissiveLight(EmissiveRand01(rng));
+                    float3 emPos, emNormal, emissive;
+                    bool twoSided;
+                    float areaPdf;
+                    if (!SampleEmissivePoint(lightIdx, rng, emPos, emNormal, twoSided, emissive, areaPdf))
+                        continue;
+
+                    float3 delta = emPos - origin;
+                    float distSq = dot(delta, delta);
+                    if (distSq <= 1e-8 || distSq >= maxDistSq)
+                        continue;
+                    float dist = sqrt(distSq);
+                    float3 toLight = delta / dist;
+                    float cosSurface = dot(normal, toLight);
+                    if (cosSurface <= 0.0)
+                        continue;
+                    float cosEmitter = twoSided ? abs(dot(emNormal, -toLight)) : dot(emNormal, -toLight);
+                    if (cosEmitter <= 1e-4)
+                        continue;
+
+                    // w_mis * (cosSurface * cosEmitter / (Pi * distSq)) / areaPdf = (cosSurface / Pi) / (neePdf + hemiPdf)
+                    float neePdf = areaPdf * distSq / cosEmitter;
+                    float hemiPdf = max(cosSurface, 0.01) / EmissivePi;
+                    float emitterShare = saturate(dist / max(radius, 0.01));
+                    float3 contrib = emissive * (emitterShare * (cosSurface / EmissivePi) / (neePdf + hemiPdf));
+                    float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                    if (w <= 0.0)
+                        continue;
+                    weightSum += w;
+                    if (EmissiveRand01(rng) * weightSum <= w)
+                    {
+                        winnerWeight = w;
+                        winnerContrib = contrib;
+                        winnerDir = toLight;
+                        winnerDist = dist;
+                    }
+                }
+
+                if (winnerWeight > 0.0)
+                {
+                    float shadowDist = max(winnerDist - max(0.005 * winnerDist, 0.005), 0.001);
+                    if (IsVisible(origin, winnerDir, shadowDist))
+                        total += winnerContrib * ((weightSum / 16.0) / winnerWeight);
+                }
+            }
+            return total / (float)max(draws, 1);
+        }
+
+        /// <summary>Draws one MIS-weighted omnidirectional emissive flux sample for a probe using RIS with 8 candidates.</summary>
+        float3 SampleProbeEmissive(float3 origin, float maxDist, uint seed, out float3 sampleDir)
+        {
+            sampleDir = float3(0, 1, 0);
+            if (EmissiveLightCount <= 0)
+                return 0;
+
+            uint rng = EmissiveHash(seed);
+            float maxDistSq = maxDist * maxDist;
+            float hemiPdf = 1.0 / (4.0 * EmissivePi);
+            float weightSum = 0.0;
+            float winnerWeight = 0.0;
+            float3 winnerContrib = 0;
+            float3 winnerDir = float3(0, 1, 0);
+            float winnerDist = 0.0;
+
+            for (int c = 0; c < 8; c++)
+            {
+                uint lightIdx = PickEmissiveLight(EmissiveRand01(rng));
+                float3 emPos, emNormal, emissive;
+                bool twoSided;
+                float areaPdf;
+                if (!SampleEmissivePoint(lightIdx, rng, emPos, emNormal, twoSided, emissive, areaPdf))
+                    continue;
+
+                float3 delta = emPos - origin;
+                float distSq = dot(delta, delta);
+                if (distSq <= 1e-8 || distSq >= maxDistSq)
+                    continue;
+                float dist = sqrt(distSq);
+                float3 toLight = delta / dist;
+                float cosEmitter = twoSided ? abs(dot(emNormal, -toLight)) : dot(emNormal, -toLight);
+                if (cosEmitter <= 1e-4)
+                    continue;
+
+                // Omnidirectional flux factor: ProbeClipmapIntegrate multiplies by saturate(dot(dir, texelNormal))
+                float neePdf = areaPdf * distSq / cosEmitter;
+                float3 contrib = emissive / (EmissivePi * (neePdf + hemiPdf));
+                float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                if (w <= 0.0)
+                    continue;
+                weightSum += w;
+                if (EmissiveRand01(rng) * weightSum <= w)
+                {
+                    winnerWeight = w;
+                    winnerContrib = contrib;
+                    winnerDir = toLight;
+                    winnerDist = dist;
+                }
+            }
+
+            if (winnerWeight > 0.0)
+            {
+                float shadowDist = max(winnerDist - max(0.005 * winnerDist, 0.005), 0.001);
+                if (IsVisible(origin, winnerDir, shadowDist))
+                {
+                    sampleDir = winnerDir;
+                    return winnerContrib * ((weightSum / 8.0) / winnerWeight);
+                }
+            }
+            return 0;
+        }
+    };
+}
