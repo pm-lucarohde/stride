@@ -10,6 +10,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float3 CameraPosition;
         float SurfelScreenRadius;
         int2 ScreenSize;
+        // Subpixel offset of the MSAA sample read by LoadPrepassPixel (zero when non-MSAA)
+        float2 DepthSampleOffset;
         // World-space 16-pixel tile width = TileWorldBase + TileWorldPerMeter * cameraDistance
         float TileWorldBase;
         float TileWorldPerMeter;
@@ -53,7 +55,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (depth < 0.99999 && transformId != 0u)
                 {
                     normal = OctahedralDecode(depthAndNormal.yz);
-                    float2 uv = (float2(pixel) + 0.5) / float2(ScreenSize);
+                    float2 uv = (float2(pixel) + 0.5 + DepthSampleOffset) / float2(ScreenSize);
                     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
                     float4 wp = mul(clip, InverseViewProjection);
                     worldPos = wp.xyz / max(wp.w, 1e-6);

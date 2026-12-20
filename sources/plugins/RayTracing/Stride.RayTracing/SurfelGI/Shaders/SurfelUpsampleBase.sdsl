@@ -10,6 +10,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float4x4 ViewMatrix;
         int2 FullSize;
         int2 QuarterSize;
+        // Subpixel offset of the MSAA sample read by LoadFullPixel (zero when non-MSAA)
+        float2 DepthSampleOffset;
 
         Texture2D<float4> QuarterIndirectInput;
         RWTexture2D<float4> FullIndirectOutput;
@@ -49,7 +51,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             float3 centerNormal = OctahedralDecode(centerDn.yz);
-            float2 uv = (float2(pixel) + 0.5) / float2(FullSize);
+            float2 uv = (float2(pixel) + 0.5 + DepthSampleOffset) / float2(FullSize);
             float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
             float4 wp = mul(clip, InverseViewProjection);
             float3 worldPos = wp.xyz / max(wp.w, 1e-6);

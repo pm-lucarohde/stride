@@ -247,6 +247,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         lastFrameIndex = frameIndex;
 
         var isMsaa = depthTexture.IsMultiSampled;
+        var sampleOffset = DepthSampleOffset(depthTexture.MultisampleCount);
         if (timestampPool is not null)
             commandList.WriteTimestamp(timestampPool, timestampBase);
 
@@ -358,6 +359,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             spawn.Parameters.Set(SurfelSpawnBaseKeys.CameraPosition, cameraPosition);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelScreenRadius, Math.Clamp(settings.SurfelScreenRadius, 0.01f, 0.5f));
             spawn.Parameters.Set(SurfelSpawnBaseKeys.ScreenSize, new Int2(width, height));
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.DepthSampleOffset, sampleOffset);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.TileWorldBase, isOrtho ? tileWorldStep : 0.0f);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.TileWorldPerMeter, isOrtho ? 0.0f : tileWorldStep);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelRadialDepth, radialDepth);
@@ -541,6 +543,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.PrevViewMatrix, targets.PrevViewMatrix);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.FullSize, new Int2(width, height));
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterSize, new Int2(qW, qH));
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.DepthSampleOffset, sampleOffset);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.TemporalBlend, useHistory ? 0.25f : 1.0f);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelStates, surfelStates);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridHeaders, gridHeaders);
@@ -603,6 +606,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.ViewMatrix, view);
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullSize, new Int2(width, height));
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterSize, new Int2(qW, qH));
+        upsample.Parameters.Set(SurfelUpsampleBaseKeys.DepthSampleOffset, sampleOffset);
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterIndirectInput, quarterIndirect);
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullIndirectOutput, fullIndirect);
         if (isMsaa)
@@ -734,6 +738,15 @@ internal sealed class SurfelGIPipeline : IDisposable
         parameters.Set(SurfelCommonKeys.MaxGridEntries, (uint)MaxGridEntries);
         parameters.Set(SurfelCommonKeys.SurfelFrameIndex, (uint)frameIndex);
     }
+
+    // Standard Vulkan and D3D12 sample-0 subpixel offset relative to pixel center
+    private static Vector2 DepthSampleOffset(MultisampleCount count) => count switch
+    {
+        MultisampleCount.X2 => new Vector2(0.25f, 0.25f),
+        MultisampleCount.X4 => new Vector2(-0.125f, -0.375f),
+        MultisampleCount.X8 => new Vector2(0.0625f, -0.1875f),
+        _ => Vector2.Zero,
+    };
 
     private static ComputeEffectShader NewCompute(RenderContext context, string name, int x, int y)
         => new(context) { ShaderSourceName = name, ThreadNumbers = new Int3(x, y, 1) };

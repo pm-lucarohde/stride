@@ -12,6 +12,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float4x4 PrevViewMatrix;
         int2 FullSize;
         int2 QuarterSize;
+        // Subpixel offset of the MSAA sample read by LoadFullPixel (zero when non-MSAA)
+        float2 DepthSampleOffset;
         float TemporalBlend;
 
         StructuredBuffer<float4> SurfelStates;
@@ -96,7 +98,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float3 normal = OctahedralDecode(depthAndNormal.yz);
                     // The blur that follows compares view-space normals
                     QuarterNormalOutput[qPixel] = OctahedralEncode(normalize(mul(float4(normal, 0), ViewMatrix).xyz));
-                    float2 uv = (float2(fullPixel) + 0.5) / float2(FullSize);
+                    float2 uv = (float2(fullPixel) + 0.5 + DepthSampleOffset) / float2(FullSize);
                     float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
                     float4 wp = mul(clip, InverseViewProjection);
                     worldPos = wp.xyz / max(wp.w, 1e-6);
