@@ -70,6 +70,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly List<Int2> releasedSizes = [];
     private bool initialized;
     private Vector3 lastGridOrigin;
+    private Vector3 lastCameraPosition;
     private float lastCellSize = 0.5f;
     private int lastFrameIndex;
 
@@ -234,9 +235,11 @@ internal sealed class SurfelGIPipeline : IDisposable
         // A view that only applies (the second stereo eye) reads the grid where the world update placed it
         var cellSize = runWorldUpdate ? Math.Max(settings.SurfelGridCellSize, 0.1f) : lastCellSize;
         var gridOrigin = runWorldUpdate
-            ? new Vector3(MathF.Floor(cameraPosition.X / cellSize) * cellSize, MathF.Floor(cameraPosition.Y / cellSize) * cellSize, MathF.Floor(cameraPosition.Z / cellSize) * cellSize)
+            ? new Vector3(MathF.Round(cameraPosition.X / cellSize) * cellSize, MathF.Round(cameraPosition.Y / cellSize) * cellSize, MathF.Round(cameraPosition.Z / cellSize) * cellSize)
             : lastGridOrigin;
+        var activeCameraPosition = runWorldUpdate ? cameraPosition : lastCameraPosition;
         lastGridOrigin = gridOrigin;
+        lastCameraPosition = activeCameraPosition;
         lastCellSize = cellSize;
         lastFrameIndex = frameIndex;
 
@@ -710,6 +713,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     {
         parameters.Set(SurfelCommonKeys.SurfelGridOrigin, gridOrigin);
         parameters.Set(SurfelCommonKeys.SurfelGridCellSize, cellSize);
+        parameters.Set(SurfelCommonKeys.SurfelCameraPosition, lastCameraPosition);
         parameters.Set(SurfelCommonKeys.MaxSurfels, (uint)MaxSurfels);
         parameters.Set(SurfelCommonKeys.MaxGridEntries, (uint)MaxGridEntries);
         parameters.Set(SurfelCommonKeys.SurfelFrameIndex, (uint)frameIndex);

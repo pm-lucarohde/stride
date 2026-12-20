@@ -59,8 +59,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     worldPos = wp.xyz / max(wp.w, 1e-6);
 
                     float camDist = max(length(worldPos - CameraPosition), 0.25);
-                    // At least a quarter cell: smaller surfels near the camera would fill a cell past what the grid reads
-                    radius = clamp(camDist * SurfelScreenRadius, max(0.05, SurfelGridCellSize * 0.25), 4.0);
+                    // Stay within the grid cell reach limit so newly spawned surfels do not shrink on the next frame
+                    float minRadius = max(0.05, SurfelGridCellSize * 0.25);
+                    float maxRadius = min(max(SurfelReachLimit(worldPos) / 1.5, minRadius), 4.0);
+                    radius = clamp(camDist * SurfelScreenRadius, minRadius, maxRadius);
 
                     float coverage = 0.0;
                     bool cellFull = false;

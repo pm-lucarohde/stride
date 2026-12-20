@@ -31,6 +31,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         float3 SurfelGridOrigin;
         float SurfelGridCellSize;
+        float3 SurfelCameraPosition;
         uint MaxSurfels;
         uint MaxGridEntries;
         uint SurfelFrameIndex;
@@ -74,14 +75,19 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             cMax = min(clamp(int3(floor((rel + r) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own + 1);
         }
 
-        // Largest reach of a surfel: half the smallest edge of the cells around it, so its box spans at most 2 cells
-        // per axis and it enters at most 8 cells, the cells of the corners of that box
+        // Largest reach of a surfel: bounded by the snapped grid cells via continuous camera distance so
+        // moving the grid origin never causes a sudden one-frame radius drop
         float SurfelReachLimit(float3 pos)
         {
-            float3 absRel = abs(pos - SurfelGridOrigin);
-            float major = max(absRel.x, max(absRel.y, absRel.z));
-            float edge = major / (float)(OuterGridDim / 2);
-            return 0.5 * (major - edge < (float)CenterGridHalf * SurfelGridCellSize ? SurfelGridCellSize : edge);
+            float3 absRel = abs(pos - SurfelCameraPosition);
+            float safeMajor = max(max(absRel.x, max(absRel.y, absRel.z)) - 0.5 * SurfelGridCellSize, 0.0);
+            float centerLimit = 0.5 * SurfelGridCellSize;
+            float rampStart = (float)CenterGridHalf * SurfelGridCellSize + SurfelGridCellSize;
+            if (safeMajor <= rampStart)
+                return centerLimit;
+            float outerLimit = 0.5 * safeMajor / (float)(OuterGridDim / 2);
+            float ramp = centerLimit + (safeMajor - rampStart) * 0.125;
+            return min(outerLimit, ramp);
         }
 
         // Grid cell of a surfel's center (corner 0) or of one of the 8 corners of the box of its reach (corners 1 to 8)
