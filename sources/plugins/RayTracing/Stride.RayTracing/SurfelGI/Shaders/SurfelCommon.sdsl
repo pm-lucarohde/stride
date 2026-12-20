@@ -203,6 +203,17 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return weight;
         }
 
+        uint2 PackHalf4(float4 v)
+        {
+            float4 c = clamp(v, 0.0, 65504.0);
+            return uint2(f32tof16(c.x) | (f32tof16(c.y) << 16u), f32tof16(c.z) | (f32tof16(c.w) << 16u));
+        }
+
+        float4 UnpackHalf4(uint2 p)
+        {
+            return float4(f16tof32(p.x), f16tof32(p.x >> 16u), f16tof32(p.y), f16tof32(p.y >> 16u));
+        }
+
         uint HashUint(uint seed)
         {
             seed = (seed ^ 61u) ^ (seed >> 16u);

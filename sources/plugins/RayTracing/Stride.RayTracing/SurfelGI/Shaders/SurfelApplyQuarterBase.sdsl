@@ -17,6 +17,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float TemporalBlend;
 
         StructuredBuffer<float4> SurfelStates;
+        StructuredBuffer<uint2> SurfelSharedInput;
         StructuredBuffer<uint2> GridHeaders;
         StructuredBuffer<uint> GridSurfels;
         Texture2D<float2> SurfelRadialDepth;
@@ -123,15 +124,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             float maxDist = sw0.w * 1.5;
                             if (dot(delta, delta) >= maxDist * maxDist)
                                 continue;
-                            float4 sw2 = SurfelStates[sOff + 2u];
-                            if (sw2.w <= 0.0)
+                            float4 sharedVal = UnpackHalf4(SurfelSharedInput[sIdx]);
+                            if (sharedVal.w <= 0.0)
                                 continue;
                             float4 sw1 = SurfelStates[sOff + 1u];
-                            // Fade young surfels in over their first 64 rays so spawning never pops
-                            float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * saturate(sw2.w / 64.0);
+                            // sharedVal.w carries the 64-ray spawn fade-in so newly spawned surfels never pop
+                            float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * sharedVal.w;
                             if (w > 0.0)
                             {
-                                surfelSum += sw2.rgb * w;
+                                surfelSum += sharedVal.rgb * w;
                                 weightSum += w;
                             }
                         }

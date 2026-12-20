@@ -52,6 +52,7 @@ internal sealed class SurfelGIPipeline : IDisposable
 
     private readonly Buffer surfelStates;
     private readonly Buffer surfelMoments;
+    private readonly Buffer surfelShared;
     private readonly Buffer surfelFreeStack;
     private readonly Buffer surfelAliveList;
     private readonly Buffer surfelCounters;
@@ -92,6 +93,7 @@ internal sealed class SurfelGIPipeline : IDisposable
 
         surfelStates = Buffer.Structured.New<Vector4>(device, MaxSurfels * 4, unorderedAccess: true);
         surfelMoments = Buffer.Structured.New<Vector4>(device, MaxSurfels * 2, unorderedAccess: true);
+        surfelShared = Buffer.Structured.New<Int2>(device, MaxSurfels, unorderedAccess: true);
         surfelFreeStack = Buffer.Structured.New<uint>(device, MaxSurfels, unorderedAccess: true);
         surfelAliveList = Buffer.Structured.New<uint>(device, MaxSurfels, unorderedAccess: true);
         surfelCounters = Buffer.Structured.New<uint>(device, 16, unorderedAccess: true);
@@ -143,7 +145,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     /// <summary>Gets GPU memory usage in bytes split into surfels, spatial grid, rays and indirect diffuse targets.</summary>
     internal (long SurfelsBytes, long GridBytes, long RaysBytes, long IndirectBytes) GetMemoryUsage()
     {
-        long surfelsBytes = surfelStates.SizeInBytes + surfelMoments.SizeInBytes + surfelFreeStack.SizeInBytes
+        long surfelsBytes = surfelStates.SizeInBytes + surfelMoments.SizeInBytes + surfelShared.SizeInBytes + surfelFreeStack.SizeInBytes
             + surfelAliveList.SizeInBytes + surfelCounters.SizeInBytes + surfelIndirectArgs.SizeInBytes
             + TextureBytes(radialDepth) + TextureBytes(rayGuiding);
         long gridBytes = gridHeaders.SizeInBytes + gridCellCounts.SizeInBytes + gridSurfels.SizeInBytes;
@@ -260,11 +262,13 @@ internal sealed class SurfelGIPipeline : IDisposable
                 commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
+                commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.UnorderedAccess);
                 commandList.ResourceBarrierTransition(surfelCounters, BarrierLayout.UnorderedAccess);
                 SetCommon(initEffect.Parameters, gridOrigin, cellSize, frameIndex);
                 initEffect.Parameters.Set(SurfelInitKeys.SurfelStates, surfelStates);
                 initEffect.Parameters.Set(SurfelInitKeys.SurfelMoments, surfelMoments);
+                initEffect.Parameters.Set(SurfelInitKeys.SurfelSharedOutput, surfelShared);
                 initEffect.Parameters.Set(SurfelInitKeys.SurfelFreeStack, surfelFreeStack);
                 initEffect.Parameters.Set(SurfelInitKeys.SurfelCounters, surfelCounters);
                 initEffect.Parameters.Set(SurfelInitKeys.SurfelRadialDepthOutput, radialDepth);
@@ -273,6 +277,7 @@ internal sealed class SurfelGIPipeline : IDisposable
                 initEffect.Draw(context);
                 commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
                 commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
+                commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.ShaderResource);
                 ComputeBarrier(commandList);
                 initialized = true;
             }
@@ -447,6 +452,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             // 9. Inline hardware ray tracing of binned short rays
             commandList.ResourceBarrierTransition(binnedRays, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(rayHits, BarrierLayout.UnorderedAccess);
             ComputeIndirectBarrier(commandList);
             SetCommon(traceEffect.Parameters, gridOrigin, cellSize, frameIndex);
@@ -457,6 +463,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRayLength, Math.Max(settings.SurfelRayLength, 1.0f));
             traceEffect.Parameters.Set(SurfelTraceKeys.SurfelCounters, surfelCounters);
             traceEffect.Parameters.Set(SurfelTraceKeys.SurfelStates, surfelStates);
+            traceEffect.Parameters.Set(SurfelTraceKeys.SurfelSharedInput, surfelShared);
             traceEffect.Parameters.Set(SurfelTraceKeys.GridHeaders, gridHeaders);
             traceEffect.Parameters.Set(SurfelTraceKeys.GridSurfels, gridSurfels);
             traceEffect.Parameters.Set(SurfelTraceKeys.SurfelRadialDepth, radialDepth);
@@ -492,7 +499,9 @@ internal sealed class SurfelGIPipeline : IDisposable
             integrateEffect.IndirectArgumentsOffset = AliveIndirectOffset;
             integrateEffect.Draw(context);
 
-            // 11. Neighbor irradiance sharing
+            // 11. World-space coplanar irradiance sharing into a separate read-only buffer
+            commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.UnorderedAccess);
             commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(rayGuiding, BarrierLayout.ShaderResource);
             ComputeIndirectBarrier(commandList);
@@ -501,8 +510,8 @@ internal sealed class SurfelGIPipeline : IDisposable
             shareEffect.Parameters.Set(SurfelShareKeys.SurfelCounters, surfelCounters);
             shareEffect.Parameters.Set(SurfelShareKeys.GridHeaders, gridHeaders);
             shareEffect.Parameters.Set(SurfelShareKeys.GridSurfels, gridSurfels);
-            shareEffect.Parameters.Set(SurfelShareKeys.SurfelRadialDepth, radialDepth);
             shareEffect.Parameters.Set(SurfelShareKeys.SurfelStates, surfelStates);
+            shareEffect.Parameters.Set(SurfelShareKeys.SurfelSharedOutput, surfelShared);
             shareEffect.IndirectArguments = surfelIndirectArgs;
             shareEffect.IndirectArgumentsOffset = AliveIndirectOffset;
             shareEffect.Draw(context);
@@ -527,6 +536,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         if (!targets.HasHistory)
             commandList.Clear(fullIndirect, default);
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(quarterIndirect, BarrierLayout.UnorderedAccess);
         commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.UnorderedAccess);
@@ -546,6 +556,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.DepthSampleOffset, sampleOffset);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.TemporalBlend, useHistory ? 0.25f : 1.0f);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelStates, surfelStates);
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelSharedInput, surfelShared);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridHeaders, gridHeaders);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridSurfels, gridSurfels);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelRadialDepth, radialDepth);
@@ -710,6 +721,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             denoise.Dispose();
         surfelStates.Dispose();
         surfelMoments.Dispose();
+        surfelShared.Dispose();
         surfelFreeStack.Dispose();
         surfelAliveList.Dispose();
         surfelCounters.Dispose();

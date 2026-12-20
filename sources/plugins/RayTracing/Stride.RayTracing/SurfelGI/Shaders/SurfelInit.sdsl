@@ -8,6 +8,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
     {
         RWStructuredBuffer<float4> SurfelStates;
         RWStructuredBuffer<float4> SurfelMoments;
+        RWStructuredBuffer<uint2> SurfelSharedOutput;
         RWStructuredBuffer<uint> SurfelFreeStack;
         RWStructuredBuffer<uint> SurfelCounters;
         RWTexture2D<float2> SurfelRadialDepthOutput;
@@ -37,6 +38,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint m = idx * 2u;
             SurfelMoments[m] = 0;
             SurfelMoments[m + 1u] = 0;
+            SurfelSharedOutput[idx] = uint2(0, 0);
 
             int2 dOrigin = SurfelTileOrigin(idx, RadialDepthSize);
             for (int dy = 0; dy < RadialDepthSize; dy++)
