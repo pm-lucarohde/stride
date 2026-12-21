@@ -35,12 +35,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 normal = SurfelStates[s + 1u].xyz;
 
             float selfW = saturate(w2.w / 48.0);
+            float selfL = dot(w2.rgb, float3(0.2126, 0.7152, 0.0722));
             float3 sum = w2.rgb * selfW;
             float weightSum = selfW;
 
-            float shareRadius = min(max(radius * 3.2, SurfelGridCellSize * 1.2), 0.75);
+            float shareRadius = min(max(radius * 2.8, SurfelGridCellSize * 1.1), 0.68);
             float shareRadiusSq = shareRadius * shareRadius;
-            float maxPlane = max(radius * 0.25, 0.04);
+            float maxPlane = min(max(radius * 0.15, 0.03), 0.08);
 
             float3 rel = pos - SurfelGridOrigin;
             float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
@@ -80,7 +81,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             continue;
                         float4 ow1 = SurfelStates[oOff + 1u];
                         float nd = dot(normal, ow1.xyz);
-                        if (nd < 0.88)
+                        if (nd < 0.82)
                             continue;
                         float3 avgNormal = normalize(normal + ow1.xyz);
                         if (abs(dot(delta, avgNormal)) > maxPlane)
@@ -89,7 +90,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float t = saturate(1.0 - sqrt(distSq) / shareRadius);
                         float nd2 = nd * nd;
                         float nd4 = nd2 * nd2;
-                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 48.0);
+                        float otherL = dot(ow2.rgb, float3(0.2126, 0.7152, 0.0722));
+                        float contrast = abs(otherL - selfL) / max(selfL + otherL, 0.50);
+                        float conf = saturate(min(w2.w, ow2.w) / 32.0);
+                        float wContrast = exp2(-contrast * contrast * (0.5 * conf));
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * wContrast * saturate(ow2.w / 48.0);
                         sum += ow2.rgb * w;
                         weightSum += w;
                     }
@@ -98,7 +103,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             else
             {
                 // Outer-grid surfels span up to 5 tangent-plane cells so grid-origin snaps do not pop sharing
-                float outerShareRadius = clamp(radius * 1.25, 0.75, 1.8);
+                float outerShareRadius = clamp(radius * 1.0, 0.55, 1.15);
                 float outerShareRadiusSq = outerShareRadius * outerShareRadius;
                 float3 tangent, bitangent;
                 BuildTangentBasis(normal, tangent, bitangent);
@@ -144,7 +149,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             continue;
                         float4 ow1 = SurfelStates[oOff + 1u];
                         float nd = dot(normal, ow1.xyz);
-                        if (nd < 0.88)
+                        if (nd < 0.82)
                             continue;
                         float3 avgNormal = normalize(normal + ow1.xyz);
                         if (abs(dot(delta, avgNormal)) > maxPlane)
@@ -153,7 +158,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float t = saturate(1.0 - sqrt(distSq) / outerShareRadius);
                         float nd2 = nd * nd;
                         float nd4 = nd2 * nd2;
-                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 48.0);
+                        float otherL = dot(ow2.rgb, float3(0.2126, 0.7152, 0.0722));
+                        float contrast = abs(otherL - selfL) / max(selfL + otherL, 0.50);
+                        float conf = saturate(min(w2.w, ow2.w) / 32.0);
+                        float wContrast = exp2(-contrast * contrast * (0.5 * conf));
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * wContrast * saturate(ow2.w / 48.0);
                         sum += ow2.rgb * w;
                         weightSum += w;
                     }
