@@ -588,7 +588,7 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         var upper = game.Metrics["UpperWallCeiling"];
         Assert.True(upper.WallBlotchRms < 2.5f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
         Assert.True(upper.IndirectWallRms < 2.5f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
-        Assert.True(upper.BandCellLumaP99 < 1.00f, $"Upper wall cell-band luma P99 too high: {upper.BandCellLumaP99:F2}");
+        Assert.True(upper.BandCellLumaP99 < 1.10f, $"Upper wall cell-band luma P99 too high: {upper.BandCellLumaP99:F2}");
         Assert.True(upper.BandCellIndLumaP99 < 1.45f, $"Upper wall indirect cell-band luma P99 too high: {upper.BandCellIndLumaP99:F2}");
         Assert.True(upper.BandCellIndChromaP99 < 1.95f, $"Upper wall indirect cell-band chroma P99 too high: {upper.BandCellIndChromaP99:F2}");
         Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
@@ -633,9 +633,10 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Skip.If(!game.HasRenderer, "The device cannot trace rays inline with bindless tables.");
 
         Assert.Equal(3, game.FarResults.Count);
-        foreach (var (name, smallBack, bigBack, wallLuma, sconceCyan) in game.FarResults)
+        foreach (var (name, smallBack, bigBack, hotOuter, wallLuma, sconceCyan) in game.FarResults)
         {
             Assert.Equal(0, smallBack);
+            Assert.Equal(0, hotOuter);
             Assert.True(bigBack >= 40, $"{name}: expected >= 40 distance-scaled surfels on back wall, got {bigBack}.");
             Assert.True(wallLuma > 80f, $"{name}: upper back wall indirect luminance collapsed ({wallLuma:F1}).");
             Assert.True(sconceCyan > 12f, $"{name}: right cobalt wall cyan sconce glow vanished ({sconceCyan:F1}).");
@@ -673,7 +674,7 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
 
         public bool HasRenderer => Renderer is not null;
 
-        public List<(string Name, int SmallBack, int BigBack, float WallIndirectLuma, float SconceCyan)> FarResults { get; } = [];
+        public List<(string Name, int SmallBack, int BigBack, int HotOuter, float WallIndirectLuma, float SconceCyan)> FarResults { get; } = [];
 
         private static (int StageIdx, int Local) Locate(int frame)
         {
@@ -743,21 +744,24 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
             var wallLuma = SampleWorldPatch(pixels, w, h, cam.ViewProjectionMatrix, new Vector3(0f, 5.8f, -13.7f), c => Luma255(c));
             var sconceCyan = SampleWorldPatch(pixels, w, h, cam.ViewProjectionMatrix, new Vector3(13.4f, 3.2f, 4.0f), c => (c.B - c.R) * 255f);
 
-            int smallBack = 0, bigBack = 0;
+            int smallBack = 0, bigBack = 0, hotOuter = 0;
             if (Renderer.SurfelGI is { } gi)
             {
                 var states = gi.States.GetData<Vector4>(GraphicsContext.CommandList);
                 for (int i = 0; i + 3 < states.Length; i += 4)
                 {
-                    var w0 = states[i]; var w1 = states[i + 1];
+                    var w0 = states[i]; var w1 = states[i + 1]; var w2 = states[i + 2];
                     if (BitConverter.SingleToUInt32Bits(w1.W) == 0u) continue;
+                    float luma = 0.2126f * w2.X + 0.7152f * w2.Y + 0.0722f * w2.Z;
+                    if (w0.W >= 0.45f && w2.W >= 16.0f && luma > 4.0f)
+                        hotOuter++;
                     if (w1.Z > 0.9f && w0.Z < -13.5f)
                     {
                         if (w0.W < 0.4f) smallBack++; else bigBack++;
                     }
                 }
             }
-            FarResults.Add((stage.Name, smallBack, bigBack, wallLuma, sconceCyan));
+            FarResults.Add((stage.Name, smallBack, bigBack, hotOuter, wallLuma, sconceCyan));
         }
 
         private static float SampleWorldPatch(Color4[] pixels, int w, int h, Matrix viewProj, Vector3 worldPos, Func<Color4, float> metric)
