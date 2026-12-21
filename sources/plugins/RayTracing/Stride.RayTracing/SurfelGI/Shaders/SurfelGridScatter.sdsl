@@ -21,7 +21,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint offset = GridHeaders[cell].x;
             if (isOwnCell)
             {
-                if (ownTotal >= 0x8000u && SkipInFullCell(surfelIndex, ownTotal, 512u, 13u))
+                // Deterministically thin overflowing own-cell lists below CellScanLimit so atomic scatter never drops random surfels
+                if (ownTotal > CellReadLimit && SkipInFullCell(surfelIndex, ownTotal, CellReadLimit, 13u))
                     return;
                 uint prev;
                 InterlockedAdd(GridHeaders[cell].y, 0x10000u, prev);
