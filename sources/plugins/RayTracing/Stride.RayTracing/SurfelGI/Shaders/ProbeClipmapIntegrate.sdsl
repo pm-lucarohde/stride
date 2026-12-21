@@ -109,15 +109,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     irradiance = irradiance / irradianceWeight + emissiveIrr;
                     float3 previous = ProbeIrradianceOutput[irradianceTexel].rgb;
-                    // A settled probe caps upward luminance spikes without shifting hue or amplifying near-zero dark samples
-                    if (updates >= 8 && hysteresis > 0.0)
-                    {
-                        float prevLuma = dot(previous, float3(0.2126, 0.7152, 0.0722));
-                        float currLuma = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
-                        float maxLuma = prevLuma * 1.5 + 0.05;
-                        if (currLuma > maxLuma)
-                            irradiance *= maxLuma / currLuma;
-                    }
+                    // Cap luminance spikes so neither fresh nor settled probes lock fireflies under 0.97 hysteresis
+                    float currLuma = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
+                    float maxLuma = (updates >= 8 && hysteresis > 0.0)
+                        ? (dot(previous, float3(0.2126, 0.7152, 0.0722)) * 1.5 + 0.05)
+                        : 12.0;
+                    if (currLuma > maxLuma)
+                        irradiance *= maxLuma / currLuma;
                     float3 blended = fresh ? irradiance : lerp(irradiance, previous, hysteresis);
                     ProbeIrradianceOutput[irradianceTexel] = float4(blended, 1);
                 }

@@ -120,7 +120,7 @@ namespace Stride.Rendering.RayTracing
             // Smooth window attenuation matching Stride's inverse-square point/spot falloff
             float ratio2 = distSq * w1.w;
             float window = saturate(1.0 - ratio2 * ratio2);
-            float atten = (window * window) / max(distSq, 0.01);
+            float atten = (window * window) / max(distSq, 0.09);
 
             if (w2.w > -1.5)
             {
@@ -189,7 +189,7 @@ namespace Stride.Rendering.RayTracing
 
                 if (chosenIdx >= 0 && chosenPdf > 0.0)
                 {
-                    float scale = (weightSum / chosenPdf) * ((float)LocalLightCount / (float)candidates);
+                    float scale = min((weightSum / chosenPdf) * ((float)LocalLightCount / (float)candidates), 16.0);
                     if (IsVisible(position + normal * bias, chosenDir, max(chosenDist - bias, 0.01)))
                         lighting += chosenContrib * scale;
                 }

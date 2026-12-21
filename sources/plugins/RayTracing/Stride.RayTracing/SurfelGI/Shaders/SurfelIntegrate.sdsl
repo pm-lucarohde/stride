@@ -82,12 +82,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             float3 batchIrradiance = 0;
             float maxLuma = SurfelMoments[idx * 2u + 1u].w;
-            // Cap single bright rays against the mean (with a 0.25 floor so dark surfels can detect new lights),
+            // Cap single bright rays against the mean (with a 0.50 floor so dark surfels can detect new lights),
             // or against the leave-one-out batch mean for young surfels with enough valid rays
             float priorLuma = dot(w2.rgb, float3(0.2126, 0.7152, 0.0722));
-            float clampLuma = (fresh && priorLuma <= 0.0) ? 1e6 : max(16.0 * priorLuma, 0.25);
+            float clampLuma = (fresh && priorLuma <= 0.0) ? 1e6 : max(8.0 * priorLuma, 0.50);
             if ((fresh || w2.w < 32.0) && validRays >= 4u)
-                clampLuma = max(8.0 * (lumaSum - lumaMax) / (float)(validRays - 1u), 0.25);
+                clampLuma = max(8.0 * (lumaSum - lumaMax) / (float)(validRays - 1u), 0.50);
 
             for (uint r = 0u; r < rayCount; r++)
             {
@@ -133,7 +133,18 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
                 float3 emissiveIrr = SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, emSeed, draws);
                 if (all(isfinite(emissiveIrr)))
-                    batchIrradiance += max(emissiveIrr, 0.0);
+                {
+                    emissiveIrr = max(emissiveIrr, 0.0);
+                    // Cap single-draw emissive NEE outliers on settled surfels so curved surfaces do not latch bright blotches
+                    if (!fresh && w2.w >= 32.0)
+                    {
+                        float emLuma = dot(emissiveIrr, float3(0.2126, 0.7152, 0.0722));
+                        float emCap = max(8.0 * priorLuma, 2.0);
+                        if (emLuma > emCap)
+                            emissiveIrr *= emCap / emLuma;
+                    }
+                    batchIrradiance += emissiveIrr;
+                }
             }
 
             // Adaptive moving average: fast response to lighting changes, smooth when steady
