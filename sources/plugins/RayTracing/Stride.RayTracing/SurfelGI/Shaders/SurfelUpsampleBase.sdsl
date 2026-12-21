@@ -82,6 +82,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         nearestDiff = depthDiff;
                         nearestIrr = qVal.rgb;
                     }
+                    // Reject foreground/background neighbors across depth discontinuities so silhouettes never bleed
+                    if (depthDiff > 0.12)
+                        continue;
 
                     float d = depthDiff * 16.0;
                     float wDepth = 1.0 / (1.0 + d * d);
