@@ -21,6 +21,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         StructuredBuffer<uint> GridCellCounts;
         StructuredBuffer<uint> GridSurfels;
         StructuredBuffer<uint> SurfelFreeStack;
+        StructuredBuffer<uint2> SurfelSharedInput;
         RWStructuredBuffer<float4> SurfelStates;
         RWStructuredBuffer<float4> SurfelMoments;
         RWStructuredBuffer<uint> SurfelAliveList;
@@ -92,11 +93,20 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             if (w > 0.0)
                             {
                                 coverage += w;
-                                float4 sw2 = SurfelStates[sOff + 2u];
-                                if (sw2.w > 0.0)
+                                float4 sharedVal = UnpackHalf4(SurfelSharedInput[sIdx]);
+                                if (sharedVal.w > 0.0)
                                 {
-                                    priorSum += sw2.rgb * w;
-                                    priorWeight += w;
+                                    priorSum += sharedVal.rgb * (w * sharedVal.w);
+                                    priorWeight += w * sharedVal.w;
+                                }
+                                else
+                                {
+                                    float4 sw2 = SurfelStates[sOff + 2u];
+                                    if (sw2.w > 0.0)
+                                    {
+                                        priorSum += sw2.rgb * w;
+                                        priorWeight += w;
+                                    }
                                 }
                                 // Guard write with read check to avoid cache-line thrashing across threads
                                 if ((localIdx == 0u || w > 0.25) && asuint(SurfelStates[sOff + 3u].x) != SurfelFrameIndex)
@@ -148,13 +158,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 uint s = newIdx * 4u;
                 SurfelStates[s] = float4(worldPos, radius);
                 SurfelStates[s + 1u] = float4(normal, asfloat(transformId));
-                // The light of the surfels around, or of the probes, is where the new surfel starts from
-                float3 prior = priorWeight > 0.05 ? priorSum / priorWeight : SampleProbeIrradiance(worldPos, normal);
+                // The shared light of nearby surfels (preferred) or the probes seeds the new surfel
+                bool hasSurfelPrior = priorWeight > 0.05;
+                float3 prior = hasSurfelPrior ? priorSum / priorWeight : SampleProbeIrradiance(worldPos, normal);
                 SurfelStates[s + 2u] = float4(prior, 0);
-                // Fresh surfel requests 16 rays right away
+                // Fresh surfel requests 16 rays right away; Moments.w flags probe-only priors (1.0) vs surfel priors (0.0)
                 SurfelStates[s + 3u] = float4(asfloat(SurfelFrameIndex), 0, 0, asfloat(16u));
                 uint m = newIdx * 2u;
-                SurfelMoments[m] = float4(0, 0, 0, 1.0);
+                SurfelMoments[m] = float4(0, 0, 0, hasSurfelPrior ? 0.0 : 1.0);
                 SurfelMoments[m + 1u] = float4(0, 0, 0, 0.0);
 
                 uint aliveSlot;

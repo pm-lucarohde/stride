@@ -354,6 +354,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelFreeStack, BarrierLayout.ShaderResource);
+            commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
             commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.UnorderedAccess);
             commandList.ResourceBarrierTransition(surfelMoments, BarrierLayout.UnorderedAccess);
@@ -378,6 +379,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridCellCounts, gridCellCounts);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.GridSurfels, gridSurfels);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelFreeStack, surfelFreeStack);
+            spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelSharedInput, surfelShared);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelStates, surfelStates);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelMoments, surfelMoments);
             spawn.Parameters.Set(SurfelSpawnBaseKeys.SurfelAliveList, surfelAliveList);

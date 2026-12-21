@@ -128,7 +128,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             if (sharedVal.w <= 0.0)
                                 continue;
                             float4 sw1 = SurfelStates[sOff + 1u];
-                            // sharedVal.w carries the 16-ray spawn fade-in so newly spawned surfels never pop
+                            // sharedVal.w carries the spawn fade-in so newly spawned surfels never pop
                             float w = EvaluateSurfelWeight(worldPos, normal, sw0.xyz, sw0.w, sw1.xyz, sIdx, SurfelRadialDepth) * sharedVal.w;
                             if (w > 0.0)
                             {

@@ -148,13 +148,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             if (fresh)
             {
-                // The light the surfel started from counts as 32 rays so a new surfel does not pop on spawn
-                float priorRays = any(w2.rgb > 0.0) ? 32.0 : 0.0;
+                // Surfel-seeded priors carry 96 virtual rays for pop-free handoff; probe-only priors converge quickly (8 rays)
+                bool fromSurfels = m0.w < 0.5 && any(w2.rgb > 0.0);
+                float priorRays = fromSurfels ? 96.0 : (any(w2.rgb > 0.0) ? 8.0 : 0.0);
                 mean = (w2.rgb * priorRays + batchIrradiance * (float)validRays) / (priorRays + (float)validRays);
                 shortMean = mean;
-                variance = 0;
-                inconsistency = priorRays > 0.0 ? 0.0 : 1.0;
-                sampleCount = (float)validRays;
+                float3 initDiff = batchIrradiance - mean;
+                variance = initDiff * initDiff;
+                inconsistency = fromSurfels ? 0.0 : 0.5;
+                sampleCount = priorRays + (float)validRays;
             }
             else
             {

@@ -34,7 +34,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float radius = w0.w;
             float3 normal = SurfelStates[s + 1u].xyz;
 
-            float selfW = saturate(w2.w / 16.0);
+            float selfW = saturate(w2.w / 48.0);
             float3 sum = w2.rgb * selfW;
             float weightSum = selfW;
 
@@ -95,7 +95,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float t = saturate(1.0 - sqrt(distSq) / shareRadius);
                         float nd2 = nd * nd;
                         float nd4 = nd2 * nd2;
-                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 16.0);
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 48.0);
                         sum += ow2.rgb * w;
                         weightSum += w;
                     }
@@ -103,15 +103,35 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
             else
             {
-                // Outer-grid surfels are spaced farther apart, so scale share reach moderately with radius
+                // Outer-grid surfels span up to 5 tangent-plane cells so grid-origin snaps do not pop sharing
                 float outerShareRadius = clamp(radius * 1.25, 0.75, 1.8);
                 float outerShareRadiusSq = outerShareRadius * outerShareRadius;
-                int cell = WorldToGridCell(pos);
-                if (cell >= 0)
+                float3 tangent, bitangent;
+                BuildTangentBasis(normal, tangent, bitangent);
+                float probeStep = outerShareRadius * 0.7;
+                int outerCells[5];
+                outerCells[0] = WorldToGridCell(pos);
+                outerCells[1] = WorldToGridCell(pos + tangent * probeStep);
+                outerCells[2] = WorldToGridCell(pos - tangent * probeStep);
+                outerCells[3] = WorldToGridCell(pos + bitangent * probeStep);
+                outerCells[4] = WorldToGridCell(pos - bitangent * probeStep);
+
+                for (int ci = 0; ci < 5; ci++)
                 {
+                    int cell = outerCells[ci];
+                    if (cell < 0)
+                        continue;
+                    bool dup = false;
+                    for (int prev = 0; prev < ci; prev++)
+                    {
+                        if (outerCells[prev] == cell)
+                            dup = true;
+                    }
+                    if (dup)
+                        continue;
                     uint2 header = GridHeaders[cell];
                     uint count = min(header.y, CellScanLimit);
-                    uint step = max(count / 24u, 1u);
+                    uint step = max(count / 18u, 1u);
                     for (uint i = 0u; i < count; i += step)
                     {
                         uint slot = header.x + i;
@@ -125,6 +145,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float3 delta = ow0.xyz - pos;
                         float distSq = dot(delta, delta);
                         if (distSq >= outerShareRadiusSq)
+                            continue;
+                        if (WorldToGridCell(ow0.xyz) != cell)
                             continue;
                         float4 ow2 = SurfelStates[oOff + 2u];
                         if (ow2.w <= 0.0)
@@ -140,7 +162,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float t = saturate(1.0 - sqrt(distSq) / outerShareRadius);
                         float nd2 = nd * nd;
                         float nd4 = nd2 * nd2;
-                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 16.0);
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 48.0);
                         sum += ow2.rgb * w;
                         weightSum += w;
                     }
@@ -148,7 +170,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             float3 sharedIrr = weightSum > 1e-4 ? (sum / weightSum) : w2.rgb;
-            SurfelSharedOutput[idx] = PackHalf4(float4(sharedIrr, saturate(w2.w / 16.0)));
+            SurfelSharedOutput[idx] = PackHalf4(float4(sharedIrr, saturate(w2.w / 48.0)));
         }
     };
 }
