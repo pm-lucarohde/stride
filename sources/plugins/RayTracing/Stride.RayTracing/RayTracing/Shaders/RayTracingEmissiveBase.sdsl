@@ -139,7 +139,7 @@ namespace Stride.Rendering.RayTracing
             return hemiPdf / (hemiPdf + neePdf);
         }
 
-        /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 16 candidates per draw.</summary>
+        /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 24 candidates per draw.</summary>
         float3 SampleSurfelEmissive(float3 origin, float3 normal, float radius, float maxDist, uint seed, int draws)
         {
             if (EmissiveLightCount <= 0)
@@ -156,9 +156,9 @@ namespace Stride.Rendering.RayTracing
                 float3 winnerDir = 0;
                 float winnerDist = 0.0;
 
-                for (int c = 0; c < 16; c++)
+                for (int c = 0; c < 24; c++)
                 {
-                    uint lightIdx = PickEmissiveLight(((float)c + EmissiveRand01(rng)) * (1.0 / 16.0));
+                    uint lightIdx = PickEmissiveLight(((float)c + EmissiveRand01(rng)) * (1.0 / 24.0));
                     float3 emPos, emNormal, emissive;
                     bool twoSided;
                     float areaPdf;
@@ -178,10 +178,11 @@ namespace Stride.Rendering.RayTracing
                     if (cosEmitter <= 1e-4)
                         continue;
 
-                    // w_mis * (cosSurface * cosEmitter / (Pi * distSq)) / areaPdf = (cosSurface / Pi) / (neePdf + hemiPdf)
+                    // Energy-conserving disc-area regularization prevents near-fixture spikes and lumpy halos
                     float neePdf = areaPdf * distSq / cosEmitter;
                     float hemiPdf = max(cosSurface, 0.01) / EmissivePi;
-                    float emitterShare = saturate(dist / clamp(radius, 0.01, 0.25));
+                    float rReg = clamp(radius * 0.75, 0.24, 0.36);
+                    float emitterShare = distSq / (distSq + rReg * rReg);
                     float3 contrib = emissive * (emitterShare * (cosSurface / EmissivePi) / (neePdf + hemiPdf));
                     float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                     if (!(w > 0.0))
@@ -200,7 +201,7 @@ namespace Stride.Rendering.RayTracing
                 {
                     float shadowDist = max(winnerDist - clamp(0.001 * winnerDist, 0.002, 0.05), 0.001);
                     if (IsVisible(origin, winnerDir, shadowDist))
-                        total += winnerContrib * ((weightSum / 16.0) / winnerWeight);
+                        total += winnerContrib * ((weightSum / 24.0) / winnerWeight);
                 }
             }
             return total / (float)max(draws, 1);
@@ -241,9 +242,9 @@ namespace Stride.Rendering.RayTracing
                 if (cosEmitter <= 1e-4)
                     continue;
 
-                // Omnidirectional flux factor: dampen sub-0.5 m singularities so probes near fixtures do not spike
+                // Omnidirectional flux factor: quadratic near-field damping keeps probes near fixtures from spiking
                 float neePdf = areaPdf * distSq / cosEmitter;
-                float nearDamp = saturate(dist / 0.5);
+                float nearDamp = distSq / (distSq + 0.25);
                 float3 contrib = emissive * (nearDamp / (EmissivePi * (neePdf + hemiPdf)));
                 float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                 if (!(w > 0.0))
