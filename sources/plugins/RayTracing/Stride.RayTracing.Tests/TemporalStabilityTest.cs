@@ -10,6 +10,7 @@ using Stride.Engine;
 using Stride.Engine.Processors;
 using Stride.Games;
 using Stride.Graphics;
+using Stride.Rendering.Images;
 using Stride.Rendering.Lights;
 using Stride.Rendering.RayTracing.SurfelGI;
 using Xunit;
@@ -257,5 +258,142 @@ public class TemporalStabilityTest : RayTracingGameTestBase
         var withoutGITraced = game.Results["MovingGIOffTracedShadows"].MeanSecondDifference;
         Assert.True(game.Results["MovingGIOnTracedShadows"].MeanSecondDifference < withoutGITraced * 1.15f,
             "MovingGIOnTracedShadows flickers more than the same view without GI.");
+    }
+
+    [SkippableFact]
+    public void LampHalosDoNotFlickerInStillScene()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "Lamp halo stability test runs only when STRIDE_TESTS_GPU is set.");
+        var game = new LampHaloFlickerGame();
+        RunGameTest(game);
+        Skip.If(!game.HasRenderer, "The device cannot trace rays inline with bindless tables.");
+
+        Assert.Equal(2, game.PoseResults.Count);
+        foreach (var (name, maxStep, p99Step, peakHalo) in game.PoseResults)
+        {
+            Console.WriteLine($"{name}: maxStep={maxStep:F2}, p99Step={p99Step:F2}, peakHalo={peakHalo:F1}");
+            Assert.True(peakHalo > 90f, $"{name}: expected a bright emissive halo in view, got peak={peakHalo:F1}.");
+            Assert.True(maxStep < 5.0f, $"{name}: emissive halo flickered (maxStep={maxStep:F2}, p99Step={p99Step:F2}).");
+            Assert.True(p99Step < 2.0f, $"{name}: emissive halo P99 frame-to-frame step too high ({p99Step:F2}).");
+        }
+    }
+
+    // Measures frame-to-frame luminance steps on settled wall-sconce and ceiling-strip halos under 4x MSAA
+    private sealed class LampHaloFlickerGame : RayTracingGameTestBase
+    {
+        private const int PoseSettle = 80;
+        private const int PoseMeasure = 16;
+        private static readonly (string Name, Vector3 Pos, float Yaw, float Pitch)[] Poses =
+        [
+            ("WallSconce", new Vector3(-10.5f, 3.3f, -1.2f), 0.95f, -0.02f),
+            ("CeilingLamps", new Vector3(-1.5f, 5.2f, -5.8f), -0.25f, 0.45f),
+        ];
+
+        private RealisticScene? content;
+        private Entity? cameraEntity;
+        private readonly float[][] frames = new float[PoseMeasure][];
+
+        public LampHaloFlickerGame()
+        {
+            GraphicsDeviceManager.PreferredBackBufferWidth = 1280;
+            GraphicsDeviceManager.PreferredBackBufferHeight = 720;
+            GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
+        }
+
+        protected override bool UsesPostEffects => true;
+
+        protected override int CheckedFrame => Poses.Length * (PoseSettle + PoseMeasure) + 1;
+
+        public bool HasRenderer => Renderer is not null;
+
+        public List<(string Name, float MaxStep, float P99Step, float PeakHalo)> PoseResults { get; } = [];
+
+        protected override void SetUpScene()
+        {
+            Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
+            Renderer.MSAALevel = MultisampleCount.X4;
+            Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
+            content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
+            content.Animate(0);
+            TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+            if ((Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>() is { } toneMap)
+            {
+                toneMap.AutoExposure = false;
+                toneMap.AutoKeyValue = false;
+                toneMap.Exposure = -1.5f;
+            }
+            cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
+            var camera = cameraEntity.Get<CameraComponent>();
+            camera.Projection = CameraProjectionMode.Perspective;
+            camera.VerticalFieldOfView = 60;
+            camera.NearClipPlane = 0.1f;
+            camera.FarClipPlane = 120;
+        }
+
+        protected override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            int poseIdx = Math.Min(FrameGameSystem.CurrentFrame / (PoseSettle + PoseMeasure), Poses.Length - 1);
+            var pose = Poses[poseIdx];
+            cameraEntity.Transform.Position = pose.Pos;
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(pose.Yaw, pose.Pitch, 0);
+            Renderer.DebugView = RayTracingDebugView.None;
+        }
+
+        protected override void Draw(GameTime gameTime)
+        {
+            base.Draw(gameTime);
+            if (Renderer is null)
+                return;
+            int stride = PoseSettle + PoseMeasure;
+            int poseIdx = FrameGameSystem.CurrentFrame / stride;
+            int local = FrameGameSystem.CurrentFrame % stride;
+            if (poseIdx >= Poses.Length || local < PoseSettle)
+                return;
+
+            using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+            var swap = image.Description.Format is PixelFormat.B8G8R8A8_UNorm or PixelFormat.B8G8R8A8_UNorm_SRgb;
+            var pixels = image.PixelBuffer[0].GetPixels<Color>().Select(c => (swap ? new Color(c.B, c.G, c.R, c.A) : c).ToColor4()).ToArray();
+            int w = image.Description.Width, h = image.Description.Height;
+            int x0 = w * 25 / 100, x1 = w * 75 / 100, y0 = h * 20 / 100, y1 = h * 80 / 100;
+            int rw = (x1 - x0) / 2, rh = (y1 - y0) / 2;
+            var luma = new float[rw * rh];
+            for (int y = 0; y < rh; y++)
+                for (int x = 0; x < rw; x++)
+                {
+                    var c = pixels[(y0 + y * 2) * w + (x0 + x * 2)];
+                    luma[y * rw + x] = (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) * 255f;
+                }
+            int slot = local - PoseSettle;
+            frames[slot] = luma;
+            if (slot != PoseMeasure - 1)
+                return;
+
+            float maxStep = 0f, peakHalo = 0f;
+            var perPix = new List<float>(luma.Length);
+            for (int i = 0; i < luma.Length; i++)
+            {
+                float m = 0f;
+                bool anyUnclipped = false;
+                for (int t = 1; t < PoseMeasure; t++)
+                {
+                    float a = frames[t][i], b = frames[t - 1][i];
+                    if (a > 235f || b > 235f)
+                        continue;
+                    anyUnclipped = true;
+                    if (a > peakHalo) peakHalo = a;
+                    m = MathF.Max(m, MathF.Abs(a - b));
+                }
+                if (!anyUnclipped)
+                    continue;
+                perPix.Add(m);
+                if (m > maxStep) maxStep = m;
+            }
+            perPix.Sort();
+            float p99 = perPix.Count > 0 ? perPix[(int)(perPix.Count * 0.99)] : 99f;
+            PoseResults.Add((Poses[poseIdx].Name, maxStep, p99, peakHalo));
+        }
     }
 }
