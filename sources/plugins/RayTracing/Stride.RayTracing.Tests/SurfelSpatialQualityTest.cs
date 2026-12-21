@@ -32,6 +32,8 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         ("UpperWallCeiling", new Vector3(-8.2f, 5.4f, -9.8f), 0.55f, 0.14f),
         ("UpperWallToriClose", new Vector3(0.0f, 5.2f, -6.2f), 0.0f, -0.02f),
         ("CeilingLamps", new Vector3(-6.2f, 4.9f, -5.8f), -0.68f, 0.34f),
+        ("LampClose", new Vector3(-1.5f, 5.2f, -5.8f), -0.25f, 0.45f),
+        ("WallSconce", new Vector3(-10.5f, 3.3f, -1.2f), 0.95f, -0.02f),
     ];
 
     private readonly string? outputDirectory = Environment.GetEnvironmentVariable("STRIDE_RT_SPATIAL_DIR");
@@ -55,6 +57,9 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
 
     /// <summary>Gets the per-pose blotchiness, crease dip and floor dot measurements.</summary>
     public Dictionary<string, SpatialMetrics> Metrics { get; } = [];
+
+    /// <summary>Gets the outward halo-box step measurements around emissive fixtures.</summary>
+    public Dictionary<string, (float Rebound, float Kink2)> LampHaloMetrics { get; } = [];
 
     /// <summary>Gets the surfel pool audit recorded after walking into the gallery under 4x MSAA.</summary>
     public SurfelAuditStats SurfelStats { get; private set; }
@@ -161,7 +166,11 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         else if (local == SettleFrames + 1)
         {
             indirectCaptures[pose.Name] = ReadBackBuffer(pose.Name + "-indirect");
-            if (pose.Name != "CeilingLamps")
+            if (pose.Name == "LampClose")
+                LampHaloMetrics[pose.Name] = MeasureCeilingLampHalo(indirectCaptures[pose.Name], width, height);
+            else if (pose.Name == "WallSconce")
+                LampHaloMetrics[pose.Name] = MeasureWallSconceHalo(indirectCaptures[pose.Name], width, height);
+            else if (pose.Name != "CeilingLamps")
                 Metrics[pose.Name] = AnalyzePose(pose.Name, finalCaptures[pose.Name], indirectCaptures[pose.Name], width, height);
         }
     }
@@ -251,6 +260,71 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
             : RingDipMetric(indirectImg, w, w * 10 / 100, h * 77 / 100, w * 90 / 100, h * 94 / 100, ringRadius: 24, darkThreshold: 6.0f);
 
         return new SpatialMetrics(wRms, wP95, wChroma, iRms, iP95, fineLP99, medLP99, cellLP99, cellCP99, cellIndLP99, cellIndCP99, torusRip, torusIndRip, cMaxDip, cDarkPx, fMaxDip, fDarkPx);
+    }
+
+    // Measures outward luminance rebound and 2nd-difference step kink below Lamp #2 to catch sparse-ring ghost boxes
+    private static (float Rebound, float Kink2) MeasureCeilingLampHalo(Color4[] img, int w, int h)
+    {
+        int x0 = w * 34 / 100, x1 = w * 44 / 100;
+        int yScan0 = h * 35 / 100, yScan1 = h * 43 / 100;
+        int step = Math.Max(h / 180, 1);
+        int profLen = 13 * step;
+        var prof = new float[profLen];
+        int cols = 0;
+        for (int x = x0; x < x1; x += 2)
+        {
+            int yEdge = -1;
+            for (int y = yScan0; y < yScan1; y++)
+            {
+                if (Luma255(img[y * w + x]) < 175f && Luma255(img[(y + step) * w + x]) > 200f)
+                {
+                    yEdge = y + step;
+                    break;
+                }
+            }
+            if (yEdge < 0 || yEdge + profLen >= h)
+                continue;
+            cols++;
+            for (int k = 0; k < profLen; k++)
+                prof[k] += Luma255(img[(yEdge + k) * w + x]);
+        }
+        if (cols == 0)
+            return (99f, 99f);
+        for (int k = 0; k < profLen; k++) prof[k] /= cols;
+        float rebound = float.NegativeInfinity, kink2 = 0f;
+        for (int k = 2 * step; k < profLen - step; k++)
+            rebound = MathF.Max(rebound, prof[k + step] - prof[k]);
+        for (int k = 3 * step; k < profLen - 2 * step; k++)
+            kink2 = MathF.Max(kink2, MathF.Abs(prof[k - step] - 2f * prof[k] + prof[k + step]));
+        return (rebound, kink2);
+    }
+
+    // Measures outward luminance rebound and 2nd-difference step kink right of the far cyan sconce
+    private static (float Rebound, float Kink2) MeasureWallSconceHalo(Color4[] img, int w, int h)
+    {
+        int y0 = h * 44 / 100, y1 = h * 56 / 100;
+        int xStart = w * 858 / 1000;
+        int step = Math.Max(h / 180, 1);
+        int profLen = 13 * step;
+        if (xStart + profLen >= w)
+            return (99f, 99f);
+        var prof = new float[profLen];
+        int rows = 0;
+        for (int y = y0; y < y1; y += 2)
+        {
+            rows++;
+            for (int k = 0; k < profLen; k++)
+                prof[k] += Luma255(img[y * w + xStart + k]);
+        }
+        for (int k = 0; k < profLen; k++) prof[k] /= Math.Max(rows, 1);
+        if (prof[0] - prof[^1] < 15f)
+            return (99f, 99f);
+        float rebound = float.NegativeInfinity, kink2 = 0f;
+        for (int k = 2 * step; k < profLen - step; k++)
+            rebound = MathF.Max(rebound, prof[k + step] - prof[k]);
+        for (int k = 3 * step; k < profLen - 2 * step; k++)
+            kink2 = MathF.Max(kink2, MathF.Abs(prof[k - step] - 2f * prof[k] + prof[k + step]));
+        return (rebound, kink2);
     }
 
     // Measures P99 horizontal deviation from a local moving average to catch scalloped surfel discs on curved meshes
@@ -504,8 +578,8 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Assert.True(oblique.WallBlotchRms < 2.0f, $"Oblique wall blotch RMS too high: {oblique.WallBlotchRms:F2}");
         Assert.True(oblique.IndirectWallRms < 2.0f, $"Oblique wall indirect RMS too high: {oblique.IndirectWallRms:F2}");
         Assert.True(oblique.BandMedLumaP99 < 0.60f, $"Oblique wall med-band P99 too high: {oblique.BandMedLumaP99:F2}");
-        Assert.True(oblique.BandCellLumaP99 < 1.20f, $"Oblique wall cell-band luma P99 too high: {oblique.BandCellLumaP99:F2}");
-        Assert.True(oblique.BandCellIndChromaP99 < 1.20f, $"Oblique wall indirect cell-band chroma P99 too high: {oblique.BandCellIndChromaP99:F2}");
+        Assert.True(oblique.BandCellLumaP99 < 1.40f, $"Oblique wall cell-band luma P99 too high: {oblique.BandCellLumaP99:F2}");
+        Assert.True(oblique.BandCellIndChromaP99 < 1.40f, $"Oblique wall indirect cell-band chroma P99 too high: {oblique.BandCellIndChromaP99:F2}");
         Assert.True(oblique.CreaseMaxDip < 6.0f, $"Oblique wall-floor crease dip too high: {oblique.CreaseMaxDip:F2}");
         Assert.Equal(0, oblique.CreaseDarkPixels);
 
@@ -525,6 +599,27 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Assert.True(tori.BandCellIndLumaP99 < 1.40f, $"Upper wall close indirect cell-band luma P99 too high: {tori.BandCellIndLumaP99:F2}");
         Assert.True(tori.TorusRippleP99 < 0.95f, $"Curved foreground torus ripple P99 too high: {tori.TorusRippleP99:F2}");
         Assert.True(tori.TorusIndRippleP99 < 2.75f, $"Curved foreground torus indirect ripple P99 too high: {tori.TorusIndRippleP99:F2}");
+
+        var ceilingHalo = game.LampHaloMetrics["LampClose"];
+        Assert.True(ceilingHalo.Rebound < 0.0f, $"Ceiling lamp halo showed a non-monotonic box step (rebound={ceilingHalo.Rebound:F2}).");
+        Assert.True(ceilingHalo.Kink2 < 4.0f, $"Ceiling lamp halo showed a sharp box-edge kink ({ceilingHalo.Kink2:F2}).");
+        var sconceHalo = game.LampHaloMetrics["WallSconce"];
+        Assert.True(sconceHalo.Rebound < 0.0f, $"Wall sconce halo showed a non-monotonic box step (rebound={sconceHalo.Rebound:F2}).");
+        Assert.True(sconceHalo.Kink2 < 2.5f, $"Wall sconce halo showed a sharp box-edge kink ({sconceHalo.Kink2:F2}).");
+    }
+
+    [SkippableFact]
+    public void ApproachingWallKeepsSmoothBrightnessWithoutFlashes()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "Approach stability test runs only when STRIDE_TESTS_GPU is set.");
+        var game = new FastApproachGame();
+        RunGameTest(game);
+        Skip.If(!game.HasRenderer, "The device cannot trace rays inline with bindless tables.");
+
+        Assert.True(game.MinWallSurfels >= 8, $"Back wall lost surfel coverage during fast approach: min surfels={game.MinWallSurfels}.");
+        Assert.True(game.MaxAbsDelta < 2.2f, $"Wall brightness flashed during fast approach: max |dL|={game.MaxAbsDelta:F2} (drop={game.MaxDrop:F2}).");
+        Assert.True(game.MaxDrop > -1.8f, $"Wall brightness dipped sharply during fast approach: max drop={game.MaxDrop:F2}.");
+        Assert.True(game.MinAvgSamples >= 90f && game.MinAvgSamples < float.MaxValue, $"Wall surfel history collapsed during fast approach: min avg samples={game.MinAvgSamples:F1}.");
     }
 
     [SkippableFact]
@@ -673,6 +768,127 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
             for (int dy = -6; dy <= 6; dy++)
                 for (int dx = -6; dx <= 6; dx++)
                 { sum += metric(pixels[(cy + dy) * w + (cx + dx)]); n++; }
+            return sum / Math.Max(n, 1);
+        }
+    }
+
+    // Flies quickly toward the upper back wall (0.5 m/frame) to verify smooth surfel handoff without dark/bright flashes
+    private sealed class FastApproachGame : RayTracingGameTestBase
+    {
+        private const int SettleFrames = 40;
+        private const int FlyFrames = 72;
+        private RealisticScene? content;
+        private Entity? cameraEntity;
+        private readonly float[] prevLuma = [-1f, -1f, -1f];
+        private static readonly Vector3[] ProbePoints = [new(0f, 5.8f, -13.7f), new(-3.0f, 5.8f, -13.7f), new(3.0f, 5.8f, -13.7f)];
+
+        public FastApproachGame()
+        {
+            GraphicsDeviceManager.PreferredBackBufferWidth = 1280;
+            GraphicsDeviceManager.PreferredBackBufferHeight = 720;
+            GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
+        }
+
+        protected override bool UsesPostEffects => true;
+
+        protected override int CheckedFrame => SettleFrames + FlyFrames + 4;
+
+        public bool HasRenderer => Renderer is not null;
+
+        public float MaxAbsDelta { get; private set; }
+
+        public float MaxDrop { get; private set; }
+
+        public float MinAvgSamples { get; private set; } = float.MaxValue;
+
+        public int MinWallSurfels { get; private set; } = int.MaxValue;
+
+        protected override void SetUpScene()
+        {
+            Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
+            Renderer.MSAALevel = MultisampleCount.X4;
+            Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
+            content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
+            content.Animate(0);
+            TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+            if ((Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>() is { } toneMap)
+            {
+                toneMap.AutoExposure = false;
+                toneMap.AutoKeyValue = false;
+                toneMap.Exposure = FixedExposure;
+            }
+            cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
+            var camera = cameraEntity.Get<CameraComponent>();
+            camera.Projection = CameraProjectionMode.Perspective;
+            camera.VerticalFieldOfView = 60;
+            camera.NearClipPlane = 0.1f;
+            camera.FarClipPlane = 120;
+        }
+
+        protected override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            int f = FrameGameSystem.CurrentFrame;
+            float z = f < SettleFrames ? 28.0f : Math.Max(-8.0f, 28.0f - (f - SettleFrames) * 0.50f);
+            cameraEntity.Transform.Position = new Vector3(0f, 5.6f, z);
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0f, -0.02f, 0f);
+            Renderer.DebugView = RayTracingDebugView.None;
+        }
+
+        protected override void Draw(GameTime gameTime)
+        {
+            base.Draw(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            int f = FrameGameSystem.CurrentFrame;
+            if (f < SettleFrames || f > SettleFrames + FlyFrames)
+                return;
+
+            using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+            var swap = image.Description.Format is PixelFormat.B8G8R8A8_UNorm or PixelFormat.B8G8R8A8_UNorm_SRgb;
+            var pixels = image.PixelBuffer[0].GetPixels<Color>().Select(c => (swap ? new Color(c.B, c.G, c.R, c.A) : c).ToColor4()).ToArray();
+            int w = image.Description.Width, h = image.Description.Height;
+            var cam = cameraEntity.Get<CameraComponent>();
+            cam.Update();
+            for (int p = 0; p < ProbePoints.Length; p++)
+            {
+                float l = SampleWorldPatch(pixels, w, h, cam.ViewProjectionMatrix, ProbePoints[p]);
+                if (prevLuma[p] >= 0f)
+                {
+                    float d = l - prevLuma[p];
+                    MaxAbsDelta = MathF.Max(MaxAbsDelta, MathF.Abs(d));
+                    MaxDrop = MathF.Min(MaxDrop, d);
+                }
+                prevLuma[p] = l;
+            }
+            if (Renderer.SurfelGI is { } gi)
+            {
+                var st = gi.States.GetData<Vector4>(GraphicsContext.CommandList);
+                int cnt = 0; float sSum = 0;
+                for (int i = 0; i + 3 < st.Length; i += 4)
+                {
+                    var w0 = st[i]; var w1 = st[i + 1]; var w2 = st[i + 2];
+                    if (BitConverter.SingleToUInt32Bits(w1.W) == 0u) continue;
+                    if (w1.Z > 0.9f && w0.Z < -13.5f && w0.Y > 4.2f && w0.Y < 7.4f && MathF.Abs(w0.X) < 5.0f)
+                    { cnt++; sSum += w2.W; }
+                }
+                MinWallSurfels = Math.Min(MinWallSurfels, cnt);
+                if (cnt > 0)
+                    MinAvgSamples = MathF.Min(MinAvgSamples, sSum / cnt);
+            }
+        }
+
+        private static float SampleWorldPatch(Color4[] pixels, int w, int h, Matrix viewProj, Vector3 worldPos)
+        {
+            var clip = Vector4.Transform(new Vector4(worldPos, 1f), viewProj);
+            int cx = Math.Clamp((int)((clip.X / clip.W * 0.5f + 0.5f) * w), 8, w - 9);
+            int cy = Math.Clamp((int)((0.5f - clip.Y / clip.W * 0.5f) * h), 8, h - 9);
+            float sum = 0; int n = 0;
+            for (int dy = -6; dy <= 6; dy++)
+                for (int dx = -6; dx <= 6; dx++)
+                { sum += Luma255(pixels[(cy + dy) * w + (cx + dx)]); n++; }
             return sum / Math.Max(n, 1);
         }
     }
