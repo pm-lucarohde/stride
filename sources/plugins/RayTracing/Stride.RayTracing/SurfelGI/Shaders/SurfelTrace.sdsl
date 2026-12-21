@@ -74,7 +74,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint sOff = surfelIdx * 4u;
             float4 sw0 = SurfelStates[sOff];
             float4 sw1 = SurfelStates[sOff + 1u];
-            float3 origin = sw0.xyz + sw1.xyz * clamp(sw0.w * 0.04, 0.01, 0.04);
+            float3 origin = sw0.xyz + sw1.xyz * clamp(sw0.w * 0.015, 0.004, 0.015);
 
             RayDesc ray;
             ray.Origin = origin;
@@ -112,7 +112,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 hitPos = origin + dir * hitDist;
                 float mipLevel = clamp(log2(max(hitDist * 0.5, 1.0)), 0.0, 6.0);
                 float3 albedo = HitAlbedoMip(instanceId, primitive, barycentrics, mipLevel).rgb;
-                float3 direct = DirectLightingSeeded(hitPos, hitNormal, max(0.01 * hitDist, 0.01), originalIdx ^ (SurfelFrameIndex * 747796405u));
+                float3 direct = DirectLightingSeeded(hitPos, hitNormal, clamp(0.002 * hitDist, 0.005, 0.04), originalIdx ^ (SurfelFrameIndex * 747796405u));
                 float3 indirect;
                 if (!QueryHitSurfels(hitPos, hitNormal, indirect))
                     indirect = SampleProbeIrradiance(hitPos, hitNormal);

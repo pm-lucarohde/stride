@@ -27,7 +27,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             irradiance = 0;
             edge = 0;
             float spacing = LevelSpacing(level);
-            float3 biased = position + normal * (0.25 * spacing);
+            float3 biased = position + normal * min(0.15 * spacing, 0.35);
             float3 local = biased / spacing - 0.5 - float3(ProbeOrigins[level].xyz);
             float3 far = float3(ProbeGrid.xyz - 1) - local;
             if (any(local < 0) || any(far <= 0))
@@ -52,7 +52,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 toProbe /= max(distance, 0.0001);
                 float3 trilinear = lerp(1 - alpha, alpha, float3(offset));
                 float facing = (dot(toProbe, normal) + 1) * 0.5;
-                float weight = facing * facing + 0.2;
+                float weight = max(facing * facing, 0.001);
 
                 float2 moments = ProbeDepth.SampleLevel(ProbeSampler, ProbeUV(index, -toProbe, ProbeDepthTexels, ProbeDepthTexelSize), 0).xy;
                 if (distance > moments.x)
@@ -60,7 +60,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float variance = abs(moments.y - moments.x * moments.x);
                     float delta = distance - moments.x;
                     float chebyshev = variance / (variance + delta * delta);
-                    weight *= max(chebyshev * chebyshev * chebyshev, 0.05);
+                    weight *= max(chebyshev * chebyshev * chebyshev, 1e-4);
                 }
 
                 weight *= trilinear.x * trilinear.y * trilinear.z;

@@ -181,9 +181,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (normalDot <= 0.60)
                 return 0.0;
 
-            // Reject points too far along the surfel normal (thin walls / steps)
-            float planeDist = abs(dot(delta, surfelNormal));
-            if (planeDist > surfelRadius * 0.65)
+            // Bisector plane distance stays zero on smooth curved meshes while strictly rejecting height steps
+            float planeDist = abs(dot(delta, queryNormal + surfelNormal)) * rsqrt(2.0 + 2.0 * normalDot);
+            if (planeDist > min(surfelRadius * 0.35, 0.18))
                 return 0.0;
 
             float dist = sqrt(distSq);
@@ -210,7 +210,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float diff = biasedNorm - moments.x;
                     float vis = variance / (variance + diff * diff);
                     bool coplanar = planeDist < surfelRadius * 0.08 && normalDot > 0.92;
-                    weight *= max(vis, coplanar ? 0.25 : 0.05);
+                    weight *= max(vis, coplanar ? 0.22 : 0.02);
                 }
             }
             return weight;
