@@ -124,9 +124,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     ProbeIrradianceOutput[irradianceTexel] = float4(0, 0, 0, 1);
                 }
             }
-            // State w counts the updates, or is -1 inside geometry: back faces in a quarter of the rays of a new probe,
-            // in half of them for a valid one, so a probe on a surface keeps its state
-            bool inside = backFaces * (updates > 0 ? 2 : 4) > RaysPerProbe;
+            // Hysteresis keeps probes near surfaces from toggling off and on under random ray rotation:
+            // new probes require <= 25% backfaces to activate, active probes stay valid up to 75% backfaces
+            bool inside = fresh ? (backFaces * 4 > RaysPerProbe) : (backFaces * 4 > RaysPerProbe * 3);
             if (texel.x == 0 && texel.y == 0)
                 ProbeStatesOutput[index] = int4(cell, inside ? -1 : min(updates + 1, 1024));
         }
