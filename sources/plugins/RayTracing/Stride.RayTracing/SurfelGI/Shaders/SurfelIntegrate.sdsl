@@ -72,11 +72,18 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 lumaSum += luma;
                 lumaMax = max(lumaMax, luma);
             }
-            if (validRays == 0u || backfaceRays * 4u > rayCount)
+            // Only recycle surfels trapped inside geometry when a clear majority of a multi-ray batch hits backfaces
+            bool trapped = (rayCount >= 6u && backfaceRays * 2u > rayCount) || (fresh && validRays == 0u && rayCount >= 4u);
+            if (trapped)
             {
-                // Recycle surfels trapped inside geometry on the next update and exclude them immediately
                 SurfelStates[s] = float4(w0.xyz, 0.0);
                 SurfelStates[s + 2u] = float4(0, 0, 0, 0);
+                return;
+            }
+            if (validRays == 0u)
+            {
+                // Request a larger batch next frame to confirm whether this surfel is truly trapped before recycling
+                SurfelMoments[idx * 2u].w = 1.0;
                 return;
             }
 
