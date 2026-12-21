@@ -278,6 +278,170 @@ public class TemporalStabilityTest : RayTracingGameTestBase
         }
     }
 
+    [SkippableFact]
+    public void BackAndForthFlightSettlesWithoutFlickerOrLostHalos()
+    {
+        Skip.If(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("STRIDE_TESTS_GPU")), "Flight stability test runs only when STRIDE_TESTS_GPU is set.");
+        var game = new BackAndForthFlightGame();
+        RunGameTest(game);
+        Skip.If(!game.HasRenderer, "The device cannot trace rays inline with bindless tables.");
+
+        Assert.Equal(2, game.StopResults.Count);
+        foreach (var (name, worstVisible, worstStrong, maxBfKills, leftSconceSurfels, rightSconceSurfels) in game.StopResults)
+        {
+            Console.WriteLine($"{name}: worstVisible={worstVisible:P3}, worstStrong={worstStrong:P4}, maxBfKills={maxBfKills}, sconceSurfels=({leftSconceSurfels}, {rightSconceSurfels})");
+            Assert.True(worstVisible < 0.001f, $"{name}: post-stop flicker too high ({worstVisible:P3} pixels >= 4/255).");
+            Assert.True(worstStrong < 0.0003f, $"{name}: strong post-stop flicker spikes ({worstStrong:P4} pixels >= 8/255).");
+            Assert.True(maxBfKills <= 4, $"{name}: surfels recycled by false backface hits ({maxBfKills} in one frame).");
+            Assert.True(leftSconceSurfels >= 1, $"{name}: left wall sconce lost its bright wall surfels after retreat.");
+            Assert.True(rightSconceSurfels >= 1, $"{name}: right wall sconce lost its bright wall surfels after retreat.");
+        }
+    }
+
+    // Flies repeatedly into the atrium and back with traced shadows and 4x MSAA to catch scatter, thinning and backface flicker
+    private sealed class BackAndForthFlightGame : RayTracingGameTestBase
+    {
+        private const int TotalFrames = 320;
+        private RealisticScene? content;
+        private Entity? cameraEntity;
+        private Color[]? prevPixels;
+        private Vector4[]? prevStates;
+        private float stopWorstVisible;
+        private float stopWorstStrong;
+        private int stopMaxBfKills;
+
+        public BackAndForthFlightGame()
+        {
+            GraphicsDeviceManager.PreferredBackBufferWidth = 1280;
+            GraphicsDeviceManager.PreferredBackBufferHeight = 720;
+            GraphicsDeviceManager.DeviceCreationFlags = DeviceCreationFlags.None;
+        }
+
+        protected override bool UsesPostEffects => true;
+
+        protected override int CheckedFrame => TotalFrames;
+
+        public bool HasRenderer => Renderer is not null;
+
+        public List<(string Name, float WorstVisible, float WorstStrong, int MaxBfKills, int LeftSconceSurfels, int RightSconceSurfels)> StopResults { get; } = [];
+
+        private static float CameraZ(int f)
+        {
+            if (f < 50) return 28.0f;
+            if (f < 110) return MathUtil.Lerp(28.0f, 4.5f, (f - 50) / 60.0f);
+            if (f < 125) return 4.5f;
+            if (f < 185) return MathUtil.Lerp(4.5f, 31.0f, (f - 125) / 60.0f);
+            if (f < 210) return 31.0f;
+            if (f < 260) return MathUtil.Lerp(31.0f, 4.5f, (f - 210) / 50.0f);
+            if (f < 295) return MathUtil.Lerp(4.5f, 24.5f, (f - 260) / 35.0f);
+            return 24.5f;
+        }
+
+        protected override void SetUpScene()
+        {
+            Renderer.GlobalIllumination.ApplyPreset(SurfelGIQuality.Medium);
+            Renderer.MSAALevel = MultisampleCount.X4;
+            Renderer.Shadows.Enabled = true;
+            Renderer.Clear.Color = new Color4(0.38f, 0.52f, 0.72f, 1);
+            content = RealisticScene.Build(TestScene, GraphicsDevice, Services);
+            content.Animate(0);
+            TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1.0f } });
+            if ((Renderer.PostEffects as PostProcessingEffects)?.ColorTransforms.Transforms.Get<ToneMap>() is { } toneMap)
+            {
+                toneMap.AutoExposure = false;
+                toneMap.AutoKeyValue = false;
+                toneMap.Exposure = -1.5f;
+            }
+            cameraEntity = TestScene.Entities.First(e => e.Get<CameraComponent>() is not null);
+            var camera = cameraEntity.Get<CameraComponent>();
+            camera.Projection = CameraProjectionMode.Perspective;
+            camera.VerticalFieldOfView = 60;
+            camera.NearClipPlane = 0.1f;
+            camera.FarClipPlane = 120;
+            cameraEntity.Transform.Position = new Vector3(0, 3.6f, CameraZ(0));
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, -0.06f, 0);
+        }
+
+        protected override void Update(GameTime gameTime)
+        {
+            base.Update(gameTime);
+            if (Renderer is null || cameraEntity is null)
+                return;
+            cameraEntity.Transform.Position = new Vector3(0, 3.6f, CameraZ(FrameGameSystem.CurrentFrame));
+            cameraEntity.Transform.Rotation = Quaternion.RotationYawPitchRoll(0, -0.06f, 0);
+            content?.Animate(0);
+        }
+
+        protected override void Draw(GameTime gameTime)
+        {
+            base.Draw(gameTime);
+            if (Renderer is null)
+                return;
+            int f = FrameGameSystem.CurrentFrame;
+            bool inStop1 = f >= 190 && f <= 208;
+            bool inStop2 = f >= 300 && f <= 318;
+            if (!inStop1 && !inStop2)
+            {
+                prevPixels = null;
+                prevStates = null;
+                stopWorstVisible = 0f;
+                stopWorstStrong = 0f;
+                stopMaxBfKills = 0;
+                return;
+            }
+
+            using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+            var pixels = image.PixelBuffer[0].GetPixels<Color>();
+            var states = Renderer.SurfelGI?.States.GetData<Vector4>(GraphicsContext.CommandList);
+
+            if (prevPixels is not null && prevStates is not null && states is not null)
+            {
+                int c4 = 0, c8 = 0;
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    int d = Math.Max(Math.Abs(prevPixels[i].R - pixels[i].R),
+                        Math.Max(Math.Abs(prevPixels[i].G - pixels[i].G), Math.Abs(prevPixels[i].B - pixels[i].B)));
+                    if (d >= 4) c4++;
+                    if (d >= 8) c8++;
+                }
+                stopWorstVisible = MathF.Max(stopWorstVisible, (float)c4 / pixels.Length);
+                stopWorstStrong = MathF.Max(stopWorstStrong, (float)c8 / pixels.Length);
+
+                int bfKills = 0;
+                for (int i = 0; i + 3 < states.Length; i += 4)
+                {
+                    bool aAlive = BitConverter.SingleToUInt32Bits(prevStates[i + 1].W) != 0u && prevStates[i].W > 0f;
+                    bool bDeadBf = BitConverter.SingleToUInt32Bits(states[i + 1].W) != 0u && states[i].W == 0f;
+                    if (aAlive && bDeadBf)
+                        bfKills++;
+                }
+                stopMaxBfKills = Math.Max(stopMaxBfKills, bfKills);
+            }
+            prevPixels = pixels;
+            prevStates = states;
+
+            if (f is 208 or 318 && states is not null)
+            {
+                var leftSconcePos = new Vector3(-13.4f, 3.2f, 3.0f);
+                var rightSconcePos = new Vector3(13.4f, 3.2f, 3.0f);
+                int leftSconceSurfels = 0;
+                int rightSconceSurfels = 0;
+                for (int i = 0; i + 3 < states.Length; i += 4)
+                {
+                    var w0 = states[i]; var w1 = states[i + 1]; var w2 = states[i + 2];
+                    if (BitConverter.SingleToUInt32Bits(w1.W) == 0u || w0.W <= 0f || w2.Y <= 0.8f)
+                        continue;
+                    var pos = new Vector3(w0.X, w0.Y, w0.Z);
+                    if (w0.X < -13.35f && w1.X > 0.5f && Vector3.Distance(pos, leftSconcePos) < 1.2f)
+                        leftSconceSurfels++;
+                    else if (w0.X > 13.35f && w1.X < -0.5f && Vector3.Distance(pos, rightSconcePos) < 1.2f)
+                        rightSconceSurfels++;
+                }
+                StopResults.Add((f == 208 ? "Far31" : "Back24", stopWorstVisible, stopWorstStrong, stopMaxBfKills, leftSconceSurfels, rightSconceSurfels));
+            }
+        }
+    }
+
     // Measures frame-to-frame luminance steps on settled wall-sconce and ceiling-strip halos under 4x MSAA
     private sealed class LampHaloFlickerGame : RayTracingGameTestBase
     {
