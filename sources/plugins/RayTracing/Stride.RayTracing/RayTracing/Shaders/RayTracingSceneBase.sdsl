@@ -136,6 +136,12 @@ namespace Stride.Rendering.RayTracing
             return HitAlbedoMip(instanceId, primitive, barycentrics, 0);
         }
 
+        /// <summary>Gets whether the instance uses an alpha-cutout material.</summary>
+        bool IsAlphaTested(uint instanceId)
+        {
+            return SceneMaterials[SceneInstances[instanceId].y * 3 + 2].y > 0.0;
+        }
+
         /// <summary>Tests whether a non-opaque triangle hit passes the material's alpha cutoff.</summary>
         bool TestAlphaHit(uint instanceId, uint primitive, float2 barycentrics)
         {

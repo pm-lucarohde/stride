@@ -103,6 +103,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 hitDist = query.CommittedRayT();
                 bool backFace;
                 float3 hitNormal = HitNormal(instanceId, primitive, barycentrics, query.CommittedWorldToObject3x4(), dir, backFace);
+                if (backFace && IsAlphaTested(instanceId))
+                {
+                    hitNormal = -hitNormal;
+                    backFace = false;
+                }
                 if (backFace)
                 {
                     // Negative hit distance marks a backface so integration can recycle surfels stuck inside geometry

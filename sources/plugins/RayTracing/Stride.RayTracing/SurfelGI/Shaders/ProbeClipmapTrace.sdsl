@@ -50,6 +50,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float distance = query.CommittedRayT();
                 bool backFace;
                 float3 normal = HitNormal(instanceId, primitive, barycentrics, query.CommittedWorldToObject3x4(), ray.Direction, backFace);
+                if (backFace && IsAlphaTested(instanceId))
+                {
+                    normal = -normal;
+                    backFace = false;
+                }
                 result = float4(0, 0, 0, -distance);
                 if (!backFace)
                 {
