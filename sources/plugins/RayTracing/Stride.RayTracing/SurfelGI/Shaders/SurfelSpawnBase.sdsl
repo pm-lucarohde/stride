@@ -73,9 +73,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (cell >= 0)
                     {
                         uint2 header = GridHeaders[cell];
-                        uint count = min(header.y, CellScanLimit);
+                        uint count = GridCellTotalCount(header);
                         // Check pre-thinning count so cells already over CellReadLimit get no new surfels
-                        cellFull = GridCellCounts[cell] >= CellReadLimit;
+                        uint packedCount = GridCellCounts[cell];
+                        cellFull = ((packedCount >> 16u) + (packedCount & 0xFFFFu)) >= CellReadLimit;
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;

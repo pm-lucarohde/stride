@@ -47,13 +47,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 absRel = abs(rel);
             if (absRel.x < halfExtent && absRel.y < halfExtent && absRel.z < halfExtent)
             {
-                // Scan only cells touched by the tangent disk with a strided cap so crowded cells stay cheap
+                // Scan only cells touched by the tangent disk, reading only own-cell entries for exact deterministic sharing
                 float3 extent = shareRadius * sqrt(max(1.0 - normal * normal, 0.0)) + maxPlane * abs(normal);
                 int3 last = int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1);
                 int3 own = clamp(int3(floor(rel / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
                 int3 cMin = max(clamp(int3(floor((rel - extent) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own - 1);
                 int3 cMax = min(clamp(int3(floor((rel + extent) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own + 1);
-                float invCellSize = 1.0 / SurfelGridCellSize;
 
                 for (int cz = cMin.z; cz <= cMax.z; cz++)
                 for (int cy = cMin.y; cy <= cMax.y; cy++)
@@ -61,9 +60,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     int cell = cx + CenterGridDim * (cy + CenterGridDim * cz);
                     uint2 header = GridHeaders[cell];
-                    uint count = min(header.y, CellScanLimit);
-                    uint step = max(count / 18u, 1u);
-                    for (uint i = 0u; i < count; i += step)
+                    uint count = GridCellOwnCount(header);
+                    for (uint i = 0u; i < count; i++)
                     {
                         uint slot = header.x + i;
                         if (slot >= MaxGridEntries)
@@ -76,10 +74,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float3 delta = ow0.xyz - pos;
                         float distSq = dot(delta, delta);
                         if (distSq >= shareRadiusSq)
-                            continue;
-                        // Deduplicate across neighboring cells by accepting each neighbor only in its center cell
-                        int3 oc = clamp(int3(floor((ow0.xyz - SurfelGridOrigin) * invCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
-                        if (any(oc != int3(cx, cy, cz)))
                             continue;
                         float4 ow2 = SurfelStates[oOff + 2u];
                         if (ow2.w <= 0.0)
@@ -130,9 +124,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (dup)
                         continue;
                     uint2 header = GridHeaders[cell];
-                    uint count = min(header.y, CellScanLimit);
-                    uint step = max(count / 18u, 1u);
-                    for (uint i = 0u; i < count; i += step)
+                    uint count = GridCellOwnCount(header);
+                    for (uint i = 0u; i < count; i++)
                     {
                         uint slot = header.x + i;
                         if (slot >= MaxGridEntries)
@@ -145,8 +138,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                         float3 delta = ow0.xyz - pos;
                         float distSq = dot(delta, delta);
                         if (distSq >= outerShareRadiusSq)
-                            continue;
-                        if (WorldToGridCell(ow0.xyz) != cell)
                             continue;
                         float4 ow2 = SurfelStates[oOff + 2u];
                         if (ow2.w <= 0.0)

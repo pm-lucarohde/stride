@@ -102,12 +102,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 SurfelAliveList[aliveSlot] = idx;
             InterlockedAdd(SurfelCounters[CounterRequestedRays], requested);
 
-            // Count the grid cells the surfel touches
+            // Count own-cell touches in GridHeaders.x and neighbor touches in GridHeaders.y (both 32-bit)
             float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
             float3 rel = pos - SurfelGridOrigin;
             float r = radius * 1.5;
             if (abs(rel.x) + r < halfExtent && abs(rel.y) + r < halfExtent && abs(rel.z) + r < halfExtent)
             {
+                int3 last = int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1);
+                int3 own = clamp(int3(floor(rel / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
                 int3 cMin, cMax;
                 CenterGridRange(rel, r, cMin, cMax);
                 for (int z = cMin.z; z <= cMax.z; z++)
@@ -115,7 +117,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 for (int x = cMin.x; x <= cMax.x; x++)
                 {
                     int cell = x + CenterGridDim * (y + CenterGridDim * z);
-                    InterlockedAdd(GridHeaders[cell].y, 1u);
+                    if (all(int3(x, y, z) == own))
+                        InterlockedAdd(GridHeaders[cell].x, 1u);
+                    else
+                        InterlockedAdd(GridHeaders[cell].y, 1u);
                 }
             }
             else
@@ -124,7 +129,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     int cell = SurfelReachCell(pos, r, corner);
                     if (IsNewReachCell(pos, r, corner, cell))
-                        InterlockedAdd(GridHeaders[cell].y, 1u);
+                    {
+                        if (corner == 0u)
+                            InterlockedAdd(GridHeaders[cell].x, 1u);
+                        else
+                            InterlockedAdd(GridHeaders[cell].y, 1u);
+                    }
                 }
             }
         }

@@ -18,6 +18,17 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         static const int SurfelsPerRow = 512;
         static const uint CellReadLimit = 128u;
         static const uint CellScanLimit = 160u;
+
+        // GridHeaders[cell].y packs own-cell surfels (upper 16 bits, stored first) and neighbor copies (lower 16 bits)
+        uint GridCellOwnCount(uint2 header)
+        {
+            return min(header.y >> 16u, CellScanLimit);
+        }
+
+        uint GridCellTotalCount(uint2 header)
+        {
+            return min((header.y >> 16u) + (header.y & 0xFFFFu), CellScanLimit);
+        }
         static const int RadialDepthSize = 4;
         static const int GuidingSize = 6;
         static const int CenterGridDim = 32;

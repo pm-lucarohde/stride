@@ -111,7 +111,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (cell >= 0)
                     {
                         uint2 header = GridHeaders[cell];
-                        uint count = min(header.y, CellScanLimit);
+                        uint count = GridCellTotalCount(header);
                         for (uint i = 0u; i < count; i++)
                         {
                             uint slot = header.x + i;
