@@ -49,7 +49,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 normal = nlen2 > 1e-8 ? tn * rsqrt(nlen2) : normal;
             }
 
-            // Keep surfel radius aligned with camera distance: shrink on approach, octave-thin and grow on retreat
+            // Keep surfel radius aligned with camera distance: shrink on approach, stagger gradual thinning on retreat
             float camDist = max(length(pos - SurfelCameraPosition), 0.25);
             float minRadius = max(0.05, SurfelGridCellSize * 0.16);
             float maxRadius = min(max(SurfelReachLimit(pos) / 1.5, minRadius), 4.0);
@@ -57,13 +57,16 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float oldRadius = radius;
             radius = min(radius, maxRadius);
             bool grown = false;
-            if (radius > 0.0 && radius < targetRadius * 0.5)
+            float thinJitter = (float)(HashUint(idx * 2654435761u + 31u) & 0xFFFFu) / 65535.0;
+            float thinThreshold = targetRadius * lerp(0.42, 0.52, thinJitter);
+            if (radius > 0.0 && radius < thinThreshold)
             {
-                float keepProb = saturate((radius * radius) / max(targetRadius * targetRadius, 1e-4));
+                float newRadius = min(targetRadius, max(radius * 1.50, targetRadius * 0.72));
+                float keepProb = saturate((radius * radius) / max(newRadius * newRadius, 1e-4));
                 uint thinRng = HashUint(idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 17u));
                 bool keep = (float)(thinRng & 0x00FFFFFFu) / 16777216.0 < keepProb;
-                radius = keep ? targetRadius : 0.0;
-                grown = keep && radius > oldRadius * 1.25;
+                radius = keep ? newRadius : 0.0;
+                grown = keep && radius > oldRadius * 1.10;
             }
 
             uint lastSeen = asuint(w3.x);
@@ -83,17 +86,18 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 return;
             }
 
-            // Reset history confidence when a surfel grows so tiny near-lamp hotspots re-integrate for their larger disc
-            if (grown)
+            // Re-average only when a tiny near-fixture disc grows past the emissive regularization floor (0.48 m)
+            float inconsistency = SurfelMoments[idx * 2u].w;
+            if (grown && oldRadius < 0.48)
             {
-                w2.w = min(w2.w, 8.0);
+                w2.w = min(w2.w, 64.0);
                 SurfelStates[s + 2u] = w2;
-                SurfelMoments[idx * 2u].w = 1.0;
+                inconsistency = max(inconsistency, 0.50);
+                SurfelMoments[idx * 2u].w = inconsistency;
             }
 
             // Compute desired ray count: fresh, noisy or changing surfels request more rays
             float sampleCount = w2.w;
-            float inconsistency = grown ? 1.0 : SurfelMoments[idx * 2u].w;
             float3 variance = SurfelMoments[idx * 2u + 1u].rgb;
             float meanLuma = dot(w2.rgb, float3(0.2126, 0.7152, 0.0722));
             float stdDev = sqrt(max(dot(variance, float3(0.2126, 0.7152, 0.0722)), 0.0));
