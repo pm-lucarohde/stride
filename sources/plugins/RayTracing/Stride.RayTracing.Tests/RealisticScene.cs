@@ -94,14 +94,14 @@ public sealed class RealisticScene
         var torusModel = BuildModel(new TorusProceduralModel { Radius = 0.65f, Thickness = 0.22f, Tessellation = 28, MaterialInstance = { Material = cobaltMat } });
         var sphereModel = BuildModel(new SphereProceduralModel { Radius = 0.55f, Tessellation = 24, MaterialInstance = { Material = plasterMat } });
         var dynamicSphereModel = BuildModel(new SphereProceduralModel { Radius = 0.7f, Tessellation = 20, MaterialInstance = { Material = terracottaMat } });
-        var leafCardModel = BuildModel(new CubeProceduralModel { Size = new Vector3(1.4f, 1.8f, 0.04f), MaterialInstance = { Material = foliageMat } });
+        var leafCardModel = BuildModel(new PlaneProceduralModel { Size = new Vector2(1.4f, 1.8f), Normal = Stride.Graphics.GeometricPrimitives.NormalDirection.UpZ, GenerateBackFace = true, MaterialInstance = { Material = foliageMat } });
 
-        // Indoor atrium floor, colored bounce walls, mezzanine and skylight rafters
+        // Indoor atrium floor, colored bounce walls, mezzanine and skylight rafters (1 m roof overhang stops CSM seam leaks)
         AddBox(new Vector3(0, -0.25f, 0), new Vector3(28, 0.5f, 42), stoneMat);
         AddBox(new Vector3(0, 4.0f, -14), new Vector3(28, 8.0f, 0.6f), plasterMat);
         AddBox(new Vector3(-13.7f, 4.0f, -2), new Vector3(0.6f, 8.0f, 24), terracottaMat);
         AddBox(new Vector3(13.7f, 4.0f, -2), new Vector3(0.6f, 8.0f, 24), cobaltMat);
-        AddBox(new Vector3(0, 7.8f, -9), new Vector3(28, 0.5f, 10), plasterMat);
+        AddBox(new Vector3(0, 8.05f, -9.5f), new Vector3(29, 1.0f, 11), plasterMat);
         AddBox(new Vector3(-9.5f, 7.8f, 2), new Vector3(9, 0.5f, 12), plasterMat);
         AddBox(new Vector3(9.5f, 7.8f, 2), new Vector3(9, 0.5f, 12), plasterMat);
         AddBox(new Vector3(0, 4.0f, -11), new Vector3(26, 0.4f, 5), woodMat);
@@ -192,21 +192,23 @@ public sealed class RealisticScene
         sun.Transform.Rotation = Quaternion.RotationYawPitchRoll(0.45f, -0.78f, 0);
         scene.Entities.Add(sun);
 
+        // Keep local lights clear of columns, mezzanine underside and floating spheres so unshadowed direct lights do not stamp spots
+        float[] pointX = [-10.5f, -5.2f, -1.8f, 1.8f, 5.2f, 10.5f];
         for (int i = 0; i < 24; i++)
         {
             var col = i % 6;
             var row = i / 6;
-            var x = -10.0f + col * 4.0f;
-            var z = -10.0f + row * 7.5f;
+            var x = pointX[col];
+            var z = -7.0f + row * 6.5f;
             var tint = (i % 3) switch { 0 => new Color3(1.0f, 0.72f, 0.42f), 1 => new Color3(0.55f, 0.85f, 1.0f), _ => new Color3(0.95f, 0.9f, 0.8f) };
-            scene.Entities.Add(new Entity(position: new Vector3(x, 3.2f, z))
+            scene.Entities.Add(new Entity(position: new Vector3(x, 4.6f, z))
             {
                 new LightComponent { Type = new LightPoint { Color = new ColorRgbProvider(tint), Radius = 6.0f }, Intensity = 2.5f },
             });
         }
         for (int i = 0; i < 8; i++)
         {
-            var spot = new Entity(position: new Vector3(-7.0f + i * 2.0f, 6.2f, -4.0f + (i % 2) * 8.0f))
+            var spot = new Entity(position: new Vector3(-5.25f + i * 1.5f, 6.2f, -4.0f + (i % 2) * 8.0f))
             {
                 new LightComponent { Type = new LightSpot { Color = new ColorRgbProvider(new Color3(1.0f, 0.88f, 0.7f)), Range = 10.0f }, Intensity = 4.0f },
             };
