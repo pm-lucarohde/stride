@@ -30,6 +30,7 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         ("WallFront", new Vector3(0.0f, 1.65f, -8.7f), 0.0f, -0.06f),
         ("WallOblique", new Vector3(-8.2f, 1.65f, -9.8f), 0.55f, -0.08f),
         ("UpperWallCeiling", new Vector3(-8.2f, 5.4f, -9.8f), 0.55f, 0.14f),
+        ("UpperWallToriClose", new Vector3(0.0f, 5.2f, -6.2f), 0.0f, -0.02f),
         ("CeilingLamps", new Vector3(-6.2f, 4.9f, -5.8f), -0.68f, 0.34f),
     ];
 
@@ -58,10 +59,13 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
     /// <summary>Gets the surfel pool audit recorded after walking into the gallery under 4x MSAA.</summary>
     public SurfelAuditStats SurfelStats { get; private set; }
 
-    /// <summary>Spatial residual and local dark-dip statistics for one camera pose.</summary>
+    /// <summary>Spatial residual, multi-scale bandpass and local dark-dip statistics for one camera pose.</summary>
     public readonly record struct SpatialMetrics(
         float WallBlotchRms, float WallBlotchP95, float WallChromaRms,
         float IndirectWallRms, float IndirectWallP95,
+        float BandFineLumaP99, float BandMedLumaP99, float BandCellLumaP99,
+        float BandCellChromaP99, float BandCellIndLumaP99, float BandCellIndChromaP99,
+        float TorusRippleP99, float TorusIndRippleP99,
         float CreaseMaxDip, int CreaseDarkPixels,
         float FloorMaxDip, int FloorDarkPixels);
 
@@ -213,24 +217,129 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         {
             "WallFront" => (w * 15 / 100, h * 15 / 100, w * 85 / 100, h * 65 / 100),
             "WallOblique" => (w * 36 / 100, h * 18 / 100, w * 95 / 100, h * 65 / 100),
+            "UpperWallToriClose" => (w * 12 / 100, h * 24 / 100, w * 88 / 100, h * 49 / 100),
             _ => (w * 36 / 100, h * 40 / 100, w * 95 / 100, h * 85 / 100),
         };
         var (wRms, wP95, wChroma) = QuadraticResidual(finalImg, w, wx0, wy0, wx1, wy1);
         var (iRms, iP95, _) = QuadraticResidual(indirectImg, w, wx0, wy0, wx1, wy1);
+        var (fineLP99, medLP99, cellLP99, cellCP99) = MultiScaleBandpass(finalImg, w, wx0, wy0, wx1, wy1);
+        var (_, _, cellIndLP99, cellIndCP99) = MultiScaleBandpass(indirectImg, w, wx0, wy0, wx1, wy1);
+
+        // Measure horizontal surfel-disc scalloping on the curved foreground tori in UpperWallToriClose
+        float torusRip = 0f, torusIndRip = 0f;
+        if (name == "UpperWallToriClose")
+        {
+            torusRip = MathF.Max(
+                HorizontalRippleP99(finalImg, w, w * 10 / 100, h * 60 / 100, w * 36 / 100, h * 74 / 100, 48),
+                HorizontalRippleP99(finalImg, w, w * 62 / 100, h * 60 / 100, w * 88 / 100, h * 74 / 100, 48));
+            torusIndRip = MathF.Max(
+                HorizontalRippleP99(indirectImg, w, w * 10 / 100, h * 60 / 100, w * 36 / 100, h * 74 / 100, 48),
+                HorizontalRippleP99(indirectImg, w, w * 62 / 100, h * 60 / 100, w * 88 / 100, h * 74 / 100, 48));
+        }
 
         (int cx0, int cy0, int cx1, int cy1) = name switch
         {
             "WallFront" => (w * 10 / 100, h * 66 / 100, w * 90 / 100, h * 76 / 100),
             "WallOblique" => (w * 15 / 100, h * 65 / 100, w * 85 / 100, h * 95 / 100),
+            "UpperWallToriClose" => (w * 15 / 100, h * 18 / 100, w * 85 / 100, h * 24 / 100),
             _ => (w * 15 / 100, h * 15 / 100, w * 85 / 100, h * 50 / 100),
         };
         var (cMaxDip, cDarkPx) = HorizontalDipMetric(indirectImg, w, cx0, cy0, cx1, cy1, halfWindow: 48, darkThreshold: 6.0f);
 
-        var (fMaxDip, fDarkPx) = name == "UpperWallCeiling"
+        var (fMaxDip, fDarkPx) = name is "UpperWallCeiling" or "UpperWallToriClose"
             ? (0f, 0)
             : RingDipMetric(indirectImg, w, w * 10 / 100, h * 77 / 100, w * 90 / 100, h * 94 / 100, ringRadius: 24, darkThreshold: 6.0f);
 
-        return new SpatialMetrics(wRms, wP95, wChroma, iRms, iP95, cMaxDip, cDarkPx, fMaxDip, fDarkPx);
+        return new SpatialMetrics(wRms, wP95, wChroma, iRms, iP95, fineLP99, medLP99, cellLP99, cellCP99, cellIndLP99, cellIndCP99, torusRip, torusIndRip, cMaxDip, cDarkPx, fMaxDip, fDarkPx);
+    }
+
+    // Measures P99 horizontal deviation from a local moving average to catch scalloped surfel discs on curved meshes
+    private static float HorizontalRippleP99(Color4[] img, int w, int x0, int y0, int x1, int y1, int halfWindow)
+    {
+        int n = x1 - x0;
+        if (n <= 2 * halfWindow + 1)
+            return 0f;
+        var row = new float[n];
+        var cs = new float[n + 1];
+        var diffs = new List<float>(((y1 - y0) / 2 + 1) * (n - 2 * halfWindow));
+        float inv = 1f / (2 * halfWindow + 1);
+        for (int y = y0; y < y1; y += 2)
+        {
+            cs[0] = 0f;
+            for (int x = 0; x < n; x++)
+            {
+                row[x] = Luma255(img[y * w + x0 + x]);
+                cs[x + 1] = cs[x] + row[x];
+            }
+            for (int x = halfWindow; x < n - halfWindow; x++)
+                diffs.Add(MathF.Abs(row[x] - (cs[x + halfWindow + 1] - cs[x - halfWindow]) * inv));
+        }
+        diffs.Sort();
+        return diffs.Count > 0 ? diffs[(int)(diffs.Count * 0.99)] : 0f;
+    }
+
+    // Separable difference-of-boxes bandpass across fine (16-64px), medium (32-128px) and cell (64-256px) surfel scales
+    private static (float FineLP99, float MedLP99, float CellLP99, float CellCP99) MultiScaleBandpass(Color4[] img, int w, int x0, int y0, int x1, int y1)
+    {
+        int sw = (x1 - x0) / 4;
+        int sh = (y1 - y0) / 4;
+        if (sw < 40 || sh < 40)
+            return (0f, 0f, 0f, 0f);
+        var luma = new float[sh * sw];
+        var chroma = new float[sh * sw];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++)
+            {
+                var c = img[(y0 + y * 4) * w + (x0 + x * 4)];
+                luma[y * sw + x] = Luma255(c);
+                chroma[y * sw + x] = (c.R - c.B) * 255f;
+            }
+        float fineL = BandpassP99(luma, sw, sh, 2, 8);
+        float medL = BandpassP99(luma, sw, sh, 4, 16);
+        int rCoarse = Math.Min(32, Math.Min(sw, sh) / 3);
+        float cellL = BandpassP99(luma, sw, sh, 8, rCoarse);
+        float cellC = BandpassP99(chroma, sw, sh, 8, rCoarse);
+        return (fineL, medL, cellL, cellC);
+    }
+
+    private static float BandpassP99(float[] src, int w, int h, int r1, int r2)
+    {
+        var b1 = BoxBlur(src, w, h, r1);
+        var b2 = BoxBlur(src, w, h, r2);
+        var diffs = new List<float>((w - 2 * r2) * (h - 2 * r2));
+        for (int y = r2; y < h - r2; y++)
+            for (int x = r2; x < w - r2; x++)
+                diffs.Add(MathF.Abs(b1[y * w + x] - b2[y * w + x]));
+        diffs.Sort();
+        return diffs.Count > 0 ? diffs[(int)(diffs.Count * 0.99)] : 0f;
+    }
+
+    private static float[] BoxBlur(float[] src, int w, int h, int r)
+    {
+        var tmp = new float[w * h];
+        var dst = new float[w * h];
+        float inv = 1f / (2 * r + 1);
+        for (int y = 0; y < h; y++)
+        {
+            float acc = 0;
+            for (int k = -r; k <= r; k++) acc += src[y * w + Math.Clamp(k, 0, w - 1)];
+            for (int x = 0; x < w; x++)
+            {
+                tmp[y * w + x] = acc * inv;
+                acc += src[y * w + Math.Min(x + r + 1, w - 1)] - src[y * w + Math.Max(x - r, 0)];
+            }
+        }
+        for (int x = 0; x < w; x++)
+        {
+            float acc = 0;
+            for (int k = -r; k <= r; k++) acc += tmp[Math.Clamp(k, 0, h - 1) * w + x];
+            for (int y = 0; y < h; y++)
+            {
+                dst[y * w + x] = acc * inv;
+                acc += tmp[Math.Min(y + r + 1, h - 1) * w + x] - tmp[Math.Max(y - r, 0) * w + x];
+            }
+        }
+        return dst;
     }
 
     private static float Luma255(Color4 c) => (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) * 255.0f;
@@ -381,6 +490,11 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         var front = game.Metrics["WallFront"];
         Assert.True(front.WallBlotchRms < 1.6f, $"Front wall blotch RMS too high: {front.WallBlotchRms:F2}");
         Assert.True(front.IndirectWallRms < 1.8f, $"Front wall indirect RMS too high: {front.IndirectWallRms:F2}");
+        Assert.True(front.BandFineLumaP99 < 0.45f, $"Front wall fine-band P99 too high: {front.BandFineLumaP99:F2}");
+        Assert.True(front.BandMedLumaP99 < 0.60f, $"Front wall med-band P99 too high: {front.BandMedLumaP99:F2}");
+        Assert.True(front.BandCellLumaP99 < 1.15f, $"Front wall cell-band luma P99 too high: {front.BandCellLumaP99:F2}");
+        Assert.True(front.BandCellIndLumaP99 < 1.45f, $"Front wall indirect cell-band luma P99 too high: {front.BandCellIndLumaP99:F2}");
+        Assert.True(front.BandCellIndChromaP99 < 1.55f, $"Front wall indirect cell-band chroma P99 too high: {front.BandCellIndChromaP99:F2}");
         Assert.True(front.CreaseMaxDip < 5.0f, $"Front wall-floor crease dip too high: {front.CreaseMaxDip:F2}");
         Assert.Equal(0, front.CreaseDarkPixels);
         Assert.True(front.FloorMaxDip < 4.0f, $"Flat floor dark-dot dip too high: {front.FloorMaxDip:F2}");
@@ -389,14 +503,28 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         var oblique = game.Metrics["WallOblique"];
         Assert.True(oblique.WallBlotchRms < 2.0f, $"Oblique wall blotch RMS too high: {oblique.WallBlotchRms:F2}");
         Assert.True(oblique.IndirectWallRms < 2.0f, $"Oblique wall indirect RMS too high: {oblique.IndirectWallRms:F2}");
+        Assert.True(oblique.BandMedLumaP99 < 0.60f, $"Oblique wall med-band P99 too high: {oblique.BandMedLumaP99:F2}");
+        Assert.True(oblique.BandCellLumaP99 < 1.20f, $"Oblique wall cell-band luma P99 too high: {oblique.BandCellLumaP99:F2}");
+        Assert.True(oblique.BandCellIndChromaP99 < 1.20f, $"Oblique wall indirect cell-band chroma P99 too high: {oblique.BandCellIndChromaP99:F2}");
         Assert.True(oblique.CreaseMaxDip < 6.0f, $"Oblique wall-floor crease dip too high: {oblique.CreaseMaxDip:F2}");
         Assert.Equal(0, oblique.CreaseDarkPixels);
 
         var upper = game.Metrics["UpperWallCeiling"];
         Assert.True(upper.WallBlotchRms < 2.5f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
         Assert.True(upper.IndirectWallRms < 2.5f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
+        Assert.True(upper.BandCellLumaP99 < 1.00f, $"Upper wall cell-band luma P99 too high: {upper.BandCellLumaP99:F2}");
+        Assert.True(upper.BandCellIndLumaP99 < 1.45f, $"Upper wall indirect cell-band luma P99 too high: {upper.BandCellIndLumaP99:F2}");
+        Assert.True(upper.BandCellIndChromaP99 < 1.65f, $"Upper wall indirect cell-band chroma P99 too high: {upper.BandCellIndChromaP99:F2}");
         Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
         Assert.Equal(0, upper.CreaseDarkPixels);
+
+        var tori = game.Metrics["UpperWallToriClose"];
+        Assert.True(tori.BandFineLumaP99 < 0.40f, $"Upper wall close fine-band P99 too high: {tori.BandFineLumaP99:F2}");
+        Assert.True(tori.BandMedLumaP99 < 0.60f, $"Upper wall close med-band P99 too high: {tori.BandMedLumaP99:F2}");
+        Assert.True(tori.BandCellLumaP99 < 0.90f, $"Upper wall close cell-band luma P99 too high: {tori.BandCellLumaP99:F2}");
+        Assert.True(tori.BandCellIndLumaP99 < 1.40f, $"Upper wall close indirect cell-band luma P99 too high: {tori.BandCellIndLumaP99:F2}");
+        Assert.True(tori.TorusRippleP99 < 0.95f, $"Curved foreground torus ripple P99 too high: {tori.TorusRippleP99:F2}");
+        Assert.True(tori.TorusIndRippleP99 < 2.75f, $"Curved foreground torus indirect ripple P99 too high: {tori.TorusIndRippleP99:F2}");
     }
 
     [SkippableFact]

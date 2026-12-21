@@ -51,7 +51,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             // Keep surfel radius aligned with camera distance: shrink on approach, octave-thin and grow on retreat
             float camDist = max(length(pos - SurfelCameraPosition), 0.25);
-            float minRadius = max(0.05, SurfelGridCellSize * 0.25);
+            float minRadius = max(0.05, SurfelGridCellSize * 0.16);
             float maxRadius = min(max(SurfelReachLimit(pos) / 1.5, minRadius), 4.0);
             float targetRadius = clamp(camDist * SurfelScreenRadius, minRadius, maxRadius);
             radius = min(radius, maxRadius);

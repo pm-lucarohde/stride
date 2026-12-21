@@ -167,7 +167,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 return 0.0;
 
             float normalDot = dot(queryNormal, surfelNormal);
-            if (normalDot <= 0.15)
+            if (normalDot <= 0.60)
                 return 0.0;
 
             // Reject points too far along the surfel normal (thin walls / steps)
@@ -177,7 +177,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             float dist = sqrt(distSq);
             float spatial = saturate(1.0 - dist / maxDist);
-            float weight = spatial * spatial * normalDot;
+            float smoothSpatial = spatial * spatial * (3.0 - 2.0 * spatial);
+            float nFactor = saturate((normalDot - 0.60) / 0.40);
+            float weight = smoothSpatial * nFactor * nFactor;
 
             if (dist > surfelRadius * 0.25)
             {

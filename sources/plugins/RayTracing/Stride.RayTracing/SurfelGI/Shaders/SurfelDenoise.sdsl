@@ -73,12 +73,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float facing = saturate(dot(normal, centerNormal));
             float facing2 = facing * facing;
             float facing4 = facing2 * facing2;
-            float wNormal = facing4 * facing4 * facing4 * facing4;
+            float wNormal = facing4 * facing4;
             if (wNormal < 1e-4)
                 return;
 
             float3 deltaPos = ViewPosition(tap, value.w) - centerPosition;
-            float planeDist = abs(dot(deltaPos, centerNormal));
+            // Bisector normal stays orthogonal to chords on smooth curved surfaces while rejecting depth steps
+            float3 avgNormal = normalize(centerNormal + normal);
+            float planeDist = abs(dot(deltaPos, avgNormal));
             float tapLuma = dot(value.rgb, float3(0.2126, 0.7152, 0.0722));
             float contrast = abs(tapLuma - centerLuma) / max(centerLuma + tapLuma, 0.04);
 
@@ -106,7 +108,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float centerLuma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
 
             // Pre-multiply by log2(e) / 2 so Gaussian terms combine in one exp2
-            float worldRadius = clamp(center.w * 0.08, 0.35, 0.70);
+            float worldRadius = clamp(center.w * 0.13, 0.52, 0.75);
             float invWorld = 0.7213475 / (worldRadius * worldRadius);
             float sigmaPlane = min(center.w * 0.002 * FilterRadius, 0.05) + 0.008;
             float invPlane = 0.7213475 / (sigmaPlane * sigmaPlane);

@@ -158,7 +158,7 @@ namespace Stride.Rendering.RayTracing
 
                 for (int c = 0; c < 16; c++)
                 {
-                    uint lightIdx = PickEmissiveLight(EmissiveRand01(rng));
+                    uint lightIdx = PickEmissiveLight(((float)c + EmissiveRand01(rng)) * (1.0 / 16.0));
                     float3 emPos, emNormal, emissive;
                     bool twoSided;
                     float areaPdf;

@@ -38,45 +38,112 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 sum = w2.rgb * selfW;
             float weightSum = selfW;
 
-            int cell = WorldToGridCell(pos);
-            if (cell >= 0)
+            float shareRadius = min(max(radius * 3.2, SurfelGridCellSize * 1.2), 0.75);
+            float shareRadiusSq = shareRadius * shareRadius;
+            float maxPlane = max(radius * 0.25, 0.04);
+
+            float3 rel = pos - SurfelGridOrigin;
+            float halfExtent = (float)CenterGridHalf * SurfelGridCellSize;
+            float3 absRel = abs(rel);
+            if (absRel.x < halfExtent && absRel.y < halfExtent && absRel.z < halfExtent)
             {
-                uint2 header = GridHeaders[cell];
-                uint count = min(header.y, CellScanLimit);
-                float shareRadius = min(max(radius * 2.5, SurfelGridCellSize * 0.9), 0.75);
-                float shareRadiusSq = shareRadius * shareRadius;
-                float maxPlane = max(radius * 0.25, 0.04);
+                // Scan only cells touched by the tangent disk with a strided cap so crowded cells stay cheap
+                float3 extent = shareRadius * sqrt(max(1.0 - normal * normal, 0.0)) + maxPlane * abs(normal);
+                int3 last = int3(CenterGridDim - 1, CenterGridDim - 1, CenterGridDim - 1);
+                int3 own = clamp(int3(floor(rel / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
+                int3 cMin = max(clamp(int3(floor((rel - extent) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own - 1);
+                int3 cMax = min(clamp(int3(floor((rel + extent) / SurfelGridCellSize)) + CenterGridHalf, int3(0, 0, 0), last), own + 1);
+                float invCellSize = 1.0 / SurfelGridCellSize;
 
-                for (uint i = 0u; i < count; i++)
+                for (int cz = cMin.z; cz <= cMax.z; cz++)
+                for (int cy = cMin.y; cy <= cMax.y; cy++)
+                for (int cx = cMin.x; cx <= cMax.x; cx++)
                 {
-                    uint slot = header.x + i;
-                    if (slot >= MaxGridEntries)
-                        break;
-                    uint other = GridSurfels[slot];
-                    if (other == idx || SkipInFullCell(other, header.y, 32u, 0x517CC1B7u))
-                        continue;
-                    uint oOff = other * 4u;
-                    float4 ow0 = SurfelStates[oOff];
-                    float3 delta = ow0.xyz - pos;
-                    float distSq = dot(delta, delta);
-                    if (distSq >= shareRadiusSq)
-                        continue;
-                    float4 ow2 = SurfelStates[oOff + 2u];
-                    if (ow2.w <= 0.0)
-                        continue;
-                    float4 ow1 = SurfelStates[oOff + 1u];
-                    float nd = dot(normal, ow1.xyz);
-                    if (nd < 0.85)
-                        continue;
-                    float planeDist = max(abs(dot(delta, normal)), abs(dot(delta, ow1.xyz)));
-                    if (planeDist > maxPlane)
-                        continue;
+                    int cell = cx + CenterGridDim * (cy + CenterGridDim * cz);
+                    uint2 header = GridHeaders[cell];
+                    uint count = min(header.y, CellScanLimit);
+                    uint step = max(count / 18u, 1u);
+                    for (uint i = 0u; i < count; i += step)
+                    {
+                        uint slot = header.x + i;
+                        if (slot >= MaxGridEntries)
+                            break;
+                        uint other = GridSurfels[slot];
+                        if (other == idx)
+                            continue;
+                        uint oOff = other * 4u;
+                        float4 ow0 = SurfelStates[oOff];
+                        float3 delta = ow0.xyz - pos;
+                        float distSq = dot(delta, delta);
+                        if (distSq >= shareRadiusSq)
+                            continue;
+                        // Deduplicate across neighboring cells by accepting each neighbor only in its center cell
+                        int3 oc = clamp(int3(floor((ow0.xyz - SurfelGridOrigin) * invCellSize)) + CenterGridHalf, int3(0, 0, 0), last);
+                        if (any(oc != int3(cx, cy, cz)))
+                            continue;
+                        float4 ow2 = SurfelStates[oOff + 2u];
+                        if (ow2.w <= 0.0)
+                            continue;
+                        float4 ow1 = SurfelStates[oOff + 1u];
+                        float nd = dot(normal, ow1.xyz);
+                        if (nd < 0.88)
+                            continue;
+                        float3 avgNormal = normalize(normal + ow1.xyz);
+                        if (abs(dot(delta, avgNormal)) > maxPlane)
+                            continue;
 
-                    float t = saturate(1.0 - sqrt(distSq) / shareRadius);
-                    float nd2 = nd * nd;
-                    float w = (t * t * (3.0 - 2.0 * t)) * (nd2 * nd2) * saturate(ow2.w / 16.0);
-                    sum += ow2.rgb * w;
-                    weightSum += w;
+                        float t = saturate(1.0 - sqrt(distSq) / shareRadius);
+                        float nd2 = nd * nd;
+                        float nd4 = nd2 * nd2;
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 16.0);
+                        sum += ow2.rgb * w;
+                        weightSum += w;
+                    }
+                }
+            }
+            else
+            {
+                // Outer-grid surfels are spaced farther apart, so scale share reach moderately with radius
+                float outerShareRadius = clamp(radius * 1.25, 0.75, 1.8);
+                float outerShareRadiusSq = outerShareRadius * outerShareRadius;
+                int cell = WorldToGridCell(pos);
+                if (cell >= 0)
+                {
+                    uint2 header = GridHeaders[cell];
+                    uint count = min(header.y, CellScanLimit);
+                    uint step = max(count / 24u, 1u);
+                    for (uint i = 0u; i < count; i += step)
+                    {
+                        uint slot = header.x + i;
+                        if (slot >= MaxGridEntries)
+                            break;
+                        uint other = GridSurfels[slot];
+                        if (other == idx)
+                            continue;
+                        uint oOff = other * 4u;
+                        float4 ow0 = SurfelStates[oOff];
+                        float3 delta = ow0.xyz - pos;
+                        float distSq = dot(delta, delta);
+                        if (distSq >= outerShareRadiusSq)
+                            continue;
+                        float4 ow2 = SurfelStates[oOff + 2u];
+                        if (ow2.w <= 0.0)
+                            continue;
+                        float4 ow1 = SurfelStates[oOff + 1u];
+                        float nd = dot(normal, ow1.xyz);
+                        if (nd < 0.88)
+                            continue;
+                        float3 avgNormal = normalize(normal + ow1.xyz);
+                        if (abs(dot(delta, avgNormal)) > maxPlane)
+                            continue;
+
+                        float t = saturate(1.0 - sqrt(distSq) / outerShareRadius);
+                        float nd2 = nd * nd;
+                        float nd4 = nd2 * nd2;
+                        float w = (t * t * (3.0 - 2.0 * t)) * (nd4 * nd4) * saturate(ow2.w / 16.0);
+                        sum += ow2.rgb * w;
+                        weightSum += w;
+                    }
                 }
             }
 

@@ -22,7 +22,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;
     // Circular bilateral blur radii in quarter pixels (even pass count ends back in the quarter texture)
-    private static readonly float[] DenoiseRadii = [2.2f, 5.0f, 10.5f, 20.0f];
+    private static readonly float[] DenoiseRadii = [2.5f, 6.0f, 13.5f, 28.0f];
     // Rotated across 4 passes (0, 45, 22.5, 67.5 degrees) so taps form an isotropic multi-scale disk
     private static readonly Vector2[] DenoiseRotations =
     [

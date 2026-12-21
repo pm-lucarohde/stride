@@ -62,7 +62,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
                     float camDist = max(length(worldPos - CameraPosition), 0.25);
                     // Stay within the grid cell reach limit so newly spawned surfels do not shrink on the next frame
-                    float minRadius = max(0.05, SurfelGridCellSize * 0.25);
+                    float minRadius = max(0.05, SurfelGridCellSize * 0.16);
                     float maxRadius = min(max(SurfelReachLimit(worldPos) / 1.5, minRadius), 4.0);
                     radius = clamp(camDist * SurfelScreenRadius, minRadius, maxRadius);
 
@@ -101,14 +101,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                                 // Guard write with read check to avoid cache-line thrashing across threads
                                 if ((localIdx == 0u || w > 0.25) && asuint(SurfelStates[sOff + 3u].x) != SurfelFrameIndex)
                                     SurfelStates[sOff + 3u].x = asfloat(SurfelFrameIndex);
-                                if (coverage >= 0.6)
+                                if (coverage >= 0.8)
                                     break;
                             }
                         }
                     }
 
-                    // Spawn above the apply probe-fallback threshold (0.15) while keeping the surfel count lean
-                    if (coverage < 0.35 && cell >= 0 && !cellFull)
+                    // Spawn above the apply probe-fallback threshold while keeping dense smoothstep overlap
+                    if (coverage < 0.48 && cell >= 0 && !cellFull)
                     {
                         uint rng = HashUint((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
                         uint covQuant = (uint)clamp(coverage * 1023.0, 0.0, 1023.0);
