@@ -9,9 +9,7 @@ using Stride.Shaders.Spirv.Core;
 
 namespace Stride.Shaders.Parsing.SDSL;
 
-/// <summary>
-/// Methods of RayQuery&lt;Flags&gt;, as SPV_KHR_ray_query instructions. The ray query value is the pointer to the query.
-/// </summary>
+/// <summary>Compiles the methods of RayQuery&lt;Flags&gt; to SPV_KHR_ray_query instructions on the pointer to the query.</summary>
 public class RayQueryMethodsImplementations : RayQueryMethodsDeclarations
 {
     private static readonly ConcurrentDictionary<uint, RayQueryMethodsImplementations> Instances = new();
