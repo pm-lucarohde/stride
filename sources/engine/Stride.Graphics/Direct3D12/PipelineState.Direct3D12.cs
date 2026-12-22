@@ -484,7 +484,7 @@ namespace Stride.Graphics
                     if (entryOffset + 8 > part.Length)
                         return null;
                     var space = BinaryPrimitives.ReadUInt32LittleEndian(part[((int)entryOffset + 4)..]);
-                    if (space is BindlessResources.TextureRegisterSpace or BindlessResources.BufferRegisterSpace)
+                    if (BindlessResources.IsBindlessSpace(space))
                         return true;
                 }
                 return false;
@@ -642,16 +642,19 @@ namespace Stride.Graphics
 
                     int AddUnboundedBindlessTable(uint registerSpace)
                     {
-                        var ptr = (DescriptorRange1*)Alloc(sizeof(DescriptorRange1));
-                        *ptr = new DescriptorRange1
+                        var ptr = (DescriptorRange1*)Alloc((int)BindlessResources.MaxTypesPerTable * sizeof(DescriptorRange1));
+                        for (uint type = 0; type < BindlessResources.MaxTypesPerTable; type++)
                         {
-                            RangeType = DescriptorRangeType.Srv,
-                            NumDescriptors = uint.MaxValue,
-                            BaseShaderRegister = 0,
-                            RegisterSpace = registerSpace,
-                            Flags = DescriptorRangeFlags.DescriptorsVolatile | DescriptorRangeFlags.DataVolatile,
-                            OffsetInDescriptorsFromTableStart = 0,
-                        };
+                            ptr[type] = new DescriptorRange1
+                            {
+                                RangeType = DescriptorRangeType.Srv,
+                                NumDescriptors = uint.MaxValue,
+                                BaseShaderRegister = 0,
+                                RegisterSpace = registerSpace + type * BindlessResources.RegisterSpaceStride,
+                                Flags = DescriptorRangeFlags.DescriptorsVolatile | DescriptorRangeFlags.DataVolatile,
+                                OffsetInDescriptorsFromTableStart = 0,
+                            };
+                        }
                         var index = rootParams.Count;
                         rootParams.Add(new RootParameter1
                         {
@@ -659,7 +662,7 @@ namespace Stride.Graphics
                             ParameterType = RootParameterType.TypeDescriptorTable,
                             DescriptorTable = new RootDescriptorTable1
                             {
-                                NumDescriptorRanges = 1,
+                                NumDescriptorRanges = BindlessResources.MaxTypesPerTable,
                                 PDescriptorRanges = ptr,
                             },
                         });

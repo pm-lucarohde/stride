@@ -13,6 +13,13 @@ public sealed unsafe partial class BindlessResources
 {
     /// <summary>Register spaces matching Vulkan descriptor sets 1 (textures) and 2 (buffers).</summary>
     internal const uint TextureRegisterSpace = 1, BufferRegisterSpace = 2;
+    // A shader declares one table with several resource types: HLSL needs a register space for each, all over the same
+    // descriptors. The effect compiler numbers them the same way (SpirvTranslator.BindlessSpaceStride).
+    internal const uint RegisterSpaceStride = 10, MaxTypesPerTable = 8;
+
+    /// <summary>Gets whether a register space belongs to one of the two bindless tables.</summary>
+    internal static bool IsBindlessSpace(uint space)
+        => space < MaxTypesPerTable * RegisterSpaceStride && (space % RegisterSpaceStride) is TextureRegisterSpace or BufferRegisterSpace;
 
     private CpuDescriptorHandle textureCpuStart;
     private CpuDescriptorHandle bufferCpuStart;

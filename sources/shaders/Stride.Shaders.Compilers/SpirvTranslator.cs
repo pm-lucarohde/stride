@@ -175,6 +175,7 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
                 }
 
                 cross.CompilerHlslSetResourceBindingFlags(compiler, 0);
+                SeparateBindlessTypes(compiler, resources);
 
                 // A ray tracing shader reads its shader record from the root constants of the local root signature
                 var executionModel = cross.CompilerGetExecutionModel(compiler);
@@ -224,6 +225,36 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
             cross.ContextDestroy(context);
         }
     }
+
+    // HLSL allows one unbounded array per register space, SDSL several over one bindless table: each further one moves to a
+    // space of its own, which the root signature maps to the same descriptors
+    private static void SeparateBindlessTypes(Compiler* compiler, Resources* resources)
+    {
+        var arraysPerSet = new Dictionary<uint, uint>();
+        foreach (var type in (ReadOnlySpan<ResourceType>)[ResourceType.SeparateImage, ResourceType.StorageBuffer])
+        {
+            ReflectedResource* list;
+            nuint count;
+            cross.ResourcesGetResourceListForType(resources, type, &list, &count);
+            for (nuint i = 0; i < count; i++)
+            {
+                var handle = cross.CompilerGetTypeHandle(compiler, list[i].TypeId);
+                // An array without a size has dimension zero
+                if (cross.TypeGetNumArrayDimensions(handle) == 0 || cross.TypeGetArrayDimension(handle, 0) != 0)
+                    continue;
+                var set = cross.CompilerGetDecoration(compiler, list[i].Id, Decoration.DescriptorSet);
+                var index = arraysPerSet.GetValueOrDefault(set);
+                arraysPerSet[set] = index + 1;
+                if (index >= MaxBindlessTypesPerTable)
+                    throw new NotSupportedException($"A shader declares more than {MaxBindlessTypesPerTable} unbounded resource arrays in set {set}.");
+                if (index > 0)
+                    cross.CompilerSetDecoration(compiler, list[i].Id, Decoration.DescriptorSet, set + index * BindlessSpaceStride);
+            }
+        }
+    }
+
+    // BindlessResources.RegisterSpaceStride and MaxTypesPerTable of the Direct3D 12 root signature
+    private const uint BindlessSpaceStride = 10, MaxBindlessTypesPerTable = 8;
 
     /// <summary>The register space of the shader record constants on Direct3D 12, as the local root signature of a ray tracing pipeline declares it.</summary>
     internal const uint ShaderRecordRegisterSpace = 30;

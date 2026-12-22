@@ -141,6 +141,37 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         Assert.Contains("ByteAddressBuffer", hlsl);
     }
 
+    [Fact]
+    public void ResourceTypesOfOneBindlessTableGetTheirOwnSpaces()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        var (bytecode, _) = Mix("BindlessTypes", """
+            shader BindlessTypes
+            {
+                stage stream uint3 DispatchThreadId : SV_DispatchThreadID;
+                Texture2D<float4> Textures[];
+                ByteAddressBuffer RawBuffers[];
+                StructuredBuffer<float4> Colors[];
+                RWStructuredBuffer<float4> Output;
+
+                [numthreads(8, 1, 1)]
+                void CSMain()
+                {
+                    uint idx = streams.DispatchThreadId.x;
+                    Output[idx] = Textures[NonUniformResourceIndex(idx)].Load(int3(0, 0, 0)) + Colors[NonUniformResourceIndex(idx)][0]
+                                + asfloat(RawBuffers[NonUniformResourceIndex(idx)].Load(0));
+                }
+            }
+            """);
+
+        var translator = new SpirvTranslator(MemoryMarshal.Cast<byte, uint>(bytecode).ToArray().AsMemory());
+        var hlsl = translator.Translate(Backend.Hlsl, Assert.Single(translator.GetEntryPoints()), hlslShaderModel: 65, preserveStructuredBuffers: false);
+
+        // HLSL allows one unbounded array per space; the root signature maps both buffer spaces to the same descriptors
+        foreach (var space in new[] { "register(t0, space1)", "register(t0, space2)", "register(t0, space12)" })
+            Assert.Equal(2, hlsl.Split(space).Length);
+    }
+
     private const string BindlessGraphicsSource = """
         shader BindlessGraphics
         {
