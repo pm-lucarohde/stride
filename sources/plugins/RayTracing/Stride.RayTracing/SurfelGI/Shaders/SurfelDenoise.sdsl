@@ -12,6 +12,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float2 ViewOffset;
         float DepthScale;
         int2 QuarterSize;
+        // Disk radius of this pass in meters, so a surface gets the same blur at every distance
         float FilterRadius;
         // Per-pass rotation (cos, sin) so the 8-tap circular disk covers all directions across passes
         float2 FilterRotation;
@@ -29,13 +30,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return float3((ndc + ViewOffset) * ViewScale * scale, -linearDepth);
         }
 
-        void AccumulateTap(int2 pixel, float2 baseOffset, float2 rot, bool checkMidpoint, float radialWeight,
+        void AccumulateTap(int2 pixel, float2 baseOffset, float2 rot, float pixelRadius, bool checkMidpoint, float radialWeight,
                            float4 center, float3 centerNormal, float3 centerPosition, float centerLuma,
                            float invPlane, float invWorld, float contrastGain, inout float3 sum, inout float weightSum)
         {
             float2 rotated = float2(baseOffset.x * rot.x - baseOffset.y * rot.y,
                                     baseOffset.x * rot.y + baseOffset.y * rot.x);
-            int2 offset = int2(round(rotated * FilterRadius));
+            int2 offset = int2(round(rotated * pixelRadius));
             if (offset.x == 0 && offset.y == 0)
                 return;
             int2 tap = pixel + offset;
@@ -51,7 +52,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float cw = center.w;
                 float vw = value.w;
                 float prod = cw * vw;
-                if (FilterRadius > 8.0)
+                if (pixelRadius > 8.0)
                 {
                     int2 mid1 = pixel + int2(round(float2(offset) * (1.0 / 3.0)));
                     int2 mid2 = pixel + int2(round(float2(offset) * (2.0 / 3.0)));
@@ -112,16 +113,19 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float centerLuma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
 
             // Pre-multiply by log2(e) / 2 so Gaussian terms combine in one exp2
-            float worldRadius = clamp(center.w * 0.13, 0.52, 0.75);
+            float worldRadius = max(0.75, center.w * 0.03);
             float invWorld = 0.7213475 / (worldRadius * worldRadius);
-            float sigmaPlane = min(center.w * 0.002 * FilterRadius, 0.05) + 0.008;
+            float sigmaPlane = min(FilterRadius * 0.6, 0.05) + 0.008;
             float invPlane = 0.7213475 / (sigmaPlane * sigmaPlane);
             // Gentle radius-scaled contrast stopping smooths lumpy lamp halos while IGN rotation prevents box rings
-            float contrastGain = 1.5 + FilterRadius * 0.10;
-            bool checkMid = FilterRadius > 3.0;
+            float contrastGain = 1.5 + FilterRadius * 4.0;
+            float pixelsPerMeter = 0.5 * (float)QuarterSize.y / (abs(ViewScale.y) * (DepthScale > 0.5 ? max(center.w, 0.05) : 1.0));
+            float pixelRadius = min(FilterRadius * max(1.0, center.w * 0.06) * pixelsPerMeter, 96.0);
+            bool checkMid = pixelRadius > 3.0;
 
-            // Static per-pixel interleaved gradient noise rotates the disk to eliminate sparse-ring lamp boxes
-            float ign = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
+            // Noise turns the disk per pixel and frame, so the temporal pass averages the taps into a full disk
+            float2 noisePixel = float2(pixel) + 5.588238 * (float)(SurfelFrameIndex & 63u);
+            float ign = frac(52.9829189 * frac(dot(noisePixel, float2(0.06711056, 0.00583715))));
             float sA, cA;
             sincos(ign * 1.5707963, sA, cA);
             float2 rot = float2(FilterRotation.x * cA - FilterRotation.y * sA,
@@ -130,14 +134,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 sum = center.rgb;
             float weightSum = 1.0;
             // 4 inner taps at r = 0.45 (rotated 22.5 deg) + 4 outer taps at r = 1.0 (rotated 67.5 deg)
-            AccumulateTap(pixel, float2( 0.4157,  0.1722), rot, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2(-0.1722,  0.4157), rot, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2(-0.4157, -0.1722), rot, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2( 0.1722, -0.4157), rot, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2( 0.3827,  0.9239), rot, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2(-0.9239,  0.3827), rot, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2(-0.3827, -0.9239), rot, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
-            AccumulateTap(pixel, float2( 0.9239, -0.3827), rot, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.4157,  0.1722), rot, pixelRadius, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.1722,  0.4157), rot, pixelRadius, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.4157, -0.1722), rot, pixelRadius, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.1722, -0.4157), rot, pixelRadius, false, 0.784, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.3827,  0.9239), rot, pixelRadius, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.9239,  0.3827), rot, pixelRadius, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2(-0.3827, -0.9239), rot, pixelRadius, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
+            AccumulateTap(pixel, float2( 0.9239, -0.3827), rot, pixelRadius, checkMid, 0.350, center, centerNormal, centerPosition, centerLuma, invPlane, invWorld, contrastGain, sum, weightSum);
 
             QuarterIndirectOutput[pixel] = float4(sum / weightSum, center.w);
         }

@@ -1,0 +1,18 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Accumulates indirect diffuse with depth and transform IDs from sample 0 of multisampled prepass targets.</summary>
+    shader SurfelTemporalMS : SurfelTemporalBase
+    {
+        Texture2DMS<float> DepthInput;
+        Texture2DMS<float> TransformIdInput;
+
+        override float LoadDepth(int2 pixel, out uint transformId)
+        {
+            transformId = (uint)round(TransformIdInput.Load(pixel, 0));
+            return DepthInput.Load(pixel, 0);
+        }
+    };
+}

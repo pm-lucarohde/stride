@@ -1,0 +1,184 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Accumulates the blurred quarter-rate indirect diffuse over many frames at the same surface points.</summary>
+    /// <remarks>History follows the camera and the mesh of each pixel; taps off the pixel's surface plane are rejected.</remarks>
+    shader SurfelTemporalBase : ComputeShaderBase, SurfelCommon
+    {
+        float4x4 InverseViewProjection;
+        float4x4 ViewMatrix;
+        float4x4 PrevViewProjection;
+        float4x4 PrevInverseViewProjection;
+        float4x4 PrevViewMatrix;
+        int2 FullSize;
+        int2 QuarterSize;
+        // Subpixel offset of the MSAA sample read by LoadDepth (zero when non-MSAA)
+        float2 DepthSampleOffset;
+        uint HasHistory;
+        uint TransformCount;
+        float MaxHistory;
+
+        StructuredBuffer<float4> SurfelTransforms;
+        Texture2D<float4> CurrentInput;
+        // View-space normals, octahedral
+        Texture2D<float2> QuarterNormalInput;
+        Texture2D<float4> HistoryInput;
+        // Accumulated frames / 255, signed drift of the input from the history around 0.5
+        Texture2D<float2> HistoryMetaInput;
+        RWTexture2D<float4> HistoryOutput;
+        RWTexture2D<float2> HistoryMetaOutput;
+
+        float LoadDepth(int2 pixel, out uint transformId)
+        {
+            transformId = 0u;
+            return 1.0;
+        }
+
+        float3 Unproject(float2 fullPixel, float depth, float4x4 inverseViewProjection)
+        {
+            float2 uv = (fullPixel + 0.5 + DepthSampleOffset) / float2(FullSize);
+            float4 wp = mul(float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0), inverseViewProjection);
+            return wp.xyz / wp.w;
+        }
+
+        // Point on a quarter-rate pixel's camera ray at a linear depth
+        float3 PointAtDepth(int2 pixel, float linearDepth, float4x4 inverseViewProjection, float4x4 viewMatrix)
+        {
+            float2 fullPixel = float2(min(pixel * 2, FullSize - int2(1, 1)));
+            float3 nearPoint = Unproject(fullPixel, 0.0, inverseViewProjection);
+            float3 farPoint = Unproject(fullPixel, 0.999, inverseViewProjection);
+            float nearDepth = abs(mul(float4(nearPoint, 1.0), viewMatrix).z);
+            float farDepth = abs(mul(float4(farPoint, 1.0), viewMatrix).z);
+            return lerp(nearPoint, farPoint, (linearDepth - nearDepth) / max(farDepth - nearDepth, 1e-5));
+        }
+
+        // Average over the pixel's surface, for pixels that have too few frames to average over time
+        float3 SpatialAverage(int2 pixel, float4 center, float3 position, float3 viewNormal, float3 normal)
+        {
+            float3 sum = center.rgb;
+            float weightSum = 1.0;
+            for (int y = -2; y <= 2; y++)
+            for (int x = -2; x <= 2; x++)
+            {
+                int2 tap = pixel + int2(x, y) * 2;
+                if ((x == 0 && y == 0) || any(tap < 0) || any(tap >= QuarterSize))
+                    continue;
+                float4 value = CurrentInput.Load(int3(tap, 0));
+                if (value.w <= 0.0 || dot(OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0))), viewNormal) < 0.9)
+                    continue;
+                float3 tapPosition = PointAtDepth(tap, value.w, InverseViewProjection, ViewMatrix);
+                if (abs(dot(tapPosition - position, normal)) > 0.01 + 0.004 * center.w)
+                    continue;
+                sum += value.rgb;
+                weightSum += 1.0;
+            }
+            return sum / weightSum;
+        }
+
+        // Moves a point and normal back to where the pixel's mesh or bone had them in the previous frame
+        void ToPreviousFrame(uint transformId, inout float3 position, inout float3 normal)
+        {
+            if (transformId == 0u || transformId >= TransformCount)
+                return;
+            uint row = transformId * 3u;
+            float4 r0 = SurfelTransforms[row];
+            float4 r1 = SurfelTransforms[row + 1u];
+            float4 r2 = SurfelTransforms[row + 2u];
+            float3 c0 = cross(r1.xyz, r2.xyz);
+            float3 c1 = cross(r2.xyz, r0.xyz);
+            float3 c2 = cross(r0.xyz, r1.xyz);
+            float det = dot(r0.xyz, c0);
+            if (abs(det) < 1e-8)
+                return;
+            float3 p = position - float3(r0.w, r1.w, r2.w);
+            position = (c0 * p.x + c1 * p.y + c2 * p.z) / det;
+            normal = normalize(r0.xyz * normal.x + r1.xyz * normal.y + r2.xyz * normal.z);
+        }
+
+        override void Compute()
+        {
+            int2 pixel = int2(streams.DispatchThreadId.xy);
+            if (any(pixel >= QuarterSize))
+                return;
+            float4 current = CurrentInput.Load(int3(pixel, 0));
+            if (current.w <= 0.0)
+            {
+                HistoryOutput[pixel] = float4(0, 0, 0, 0);
+                HistoryMetaOutput[pixel] = float2(0, 0);
+                return;
+            }
+
+            int2 fullPixel = min(pixel * 2, FullSize - int2(1, 1));
+            uint transformId;
+            float depth = LoadDepth(fullPixel, transformId);
+            float3 position = Unproject(float2(fullPixel), depth, InverseViewProjection);
+            float3 prevPosition = position;
+            float3 viewNormal = OctahedralDecode(QuarterNormalInput.Load(int3(pixel, 0)));
+            float3 normal = normalize(mul(ViewMatrix, float4(viewNormal, 0)).xyz);
+            float3 prevNormal = normal;
+            ToPreviousFrame(transformId, prevPosition, prevNormal);
+
+            float3 history = 0;
+            float frames = 0;
+            float drift = 0;
+            float weightSum = 0;
+            float4 prevClip = mul(float4(prevPosition, 1.0), PrevViewProjection);
+            if (HasHistory != 0u && prevClip.w > 1e-5)
+            {
+                float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
+                float2 coord = (prevUv * float2(FullSize) - 0.5 - DepthSampleOffset) * 0.5;
+                int2 corner = int2(floor(coord));
+                float2 f = coord - float2(corner);
+                float planeTolerance = 0.01 + 0.004 * abs(mul(float4(prevPosition, 1.0), PrevViewMatrix).z);
+                [unroll]
+                for (int i = 0; i < 4; i++)
+                {
+                    int2 o = int2(i & 1, i >> 1);
+                    int2 tap = corner + o;
+                    if (any(tap < 0) || any(tap >= QuarterSize))
+                        continue;
+                    float4 value = HistoryInput.Load(int3(tap, 0));
+                    if (value.w <= 0.0)
+                        continue;
+                    float3 tapPosition = PointAtDepth(tap, value.w, PrevInverseViewProjection, PrevViewMatrix);
+                    if (abs(dot(tapPosition - prevPosition, prevNormal)) > planeTolerance)
+                        continue;
+                    float w = (o.x == 0 ? 1.0 - f.x : f.x) * (o.y == 0 ? 1.0 - f.y : f.y) + 1e-4;
+                    history += value.rgb * w;
+                    float2 meta = HistoryMetaInput.Load(int3(tap, 0));
+                    frames += meta.x * 255.0 * w;
+                    drift += (meta.y * 2.0 - 1.0) * w;
+                    weightSum += w;
+                }
+            }
+
+            if (weightSum <= 0.01 || frames < 8.0 * weightSum)
+                current.rgb = SpatialAverage(pixel, current, position, viewNormal, normal);
+            float3 result = current.rgb;
+            if (weightSum > 0.01)
+            {
+                history /= weightSum;
+                frames /= weightSum;
+                drift /= weightSum;
+                float currentLuma = dot(current.rgb, float3(0.2126, 0.7152, 0.0722));
+                float historyLuma = dot(history, float3(0.2126, 0.7152, 0.0722));
+                float difference = (currentLuma - historyLuma) / max(max(currentLuma, historyLuma), 0.02);
+                // Noise changes sign from frame to frame; only a lasting one-sided difference is a change of light
+                drift = lerp(drift, difference, 0.15);
+                float response = smoothstep(0.12, 0.45, abs(drift)) * 0.25;
+                frames = min(frames + 1.0, MaxHistory);
+                result = lerp(history, current.rgb, max(1.0 / frames, response));
+            }
+            else
+            {
+                frames = 1.0;
+                drift = 0.0;
+            }
+
+            HistoryOutput[pixel] = float4(result, current.w);
+            HistoryMetaOutput[pixel] = float2(frames / 255.0, drift * 0.5 + 0.5);
+        }
+    };
+}
