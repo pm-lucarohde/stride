@@ -4,7 +4,7 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Traces binned short surfel rays inline, shading hits with albedo, direct lights and surfel/probe reuse.</summary>
-    shader SurfelTrace : ComputeShaderBase, RayTracingLightingBase, RayTracingEmissiveBase, ProbeClipmapSampling, SurfelCommon
+    shader SurfelTrace : ComputeShaderBase, RayTracingLightingBase, RayTracingEmissiveBase, ProbeClipmapSampling, SurfelDiscOrigin
     {
         float SurfelRayLength;
         StructuredBuffer<uint> SurfelCounters;
@@ -74,7 +74,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint sOff = surfelIdx * 4u;
             float4 sw0 = SurfelStates[sOff];
             float4 sw1 = SurfelStates[sOff + 1u];
-            float3 origin = sw0.xyz + sw1.xyz * clamp(sw0.w * 0.015, 0.004, 0.015);
+            float3 origin = SurfelRayOrigin(sw0.xyz, sw1.xyz, sw0.w, SurfelRaySeed(originalIdx));
 
             RayDesc ray;
             ray.Origin = origin;

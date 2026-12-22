@@ -4,7 +4,7 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Integrates traced rays per alive surfel using an adaptive moving average, radial depth and 6x6 ray guiding.</summary>
-    shader SurfelIntegrate : ComputeShaderBase, RayTracingEmissiveBase, SurfelCommon
+    shader SurfelIntegrate : ComputeShaderBase, RayTracingEmissiveBase, SurfelDiscOrigin
     {
         float SurfelRayLength;
         StructuredBuffer<uint> SurfelAliveList;
@@ -113,8 +113,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float3 localDir = float3(dot(dir, tangent), dot(dir, bitangent), max(dot(dir, normal), 0.0));
                 float2 hemiUv = HemisphereEncode(localDir);
 
-                // Update 4x4 normalized radial variance depth moments from non-grazing front-face rays only
-                if (localDir.z >= 0.12)
+                // Update 4x4 normalized radial variance depth moments from non-grazing front-face rays of its center
+                if (localDir.z >= 0.12 && SurfelRayAtCenter(radius, SurfelRaySeed(slot)))
                 {
                     int2 dCell = clamp(int2(hemiUv * (float)RadialDepthSize), int2(0, 0), int2(RadialDepthSize - 1, RadialDepthSize - 1));
                     float d = clamp(hit.w / max(maxDepth, 1e-4), 0.1, 1.0);
@@ -135,10 +135,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             batchIrradiance /= (float)validRays;
             if (EmissiveLightCount > 0)
             {
-                float3 origin = w0.xyz + normal * clamp(radius * 0.015, 0.004, 0.015);
                 int draws = w2.w < 512.0 ? 4 : 2;
                 uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
-                float3 emissiveIrr = SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, emSeed, draws);
+                float3 emissiveIrr = 0;
+                for (int d = 0; d < draws; d++)
+                {
+                    uint drawSeed = HashUint(emSeed + (uint)d * 2654435761u);
+                    float3 origin = SurfelRayOrigin(w0.xyz, normal, radius, drawSeed);
+                    emissiveIrr += SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, HashUint(drawSeed + 7u), 1) / (float)draws;
+                }
                 if (all(isfinite(emissiveIrr)))
                 {
                     emissiveIrr = max(emissiveIrr, 0.0);

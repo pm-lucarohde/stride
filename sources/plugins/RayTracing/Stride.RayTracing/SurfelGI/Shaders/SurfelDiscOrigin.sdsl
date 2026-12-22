@@ -1,0 +1,54 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Picks where the rays of a surfel start, so a large distant surfel gathers the mean light of its disc.</summary>
+    shader SurfelDiscOrigin : RayTracingSceneBase, SurfelCommon
+    {
+        // One ray in eight stays at the center, where the radial depth moments are measured
+        static const float CenterShare = 0.125;
+        static const float SupportHeight = 0.05;
+
+        uint SurfelRaySeed(uint raySlot)
+        {
+            return HashUint(raySlot * 2654435761u ^ (SurfelFrameIndex * 747796405u + 59u));
+        }
+
+        // Surfels below 0.2 m stay points; the spread reaches the full radius at 0.4 m
+        float SurfelRaySpread(float radius)
+        {
+            return radius * saturate((radius - 0.2) * 5.0);
+        }
+
+        bool SurfelRayAtCenter(float radius, uint seed)
+        {
+            uint rng = seed;
+            return SurfelRaySpread(radius) <= 0.0 || Rand01(rng) < CenterShare;
+        }
+
+        /// <summary>Gets a start point on the surfel's disc that lies on the same surface, or else its center.</summary>
+        float3 SurfelRayOrigin(float3 pos, float3 normal, float radius, uint seed)
+        {
+            float3 lift = normal * clamp(radius * 0.015, 0.004, 0.015);
+            if (SurfelRayAtCenter(radius, seed))
+                return pos + lift;
+
+            uint rng = HashUint(seed + 1u);
+            float angle = 2.0 * SurfelPi * Rand01(rng);
+            float distance = max(SurfelRaySpread(radius) * sqrt(Rand01(rng)), 0.01);
+            float3 tangent, bitangent;
+            BuildTangentBasis(normal, tangent, bitangent);
+            float3 side = tangent * cos(angle) + bitangent * sin(angle);
+            float3 above = pos + normal * SupportHeight;
+            // Past an edge or behind a wall, the opposite side of the disc is tried before the center
+            for (int i = 0; i < 2; i++)
+            {
+                if (IsVisible(above, side, distance) && !IsVisible(above + side * distance, -normal, 2.0 * SupportHeight))
+                    return pos + side * distance + lift;
+                side = -side;
+            }
+            return pos + lift;
+        }
+    };
+}
