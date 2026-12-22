@@ -107,17 +107,23 @@ public abstract class RayTracingGameTestBase : GameTestBase
         if (Renderer is null || FrameGameSystem.CurrentFrame != CheckedFrame)
             return;
 
-        using var image = GraphicsDevice.Presenter.BackBuffer.GetDataAsImage(GraphicsContext.CommandList);
+        Pixels = ReadPixels(GraphicsDevice.Presenter.BackBuffer);
+        OnCheckedFrame();
+    }
+
+    /// <summary>Reads an 8-bit color texture back, in linear colors.</summary>
+    protected Color4[] ReadPixels(Texture texture)
+    {
+        using var image = texture.GetDataAsImage(GraphicsContext.CommandList);
         var format = image.Description.Format;
         var swap = format is PixelFormat.B8G8R8A8_UNorm or PixelFormat.B8G8R8A8_UNorm_SRgb;
         var srgb = format.IsSRgb;
-        Pixels = image.PixelBuffer[0].GetPixels<Color>().Select(c =>
+        return image.PixelBuffer[0].GetPixels<Color>().Select(c =>
         {
             var color = swap ? new Color(c.B, c.G, c.R, c.A) : c;
             var value = color.ToColor4();
             return srgb ? value.ToLinear() : value;
         }).ToArray();
-        OnCheckedFrame();
     }
 
     protected override void Destroy()

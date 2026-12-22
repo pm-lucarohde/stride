@@ -154,7 +154,7 @@ internal sealed class RayTracingScene : IDisposable
 
     /// <summary>Builds the structures and tables of the enabled models of <paramref name="modelProcessor"/>, once per frame.</summary>
     /// <remarks>Commands recorded after it can trace <see cref="TopLevel"/> from compute shaders.</remarks>
-    public void Update(CommandList commandList, ModelRenderProcessor modelProcessor, Vector3 viewPosition, int frame)
+    public void Update(CommandList commandList, ModelRenderProcessor modelProcessor, List<Vector3> viewPositions, int frame)
     {
         if (frame == lastFrame)
             return;
@@ -168,7 +168,7 @@ internal sealed class RayTracingScene : IDisposable
         if (modelProcessor is not null)
         {
             foreach (var (component, renderModel) in modelProcessor.RenderModels)
-                AddModel(component, renderModel, modelProcessor, viewPosition, frame);
+                AddModel(component, renderModel, modelProcessor, viewPositions, frame);
         }
         BuildEmissiveTable();
         ReleaseUnused(frame);
@@ -265,7 +265,7 @@ internal sealed class RayTracingScene : IDisposable
         topLevelScratch?.Dispose();
     }
 
-    private void AddModel(ModelComponent component, RenderModel renderModel, ModelRenderProcessor modelProcessor, Vector3 viewPosition, int frame)
+    private void AddModel(ModelComponent component, RenderModel renderModel, ModelRenderProcessor modelProcessor, List<Vector3> viewPositions, int frame)
     {
         if (component is null || !component.Enabled || renderModel.Meshes is null || renderModel.Materials is null)
             return;
@@ -279,7 +279,7 @@ internal sealed class RayTracingScene : IDisposable
 
         if (settings?.ProxyModel is { Meshes.Count: > 0 } proxyModel)
         {
-            AddProxyModel(component, renderModel, proxyModel, alphaTested, alphaCutoff, viewPosition, frame);
+            AddProxyModel(component, renderModel, proxyModel, alphaTested, alphaCutoff, viewPositions, frame);
             return;
         }
 
@@ -294,8 +294,7 @@ internal sealed class RayTracingScene : IDisposable
                 continue;
 
             var bounds = renderMesh.BoundingBox;
-            var distance = Vector3.Distance(bounds.Center, viewPosition);
-            if (distance > 0 && bounds.Extent.Length() < MinimumAngularSize * distance)
+            if (IsTooSmall(in bounds, viewPositions))
                 continue;
 
             AccelerationStructure bottomLevel;
@@ -325,11 +324,19 @@ internal sealed class RayTracingScene : IDisposable
         }
     }
 
-    private void AddProxyModel(ModelComponent component, RenderModel renderModel, Model proxyModel, bool alphaTested, float alphaCutoff, Vector3 viewPosition, int frame)
+    // One scene serves all cameras, so an object stays while any of them is close enough
+    private bool IsTooSmall(in BoundingBoxExt bounds, List<Vector3> viewPositions)
+    {
+        var nearest = float.MaxValue;
+        foreach (var position in viewPositions)
+            nearest = MathF.Min(nearest, Vector3.Distance(bounds.Center, position));
+        return nearest > 0 && bounds.Extent.Length() < MinimumAngularSize * nearest;
+    }
+
+    private void AddProxyModel(ModelComponent component, RenderModel renderModel, Model proxyModel, bool alphaTested, float alphaCutoff, List<Vector3> viewPositions, int frame)
     {
         var bounds = new BoundingBoxExt(component.BoundingBox);
-        var distance = Vector3.Distance(bounds.Center, viewPosition);
-        if (distance > 0 && bounds.Extent.Length() < MinimumAngularSize * distance)
+        if (IsTooSmall(in bounds, viewPositions))
             return;
 
         MaterialPass fallbackPass = null;

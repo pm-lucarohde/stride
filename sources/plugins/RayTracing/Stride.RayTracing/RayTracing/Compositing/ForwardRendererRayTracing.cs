@@ -20,14 +20,16 @@ using Stride.Rendering.Shadows;
 namespace Stride.Rendering.RayTracing;
 
 /// <summary>A forward renderer that keeps a ray tracing scene of the models it renders, and lights it with surfel GI.</summary>
-/// <remarks>Its probes and surfels follow one camera: give each camera its own renderer. On a device without inline
-/// ray tracing it renders like <see cref="ForwardRenderer"/> and logs why once.</remarks>
+/// <remarks>Each camera it draws gets its own probes and surfels, with their memory and GPU time. On a device without
+/// inline ray tracing it renders like <see cref="ForwardRenderer"/> and logs why once.</remarks>
 [Display("Forward & ray tracing renderer")]
 public class ForwardRendererRayTracing : ForwardRenderer
 {
     private const int DebugThreads = 8;
     private const int TimestampRingSize = 4;
     private const int TimestampCount = 10;
+    // A camera that pauses for a moment finds its light again
+    private const int CameraReleaseFrames = 30;
     private const string PrepassEffectName = "SurfelPrepassEffect";
     private static readonly Logger Log = GlobalLogger.GetLogger(nameof(ForwardRendererRayTracing));
 
@@ -40,8 +42,11 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private readonly long[] timestampBuffer = new long[TimestampCount];
     private IShadowMapRenderer shadowMapRenderer;
     private RayTracingScene scene;
-    private ProbeClipmap clipmap;
-    private SurfelGIPipeline surfelGI;
+    private readonly Dictionary<RenderView, CameraIllumination> cameras = [];
+    private readonly List<RenderView> releasedCameras = [];
+    private readonly List<Vector3> viewPositions = [];
+    // The camera that is collected or drawn, null without GI
+    private CameraIllumination camera;
     private SurfelTransformTable transformTable;
     private ComputeEffectShader hitAlbedoEffect;
     private ImageScaler debugScaler;
@@ -55,9 +60,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
     private int activeTimestampNext;
     private int timestampWriteIndex;
     private long lastPrepassBytes;
-    private int lastClipmapFrame = -1;
+    private int lastCollectedFrame = -1;
     private bool tracesShadows;
-    private int lastSurfelWorldFrame = -1;
 
     /// <summary>Gets or sets what is drawn over the view to inspect the ray tracing scene.</summary>
     [DefaultValue(RayTracingDebugView.None)]
@@ -84,11 +88,19 @@ public class ForwardRendererRayTracing : ForwardRenderer
     [Display("Ray-traced shadows")]
     public RayTracedShadowSettings Shadows { get; set; } = new();
 
-    /// <summary>Reports the GPU memory allocated for probes, surfels, grid, rays, prepass, indirect diffuse and AS.</summary>
+    /// <summary>Reports the GPU memory allocated for probes, surfels, grid, rays, prepass, indirect diffuse and AS, over all cameras.</summary>
     public SurfelGIMemoryReport GetMemoryReport()
     {
-        var probesBytes = clipmap?.AllocatedBytes ?? 0L;
-        var (surfelsBytes, gridBytes, raysBytes, indirectBytes) = surfelGI?.GetMemoryUsage() ?? (0L, 0L, 0L, 0L);
+        long probesBytes = 0, surfelsBytes = 0, gridBytes = 0, raysBytes = 0, indirectBytes = 0;
+        foreach (var illumination in cameras.Values)
+        {
+            probesBytes += illumination.Clipmap?.AllocatedBytes ?? 0L;
+            var (surfels, grid, rays, indirect) = illumination.Surfels?.GetMemoryUsage() ?? (0L, 0L, 0L, 0L);
+            surfelsBytes += surfels;
+            gridBytes += grid;
+            raysBytes += rays;
+            indirectBytes += indirect;
+        }
         surfelsBytes += transformTable?.Buffer?.SizeInBytes ?? 0L;
         var (asBytes, auxBytes) = scene?.GetMemoryUsage() ?? (0L, 0L);
         return new SurfelGIMemoryReport(probesBytes, surfelsBytes, gridBytes, raysBytes, lastPrepassBytes, indirectBytes, asBytes, auxBytes);
@@ -98,9 +110,13 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
     internal RayTracingLighting Lighting => lighting;
 
-    internal ProbeClipmap Clipmap => clipmap;
+    /// <summary>Gets the probes of the camera drawn last.</summary>
+    internal ProbeClipmap Clipmap => camera?.Clipmap;
 
-    internal SurfelGIPipeline SurfelGI => surfelGI;
+    /// <summary>Gets the surfels of the camera drawn last.</summary>
+    internal SurfelGIPipeline SurfelGI => camera?.Surfels;
+
+    internal int CameraCount => cameras.Count;
 
     private bool UseSurfels => scene is not null && GBufferRenderStage is not null && GlobalIllumination is { Enabled: true, SurfelsEnabled: true };
 
@@ -148,6 +164,14 @@ public class ForwardRendererRayTracing : ForwardRenderer
     protected override void CollectCore(RenderContext context)
     {
         base.CollectCore(context);
+        var frame = context.RenderSystem.FrameCounter;
+        if (frame != lastCollectedFrame)
+        {
+            lastCollectedFrame = frame;
+            viewPositions.Clear();
+            ReleaseCameras(frame);
+        }
+        viewPositions.Add(ViewPosition(context));
         var sceneInstance = SceneInstance.GetCurrent(context);
         var modelProcessor = sceneInstance?.GetProcessor<ModelRenderProcessor>();
         // Lights bind the scene while the frame prepares, before Draw updates it
@@ -167,52 +191,77 @@ public class ForwardRendererRayTracing : ForwardRenderer
         if (scene is null || settings is not { Enabled: true })
         {
             RemovePrepassSelector();
-            clipmap?.Dispose();
-            clipmap = null;
-            surfelGI?.Dispose();
-            surfelGI = null;
+            DisposeCameras();
         }
         else
         {
-            if (clipmap is not null && !clipmap.Matches(settings))
+            if (!cameras.TryGetValue(CameraKey(context.RenderView), out camera))
+                cameras.Add(CameraKey(context.RenderView), camera = new CameraIllumination());
+            camera.LastCollectedFrame = frame;
+            if (camera.Clipmap is not null && !camera.Clipmap.Matches(settings))
             {
-                clipmap.Dispose();
-                clipmap = null;
+                camera.Clipmap.Dispose();
+                camera.Clipmap = null;
             }
-            clipmap ??= new ProbeClipmap(context, settings);
+            camera.Clipmap ??= new ProbeClipmap(context, settings);
             // Lights read the placement of the probes when they prepare, before the frame draws
-            clipmap.Place(ViewPosition(context));
+            camera.Clipmap.Place(ViewPosition(context));
 
             if (UseSurfels)
             {
-                if (surfelGI is not null && !surfelGI.Matches(settings))
+                if (camera.Surfels is not null && !camera.Surfels.Matches(settings))
                 {
-                    surfelGI.Dispose();
-                    surfelGI = null;
+                    camera.Surfels.Dispose();
+                    camera.Surfels = null;
                 }
-                surfelGI ??= new SurfelGIPipeline(context, settings);
+                camera.Surfels ??= new SurfelGIPipeline(context, settings);
                 EnsurePrepassSelector();
                 // The depth buffer can differ from the viewport (stereo eyes, a reused larger buffer): the pipeline keeps the size the view drew
                 var viewport = context.ViewportState.Viewport0;
-                surfelGI.EnsureScreenTargets(context.RenderView, (int)viewport.Width, (int)viewport.Height, context.RenderSystem.FrameCounter);
-                transformTable.Update(modelProcessor?.RenderModels, context.RenderSystem.FrameCounter, Math.Max(settings.SurfelRecycleFrames, 4) + 2);
+                camera.Surfels.EnsureScreenTargets(context.RenderView, (int)viewport.Width, (int)viewport.Height, frame);
+                transformTable.Update(modelProcessor?.RenderModels, frame, Math.Max(settings.SurfelRecycleFrames, 4) + 2);
             }
             else
             {
                 RemovePrepassSelector();
-                surfelGI?.Dispose();
-                surfelGI = null;
+                camera.Surfels?.Dispose();
+                camera.Surfels = null;
             }
         }
         // Lights and per-draw transform IDs find this renderer's state through the view, so several cameras stay apart
-        var frame = context.RenderSystem.FrameCounter;
         var views = RayTracingViews.Get(context);
         views.RemoveBefore(frame);
         if (scene is not null)
         {
             views.Set(context.RenderView, new RayTracingViews.State(this, frame, scene, traceShadows ? Shadows : null,
-                                                                   clipmap, surfelGI, surfelGI is not null ? transformTable : null));
+                                                                   camera?.Clipmap, camera?.Surfels, camera?.Surfels is not null ? transformTable : null));
         }
+    }
+
+    // Stereo eyes take their lighting from the view the renderer collects
+    private static RenderView CameraKey(RenderView view) => view.LightingView ?? view;
+
+    private void ReleaseCameras(int frame)
+    {
+        foreach (var (view, illumination) in cameras)
+        {
+            if (frame - illumination.LastCollectedFrame > CameraReleaseFrames)
+                releasedCameras.Add(view);
+        }
+        foreach (var view in releasedCameras)
+        {
+            cameras[view].Dispose();
+            cameras.Remove(view);
+        }
+        releasedCameras.Clear();
+    }
+
+    private void DisposeCameras()
+    {
+        foreach (var illumination in cameras.Values)
+            illumination.Dispose();
+        cameras.Clear();
+        camera = null;
     }
 
     // Ahead of the renderers that use shadow maps: they get the lights these pass on
@@ -272,6 +321,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         activeTimestampPool = null;
         activeTimestampSlot = -1;
         activeTimestampNext = 0;
+        camera = cameras.GetValueOrDefault(CameraKey(context.RenderView));
         if (scene is not null)
         {
             if (ProfilingEnabled && GraphicsDevice.TimestampFrequency > 0)
@@ -286,17 +336,17 @@ public class ForwardRendererRayTracing : ForwardRenderer
                 drawContext.CommandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
                                                       BarrierSync.AccelerationStructureBuild | BarrierSync.ComputeShader, BarrierAccess.ShaderRead);
             }
-            scene.Update(drawContext.CommandList, modelProcessor, ViewPosition(context), context.RenderSystem.FrameCounter);
-            if (surfelGI is not null)
+            scene.Update(drawContext.CommandList, modelProcessor, viewPositions, context.RenderSystem.FrameCounter);
+            if (camera?.Surfels is not null)
                 transformTable.Upload(drawContext.CommandList);
             RecordTimestamp(drawContext.CommandList, 1);
 
-            if (clipmap is not null && !ShouldRunGBufferPass)
+            if (camera?.Clipmap is not null && !ShouldRunGBufferPass)
             {
                 RecordTimestamp(drawContext.CommandList, 3);
                 lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights);
                 lighting.Upload(GraphicsDevice, drawContext.CommandList);
-                clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
+                camera.Clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
                 RecordTimestamp(drawContext.CommandList, 4);
             }
         }
@@ -309,7 +359,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         base.OnGBufferRendered(context, drawContext);
         // Lights read the indirect texture of this view whenever it exists: an empty one sends them to the probes
         if (!TraceAndApply(context, drawContext))
-            surfelGI?.ClearIndirect(drawContext.CommandList, context.RenderView);
+            camera?.Surfels?.ClearIndirect(drawContext.CommandList, context.RenderView);
     }
 
     private bool TraceAndApply(RenderContext context, RenderDrawContext drawContext)
@@ -322,9 +372,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
 
         // Shadow maps are already drawn before DrawView, so probes and surfels can tap the directional atlas
         var frame = context.RenderSystem.FrameCounter;
-        if (clipmap is not null && lastClipmapFrame != frame)
+        if (camera?.Clipmap is not null && camera.LastProbeFrame != frame)
         {
-            lastClipmapFrame = frame;
+            camera.LastProbeFrame = frame;
             if (ViewIndex == 0)
                 RecordTimestamp(drawContext.CommandList, 3);
             var sceneInstance = SceneInstance.GetCurrent(context);
@@ -332,13 +382,13 @@ public class ForwardRendererRayTracing : ForwardRenderer
             // With traced shadows the sun's shadow map is not drawn this frame, so ray hits trace the sun too
             lighting.Update(sceneInstance?.GetProcessor<LightProcessor>()?.Lights, tracesShadows ? null : shadowMapRenderer, context.RenderView.LightingView ?? context.RenderView);
             lighting.Upload(GraphicsDevice, drawContext.CommandList);
-            clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
+            camera.Clipmap.Update(drawContext, scene, lighting, GlobalIllumination);
             if (ViewIndex == 0)
                 RecordTimestamp(drawContext.CommandList, 4);
         }
 
         // Side-by-side stereo without PostEffects shares one render target; fall back to world-space probes there
-        if (surfelGI is null || clipmap is null || (ViewCount > 1 && PostEffects is null))
+        if (camera is not { Surfels: { } surfelGI, Clipmap: { } clipmap } || (ViewCount > 1 && PostEffects is null))
             return false;
 
         var normalIndex = GBufferRenderStage.OutputValidator.Find<NormalTargetSemantic>();
@@ -352,7 +402,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         lastPrepassBytes = (long)normalTexture.Width * normalTexture.Height * samples
             * (normalTexture.Format.SizeInBytes + transformIdTexture.Format.SizeInBytes);
 
-        var runWorldUpdate = lastSurfelWorldFrame != frame;
+        var runWorldUpdate = camera.LastSurfelFrame != frame;
         var invViewProj = Matrix.Invert(context.RenderView.ViewProjection);
         var pool = ViewIndex == 0 ? activeTimestampPool : null;
         var updated = surfelGI.Update(drawContext, scene, lighting, clipmap, transformTable, GlobalIllumination,
@@ -360,7 +410,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
                                       context.RenderView, in context.RenderView.View, in invViewProj, ViewPosition(context), frame,
                                       runWorldUpdate, pool, timestampBase: 5);
         if (updated)
-            lastSurfelWorldFrame = frame;
+            camera.LastSurfelFrame = frame;
         if (pool is not null && updated)
             activeTimestampNext = TimestampCount;
 
@@ -376,8 +426,8 @@ public class ForwardRendererRayTracing : ForwardRenderer
             return;
         if (DebugView == RayTracingDebugView.HitAlbedo)
             DrawHitAlbedo(context, drawContext);
-        else if (surfelGI is not null && clipmap is not null)
-            DrawSurfelDebugView(context, drawContext);
+        else if (camera is { Surfels: { } surfelGI, Clipmap: { } clipmap })
+            DrawSurfelDebugView(context, drawContext, surfelGI, clipmap);
     }
 
     protected override void Destroy()
@@ -404,12 +454,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
         requestedDeformations.Clear();
         currentDeformations.Clear();
         staleDeformations.Clear();
-        surfelGI?.Dispose();
-        surfelGI = null;
+        DisposeCameras();
         transformTable?.Dispose();
         transformTable = null;
-        clipmap?.Dispose();
-        clipmap = null;
         scene?.Dispose();
         scene = null;
         base.Destroy();
@@ -497,7 +544,7 @@ public class ForwardRendererRayTracing : ForwardRenderer
         }
     }
 
-    private void DrawSurfelDebugView(RenderContext context, RenderDrawContext drawContext)
+    private void DrawSurfelDebugView(RenderContext context, RenderDrawContext drawContext, SurfelGIPipeline surfelGI, ProbeClipmap clipmap)
     {
         var normalIndex = GBufferRenderStage?.OutputValidator.Find<NormalTargetSemantic>() ?? -1;
         if (normalIndex < 0 || normalIndex >= CurrentGBufferRenderTargets.Count || CurrentDepthStencil is null)
