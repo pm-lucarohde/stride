@@ -2,10 +2,11 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
 using System;
+using Stride.Graphics;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
-/// <summary>Stamps each mesh's persistent surfel transform index and validates bone prepass permutations.</summary>
+/// <summary>Stamps each mesh's persistent surfel transform index and sets the effect permutations of the prepass.</summary>
 public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
 {
     private StaticObjectPropertyKey<RenderEffect> renderEffectKey;
@@ -24,8 +25,11 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
     public override void PrepareEffectPermutations(RenderDrawContext context)
     {
         // Every renderer tracks all models of the scene, so any table knows which meshes have bones
-        var table = RayTracingViews.Find(context.RenderContext)?.AnyTransforms(RenderSystem.FrameCounter);
-        if (table is null)
+        var views = RayTracingViews.Find(context.RenderContext);
+        var table = views?.AnyTransforms(RenderSystem.FrameCounter);
+        // Traced shadows change the compiler of the opaque pass on Direct3D 12, and the prepass has to give the same depths
+        var useDxc = GraphicsDevice.Platform == GraphicsPlatform.Direct3D12 && views is not null && views.AnyTracedShadows(RenderSystem.FrameCounter, out _);
+        if (table is null && !useDxc)
             return;
 
         var root = (RootEffectRenderFeature)RootRenderFeature;
@@ -35,13 +39,15 @@ public sealed class SurfelTransformIdRenderFeature : SubRenderFeature
         {
             if (root.GetObjectNode(objectNodeReference).RenderObject is not RenderMesh renderMesh)
                 continue;
-            var hasBones = table.HasBones(renderMesh);
+            var hasBones = table is not null && table.HasBones(renderMesh);
             var staticNode = renderMesh.StaticObjectNode;
             for (int i = 0; i < slotCount; i++)
             {
                 var renderEffect = renderEffects[staticNode * slotCount + i];
                 if (renderEffect is null || !renderEffect.IsUsedDuringThisFrame(RenderSystem))
                     continue;
+                if (useDxc)
+                    renderEffect.EffectValidator.ValidateParameter(StrideEffectBaseKeys.UseDxc, true);
                 if (renderEffect.EffectSelector.EffectName == "SurfelPrepassEffect")
                     renderEffect.EffectValidator.ValidateParameter(SurfelPrepassKeys.HasBoneTransforms, hasBones);
             }
