@@ -180,6 +180,7 @@ public sealed class StrideEditorPlugin : StrideAssetsPlugin
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.BepuPhysics", new PackageVersion(StrideVersion.NuGetVersion)));
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.Heightfield", new PackageVersion(StrideVersion.NuGetVersion)));
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.Video", new PackageVersion(StrideVersion.NuGetVersion)));
+        sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.RayTracing", new PackageVersion(StrideVersion.NuGetVersion)));
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.Voxels", new PackageVersion(StrideVersion.NuGetVersion)));
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.SpriteStudio.Runtime", new PackageVersion(StrideVersion.NuGetVersion)));
         sessionViewModel.SuggestedPackages.Add(new PackageName("Stride.UI", new PackageVersion(StrideVersion.NuGetVersion)));
