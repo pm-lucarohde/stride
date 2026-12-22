@@ -54,9 +54,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float minRadius = max(0.05, SurfelGridCellSize * 0.16);
             float maxRadius = min(max(SurfelReachLimit(pos) / 1.5, minRadius), 4.0);
             float targetRadius = clamp(camDist * SurfelScreenRadius, minRadius, maxRadius);
-            float oldRadius = radius;
             radius = min(radius, maxRadius);
-            bool grown = false;
             float thinJitter = (float)(HashUint(idx * 2654435761u + 31u) & 0xFFFFu) / 65535.0;
             float thinThreshold = targetRadius * lerp(0.42, 0.52, thinJitter);
             if (radius > 0.0 && radius < thinThreshold)
@@ -66,7 +64,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 uint thinRng = HashUint(idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 17u));
                 bool keep = (float)(thinRng & 0x00FFFFFFu) / 16777216.0 < keepProb;
                 radius = keep ? newRadius : 0.0;
-                grown = keep && radius > oldRadius * 1.10;
             }
 
             uint lastSeen = asuint(w3.x);
@@ -86,15 +83,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 return;
             }
 
-            // Re-average only when a tiny near-fixture disc grows past the emissive regularization floor (0.48 m)
             float inconsistency = SurfelMoments[idx * 2u].w;
-            if (grown && oldRadius < 0.48)
-            {
-                w2.w = min(w2.w, 64.0);
-                SurfelStates[s + 2u] = w2;
-                inconsistency = max(inconsistency, 0.50);
-                SurfelMoments[idx * 2u].w = inconsistency;
-            }
 
             // Compute desired ray count: fresh, noisy or changing surfels request more rays
             float sampleCount = w2.w;
