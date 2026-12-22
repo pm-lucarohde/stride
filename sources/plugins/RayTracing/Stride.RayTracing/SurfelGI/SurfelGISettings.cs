@@ -62,7 +62,7 @@ public class SurfelGISettings
     [DefaultValue(1.0f)]
     public float ProbeSpacing { get; set; } = 1.0f;
 
-    /// <summary>Gets or sets the number of probes along each axis of a level.</summary>
+    /// <summary>Gets or sets the number of probes along each axis of a level, at least 3.</summary>
     [DataMember(20)]
     public Int3 ProbeGridSize { get; set => SetBudget(ref field, value); } = new(24, 12, 24);
 

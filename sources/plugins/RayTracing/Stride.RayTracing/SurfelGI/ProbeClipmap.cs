@@ -21,7 +21,6 @@ internal sealed class ProbeClipmap : IDisposable
     private const int DepthTile = 14;
     private const int ProbesPerRow = 128;
 
-
     private readonly GraphicsDevice device;
     private readonly ComputeEffectShader traceEffect;
     private readonly ComputeEffectShader integrateEffect;
@@ -35,7 +34,7 @@ internal sealed class ProbeClipmap : IDisposable
     public ProbeClipmap(RenderContext context, SurfelGISettings settings)
     {
         device = context.GraphicsDevice;
-        GridSize = new Int3(Math.Max(settings.ProbeGridSize.X, 1), Math.Max(settings.ProbeGridSize.Y, 1), Math.Max(settings.ProbeGridSize.Z, 1));
+        GridSize = ClampGridSize(settings.ProbeGridSize);
         Levels = Math.Clamp(settings.ProbeLevels, 1, MaxLevels);
         Spacing = MathF.Max(settings.ProbeSpacing, 0.05f);
         ProbeCount = GridSize.X * GridSize.Y * GridSize.Z * Levels;
@@ -74,9 +73,12 @@ internal sealed class ProbeClipmap : IDisposable
 
     /// <summary>Checks whether the clipmap was made with the grid of <paramref name="settings"/>.</summary>
     public bool Matches(SurfelGISettings settings)
-        => new Int3(Math.Max(settings.ProbeGridSize.X, 1), Math.Max(settings.ProbeGridSize.Y, 1), Math.Max(settings.ProbeGridSize.Z, 1)) == GridSize
+        => ClampGridSize(settings.ProbeGridSize) == GridSize
            && Math.Clamp(settings.ProbeLevels, 1, MaxLevels) == Levels
            && MathF.Max(settings.ProbeSpacing, 0.05f) == Spacing;
+
+    // A point inside a level needs a probe on both sides and one more cell of border
+    private static Int3 ClampGridSize(Int3 size) => new(Math.Max(size.X, 3), Math.Max(size.Y, 3), Math.Max(size.Z, 3));
 
     /// <summary>Centers each level on the cell of the view.</summary>
     public void Place(Vector3 viewPosition)
