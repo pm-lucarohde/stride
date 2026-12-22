@@ -18,7 +18,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         {
             // Probes along x, y and z of a level, and the number of levels
             int4 ProbeGrid;
-            // World cell of the first probe of each level
+            // World cell of the first probe of each level; w packs the view's position in its cell, 10 bits per axis
             int4 ProbeOrigins[MaxProbeLevels];
             float ProbeSpacing;
             int ProbesPerRow;

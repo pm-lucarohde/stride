@@ -84,11 +84,12 @@ internal sealed class ProbeClipmap : IDisposable
         for (int level = 0; level < Levels; level++)
         {
             var spacing = LevelSpacing(level);
-            origins[level] = new Int4(
-                (int)MathF.Floor(viewPosition.X / spacing) - GridSize.X / 2,
-                (int)MathF.Floor(viewPosition.Y / spacing) - GridSize.Y / 2,
-                (int)MathF.Floor(viewPosition.Z / spacing) - GridSize.Z / 2,
-                0);
+            var view = viewPosition / spacing;
+            var cell = new Int3((int)MathF.Floor(view.X), (int)MathF.Floor(view.Y), (int)MathF.Floor(view.Z));
+            // W packs where in its cell the view is, 10 bits per axis: the volume past the last level follows it smoothly
+            var inCell = (view - (Vector3)cell) * 1023.0f;
+            origins[level] = new Int4(cell.X - GridSize.X / 2, cell.Y - GridSize.Y / 2, cell.Z - GridSize.Z / 2,
+                                      (int)inCell.X | (int)inCell.Y << 10 | (int)inCell.Z << 20);
         }
     }
 

@@ -103,7 +103,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             int level = ProbeGrid.w - 1;
             float spacing = LevelSpacing(level);
             float3 bias = normal * min(0.15 * spacing, 0.35);
-            float3 local = clamp((position + bias) / spacing - 0.5 - float3(ProbeOrigins[level].xyz), 0.01, float3(ProbeGrid.xyz) - 1.01);
+            // The bounds move with the view instead of cell by cell, and stay off the outer probes that were just added
+            int inCell = ProbeOrigins[level].w;
+            float3 center = float3(ProbeGrid.xyz / 2) - 0.5 + float3(int3(inCell, inCell >> 10, inCell >> 20) & 1023) / 1023.0;
+            float3 extent = max(float3(ProbeGrid.xyz / 2) - 2.5, 0.0);
+            float3 local = clamp((position + bias) / spacing - 0.5 - float3(ProbeOrigins[level].xyz), center - extent, center + extent);
             float edge;
             return TrySampleLevel(level, (local + 0.5 + float3(ProbeOrigins[level].xyz)) * spacing - bias, normal, irradiance, edge) ? irradiance : 0;
         }
