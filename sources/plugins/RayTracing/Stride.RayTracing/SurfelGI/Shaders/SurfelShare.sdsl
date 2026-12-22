@@ -72,14 +72,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             continue;
                         uint oOff = other * 4u;
                         float4 ow0 = SurfelStates[oOff];
+                        float4 ow1 = SurfelStates[oOff + 1u];
+                        float4 ow2 = SurfelStates[oOff + 2u];
                         float3 delta = ow0.xyz - pos;
                         float distSq = dot(delta, delta);
                         if (distSq >= shareRadiusSq)
                             continue;
-                        float4 ow2 = SurfelStates[oOff + 2u];
                         if (ow2.w <= 0.0)
                             continue;
-                        float4 ow1 = SurfelStates[oOff + 1u];
                         float nd = dot(normal, ow1.xyz);
                         if (nd < 0.82)
                             continue;
@@ -140,14 +140,14 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                             continue;
                         uint oOff = other * 4u;
                         float4 ow0 = SurfelStates[oOff];
+                        float4 ow1 = SurfelStates[oOff + 1u];
+                        float4 ow2 = SurfelStates[oOff + 2u];
                         float3 delta = ow0.xyz - pos;
                         float distSq = dot(delta, delta);
                         if (distSq >= outerShareRadiusSq)
                             continue;
-                        float4 ow2 = SurfelStates[oOff + 2u];
                         if (ow2.w <= 0.0)
                             continue;
-                        float4 ow1 = SurfelStates[oOff + 1u];
                         float nd = dot(normal, ow1.xyz);
                         if (nd < 0.82)
                             continue;
