@@ -94,8 +94,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float youthBoost = saturate(1.0 - sampleCount / 512.0) * 12.0;
             float demand = 2.0 + inconsistency * 14.0 + saturate(relStdErr * 6.0) * 8.0 + youthBoost;
             uint requested = sampleCount < 16.0 ? 16u : (uint)clamp(round(demand), 1.0, 16.0);
-            // A surfel out of view for half a second keeps its light current with one ray, so the budget goes to the view
-            requested = age > 30u ? 1u : requested;
+            requested = IsSurfelOutOfView(lastSeen) ? 1u : requested;
 
             SurfelStates[s] = float4(pos, radius);
             SurfelStates[s + 1u] = float4(normal, asfloat(transformId));

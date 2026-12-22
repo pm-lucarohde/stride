@@ -56,6 +56,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         uint MaxGridEntries;
         uint SurfelFrameIndex;
 
+        // A surfel no pixel used for half a second only keeps its light current, so the work goes to the view
+        bool IsSurfelOutOfView(uint lastSeen)
+        {
+            return SurfelFrameIndex > lastSeen + 30u;
+        }
+
         void BuildTangentBasis(float3 normal, out float3 tangent, out float3 bitangent)
         {
             float3 up = abs(normal.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
