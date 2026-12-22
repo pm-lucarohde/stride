@@ -102,6 +102,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
         private ValueParameterKey<float> intensityKey;
         private ValueParameterKey<int> useSurfelIndirectKey;
         private ObjectParameterKey<Graphics.Texture> surfelIndirectKey;
+        private ObjectParameterKey<Graphics.Texture> surfelNormalsKey;
 
         public HashSet<int> ViewIndices { get; } = [];
 
@@ -117,7 +118,8 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             probeKeys = ProbeClipmap.CreateSamplingKeys(compositionName);
             intensityKey = LightSurfelGIShaderKeys.Intensity.ComposeWith(compositionName);
             useSurfelIndirectKey = LightSurfelGIShaderKeys.UseSurfelIndirect.ComposeWith(compositionName);
-            surfelIndirectKey = LightSurfelGIShaderKeys.SurfelIndirectTexture.ComposeWith(compositionName);
+            surfelIndirectKey = SurfelIndirectUpsampleKeys.SurfelIndirectTexture.ComposeWith(compositionName);
+            surfelNormalsKey = SurfelIndirectUpsampleKeys.SurfelIndirectNormals.ComposeWith(compositionName);
         }
 
         public override void ApplyViewParameters(RenderDrawContext context, int viewIndex, ParameterCollection parameters)
@@ -137,6 +139,7 @@ public class LightSurfelGIRenderer : LightGroupRendererBase
             var indirect = state.Surfels?.IndirectDiffuse(view);
             parameters.Set(useSurfelIndirectKey, indirect is not null ? 1 : 0);
             parameters.Set(surfelIndirectKey, indirect ?? renderer.fallbackTexture);
+            parameters.Set(surfelNormalsKey, state.Surfels?.IndirectNormals(view) ?? renderer.fallbackTexture);
         }
     }
 }

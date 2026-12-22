@@ -53,8 +53,6 @@ internal sealed class SurfelGIPipeline : IDisposable
     private readonly ComputeEffectShader applyQuarterMSEffect;
     private readonly ComputeEffectShader temporalEffect;
     private readonly ComputeEffectShader temporalMSEffect;
-    private readonly ComputeEffectShader upsampleEffect;
-    private readonly ComputeEffectShader upsampleMSEffect;
     private readonly ComputeEffectShader[] denoiseEffects = new ComputeEffectShader[DenoiseRadii.Length];
     private readonly RenderContext renderContext;
     private ComputeEffectShader debugViewEffect;
@@ -137,8 +135,6 @@ internal sealed class SurfelGIPipeline : IDisposable
         applyQuarterMSEffect = NewCompute(context, "SurfelApplyQuarterMS", 8, 8);
         temporalEffect = NewCompute(context, "SurfelTemporal", 8, 8);
         temporalMSEffect = NewCompute(context, "SurfelTemporalMS", 8, 8);
-        upsampleEffect = NewCompute(context, "SurfelUpsample", 8, 8);
-        upsampleMSEffect = NewCompute(context, "SurfelUpsampleMS", 8, 8);
         for (int i = 0; i < denoiseEffects.Length; i++)
             denoiseEffects[i] = NewCompute(context, "SurfelDenoise", 8, 8);
     }
@@ -149,8 +145,11 @@ internal sealed class SurfelGIPipeline : IDisposable
 
     public int MaxGridEntries { get; }
 
-    /// <summary>Gets the full-resolution indirect diffuse texture of a view (.rgb = irradiance, .a = linear depth), or null before its first frame.</summary>
-    public Texture IndirectDiffuse(RenderView view) => Targets(view)?.Full;
+    /// <summary>Gets the quarter-rate indirect diffuse texture of a view (.rgb = irradiance, .a = linear depth), or null before its first frame.</summary>
+    public Texture IndirectDiffuse(RenderView view) => Targets(view)?.Light;
+
+    /// <summary>Gets the octahedral view-space normals of the indirect diffuse texture of a view, or null before its first frame.</summary>
+    public Texture IndirectNormals(RenderView view) => Targets(view)?.Normal;
 
     /// <summary>Gets the indirect diffuse texture the last update wrote.</summary>
     internal Texture LatestIndirectDiffuse { get; private set; }
@@ -169,7 +168,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
         long indirectBytes = 0;
         foreach (var targets in screenTargets.Values)
-            indirectBytes += TextureBytes(targets.QuarterNormal) + TextureBytes(targets.Full);
+            indirectBytes += TextureBytes(targets.Normal) + TextureBytes(targets.Light);
         foreach (var history in viewHistories.Values)
             indirectBytes += 2 * (TextureBytes(history.Light[0]) + TextureBytes(history.Surface[0]));
         return (surfelsBytes, gridBytes, raysBytes, indirectBytes);
@@ -189,11 +188,12 @@ internal sealed class SurfelGIPipeline : IDisposable
             return;
         if (viewHistories.TryGetValue(view, out var history))
             history.IsValid = false;
-        commandList.Clear(targets.Full, default);
-        commandList.ResourceBarrierTransition(targets.Full, BarrierLayout.ShaderResource);
+        commandList.Clear(targets.Light, default);
+        commandList.ResourceBarrierTransition(targets.Light, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(targets.Normal, BarrierLayout.ShaderResource);
     }
 
-    /// <summary>Ensures a view has quarter-rate and full-resolution indirect diffuse textures of the size its last frame drew.</summary>
+    /// <summary>Ensures a view has quarter-rate indirect diffuse textures for the size its last frame drew.</summary>
     /// <remarks>Before its first frame the view takes <paramref name="fallbackWidth"/> by <paramref name="fallbackHeight"/>;
     /// textures that no view used for a few frames are released.</remarks>
     public void EnsureScreenTargets(RenderView view, int fallbackWidth, int fallbackHeight, int frame)
@@ -209,7 +209,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             var quarterHeight = (size.Y + 1) / 2;
             targets = new ScreenTargets(
                 Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16_Float, normalFlags),
-                Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags));
+                Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16B16A16_Float, flags));
             screenTargets.Add(size, targets);
         }
         targets.LastUsedFrame = frame;
@@ -260,7 +260,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     // Stereo eyes draw at one size and take their lighting from the view the renderer collects
     private static RenderView SizeKey(RenderView view) => view.LightingView ?? view;
 
-    /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then view apply and upsample.</summary>
+    /// <summary>Runs one surfel GI frame: optional world update/trace/integrate/share, then the gather, blur and accumulation of the view.</summary>
     /// <returns><c>false</c> when the screen textures do not match the view yet; the next collect resizes them.</returns>
     public bool Update(RenderDrawContext context, RayTracingScene scene, RayTracingLighting lighting, ProbeClipmap clipmap,
                        SurfelTransformTable transforms, SurfelGISettings settings,
@@ -272,16 +272,16 @@ internal sealed class SurfelGIPipeline : IDisposable
         var width = depthTexture.ViewWidth;
         var height = depthTexture.ViewHeight;
         // Lights already bound the textures of the size the view had: a new size gets its textures at the next collect
-        if (Targets(renderView) is not { } targets || targets.Full.Width != width || targets.Full.Height != height)
+        if (Targets(renderView) is not { } targets || viewSizes[SizeKey(renderView)] != new Int2(width, height))
         {
             ClearIndirect(commandList, renderView);
             viewSizes[SizeKey(renderView)] = new Int2(width, height);
             return false;
         }
-        // This frame's history texture is free until the temporal pass, so the gather and the blur work in it
-        var history = History(renderView, targets.QuarterNormal.Width, targets.QuarterNormal.Height, frameIndex);
-        var quarterIndirect = history.Light[1];
-        var fullIndirect = targets.Full;
+        // This frame's history texture is free until the temporal pass, so the blur swaps it with the view's texture
+        var history = History(renderView, targets.Light.Width, targets.Light.Height, frameIndex);
+        var indirect = targets.Light;
+        var scratch = history.Light[1];
 
         // A view that only applies (the second stereo eye) reads the grid where the world update placed it
         var cellSize = runWorldUpdate ? Math.Max(settings.SurfelGridCellSize, 0.1f) : lastCellSize;
@@ -582,12 +582,14 @@ internal sealed class SurfelGIPipeline : IDisposable
         // 12. Quarter-rate surfel gather
         commandList.ResourceBarrierTransition(surfelStates, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(surfelShared, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(quarterIndirect, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(scratch, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(indirect, BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(targets.Normal, BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
-        var qW = quarterIndirect.Width;
-        var qH = quarterIndirect.Height;
+        var qW = indirect.Width;
+        var qH = indirect.Height;
+        // The last blur pass ends in the view's texture
+        var (source, destination) = DenoiseRadii.Length % 2 == 0 ? (indirect, scratch) : (scratch, indirect);
         var apply = isMsaa ? applyQuarterMSEffect : applyQuarterEffect;
         SetCommon(apply.Parameters, gridOrigin, cellSize, frameIndex);
         clipmap.SetSamplingParameters(apply.Parameters);
@@ -601,8 +603,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridHeaders, gridHeaders);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.GridSurfels, gridSurfels);
         apply.Parameters.Set(SurfelApplyQuarterBaseKeys.SurfelRadialDepth, radialDepth);
-        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterIndirectOutput, fullIndirect);
-        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterNormalOutput, targets.QuarterNormal);
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterIndirectOutput, source);
+        apply.Parameters.Set(SurfelApplyQuarterBaseKeys.QuarterNormalOutput, targets.Normal);
         if (isMsaa)
         {
             apply.Parameters.Set(SurfelApplyQuarterMSKeys.DepthInput, depthTexture);
@@ -617,7 +619,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         apply.Draw(context);
 
         // 13. Circular world-space bilateral blur within each surface
-        commandList.ResourceBarrierTransition(targets.QuarterNormal, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(targets.Normal, BarrierLayout.ShaderResource);
         var isOrthoView = MathF.Abs(renderView.Projection.M34) < 1e-6f;
         var invM11 = MathF.Abs(renderView.Projection.M11) > 1e-6f ? 1.0f / renderView.Projection.M11 : 1.0f;
         var invM22 = MathF.Abs(renderView.Projection.M22) > 1e-6f ? 1.0f / renderView.Projection.M22 : 1.0f;
@@ -626,8 +628,6 @@ internal sealed class SurfelGIPipeline : IDisposable
             ? new Vector2(-renderView.Projection.M41, -renderView.Projection.M42)
             : new Vector2(renderView.Projection.M31, renderView.Projection.M32);
         var depthScale = isOrthoView ? 0.0f : 1.0f;
-        var source = fullIndirect;
-        var destination = quarterIndirect;
         for (int i = 0; i < DenoiseRadii.Length; i++)
         {
             ComputeBarrier(commandList);
@@ -640,19 +640,19 @@ internal sealed class SurfelGIPipeline : IDisposable
             denoise.Parameters.Set(SurfelDenoiseKeys.FilterRadius, DenoiseRadii[i]);
             denoise.Parameters.Set(SurfelDenoiseKeys.FilterRotation, DenoiseRotations[i]);
             denoise.Parameters.Set(SurfelDenoiseKeys.QuarterIndirectInput, source);
-            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterNormalInput, targets.QuarterNormal);
+            denoise.Parameters.Set(SurfelDenoiseKeys.QuarterNormalInput, targets.Normal);
             denoise.Parameters.Set(SurfelDenoiseKeys.QuarterIndirectOutput, destination);
             denoise.ThreadGroupCounts = new Int3((qW + 7) / 8, (qH + 7) / 8, 1);
             denoise.Draw(context);
             (source, destination) = (destination, source);
         }
 
-        // 14. Long temporal accumulation on the surface; the even number of blur passes ends in fullIndirect
+        // 14. Long temporal accumulation on the surface
         var light = history.Light;
         var surface = history.Surface;
         var useHistory = history.IsValid && history.LastFrame == frameIndex - 1;
         Matrix.Invert(ref history.ViewProjection, out var prevInverseViewProjection);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(indirect, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(transformIdTexture, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(light[0], BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(surface[0], BarrierLayout.ShaderResource);
@@ -673,8 +673,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         temporal.Parameters.Set(SurfelTemporalBaseKeys.TransformCount, (uint)transforms.Count);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.MaxHistory, MaxHistoryFrames);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.SurfelTransforms, transforms.Buffer);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.CurrentInput, fullIndirect);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.QuarterNormalInput, targets.QuarterNormal);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.CurrentInput, indirect);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.QuarterNormalInput, targets.Normal);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryInput, light[0]);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.HistorySurfaceInput, surface[0]);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryOutput, light[1]);
@@ -692,40 +692,18 @@ internal sealed class SurfelGIPipeline : IDisposable
         temporal.ThreadGroupCounts = new Int3((qW + 7) / 8, (qH + 7) / 8, 1);
         temporal.Draw(context);
 
-        // 15. Full-resolution joint bilateral upsample
-        commandList.ResourceBarrierTransition(light[1], BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
-        ComputeBarrier(commandList);
-        var upsample = isMsaa ? upsampleMSEffect : upsampleEffect;
-        SetCommon(upsample.Parameters, gridOrigin, cellSize, frameIndex);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.InverseViewProjection, inverseViewProjection);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.ViewMatrix, view);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullSize, new Int2(width, height));
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterSize, new Int2(qW, qH));
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.DepthSampleOffset, sampleOffset);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterIndirectInput, light[1]);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullIndirectOutput, fullIndirect);
-        if (isMsaa)
-        {
-            upsample.Parameters.Set(SurfelUpsampleMSKeys.DepthInput, depthTexture);
-            upsample.Parameters.Set(SurfelUpsampleMSKeys.NormalInput, normalTexture);
-        }
-        else
-        {
-            upsample.Parameters.Set(SurfelUpsampleKeys.DepthInput, depthTexture);
-            upsample.Parameters.Set(SurfelUpsampleKeys.NormalInput, normalTexture);
-        }
-        upsample.ThreadGroupCounts = new Int3((width + 7) / 8, (height + 7) / 8, 1);
-        upsample.Draw(context);
-
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        // 15. The lights of the opaque pass read the view's texture, which stereo eyes share
+        commandList.ResourceBarrierTransition(light[1], BarrierLayout.CopySource);
+        commandList.ResourceBarrierTransition(indirect, BarrierLayout.CopyDest);
+        commandList.Copy(light[1], indirect);
+        commandList.ResourceBarrierTransition(indirect, BarrierLayout.ShaderResource);
         (light[0], light[1]) = (light[1], light[0]);
         (surface[0], surface[1]) = (surface[1], surface[0]);
         history.View = view;
         history.ViewProjection = renderView.ViewProjection;
         history.LastFrame = frameIndex;
         history.IsValid = true;
-        LatestIndirectDiffuse = fullIndirect;
+        LatestIndirectDiffuse = indirect;
         if (timestampPool is not null)
             commandList.WriteTimestamp(timestampPool, timestampBase + 4);
         return true;
@@ -736,7 +714,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     public bool DrawDebugView(RenderDrawContext context, RenderView renderView, ProbeClipmap clipmap, Texture depthTexture, Texture normalTexture,
                               in Matrix inverseViewProjection, RayTracingDebugView mode, Color4 missColor, Texture output)
     {
-        if (Targets(renderView)?.Full is not { } fullIndirect)
+        if (Targets(renderView) is not { } targets)
             return false;
         var isMsaa = depthTexture.IsMultiSampled;
         var effect = isMsaa
@@ -750,7 +728,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         commandList.ResourceBarrierTransition(gridHeaders, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(gridSurfels, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(radialDepth, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(targets.Light, BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(targets.Normal, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(output, BarrierLayout.UnorderedAccess);
 
         SetCommon(effect.Parameters, lastGridOrigin, lastCellSize, lastFrameIndex);
@@ -764,7 +743,9 @@ internal sealed class SurfelGIPipeline : IDisposable
         effect.Parameters.Set(SurfelGIDebugViewBaseKeys.GridHeaders, gridHeaders);
         effect.Parameters.Set(SurfelGIDebugViewBaseKeys.GridSurfels, gridSurfels);
         effect.Parameters.Set(SurfelGIDebugViewBaseKeys.SurfelRadialDepth, radialDepth);
-        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.IndirectDiffuseInput, fullIndirect);
+        effect.Parameters.Set(SurfelGIDebugViewBaseKeys.ViewMatrix, renderView.View);
+        effect.Parameters.Set(SurfelIndirectUpsampleKeys.SurfelIndirectTexture, targets.Light);
+        effect.Parameters.Set(SurfelIndirectUpsampleKeys.SurfelIndirectNormals, targets.Normal);
         effect.Parameters.Set(SurfelGIDebugViewBaseKeys.Output, output);
         if (isMsaa)
         {
@@ -804,8 +785,6 @@ internal sealed class SurfelGIPipeline : IDisposable
         applyQuarterMSEffect.Dispose();
         temporalEffect.Dispose();
         temporalMSEffect.Dispose();
-        upsampleEffect.Dispose();
-        upsampleMSEffect.Dispose();
         foreach (var denoise in denoiseEffects)
             denoise.Dispose();
         surfelStates.Dispose();
@@ -863,18 +842,20 @@ internal sealed class SurfelGIPipeline : IDisposable
         => commandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
                                      BarrierSync.ComputeShader, BarrierAccess.ShaderRead | BarrierAccess.ShaderWrite | BarrierAccess.IndirectArgument);
 
-    private sealed class ScreenTargets(Texture quarterNormal, Texture full) : IDisposable
+    private sealed class ScreenTargets(Texture normal, Texture light) : IDisposable
     {
-        public Texture QuarterNormal { get; } = quarterNormal;
+        // View-space normals, octahedral
+        public Texture Normal { get; } = normal;
 
-        public Texture Full { get; } = full;
+        // Indirect diffuse and linear depth, what the lights of the view read
+        public Texture Light { get; } = light;
 
         public int LastUsedFrame;
 
         public void Dispose()
         {
-            QuarterNormal.Dispose();
-            Full.Dispose();
+            Normal.Dispose();
+            Light.Dispose();
         }
     }
 

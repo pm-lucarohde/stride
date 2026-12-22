@@ -21,7 +21,11 @@ public class IndirectFlickerTest : RayTracingGameTestBase
 {
     private const int SettleFrames = 90;
     private const int FlightFrames = 90;
-    private const int Step = 4;
+    private const int Step = 2;
+    // Pixels of the quarter-rate texture from which edges and creases are kept away
+    private const int Reach = 3;
+    // A quarter-rate pixel holds the light of the upper left of its four pixels
+    private const float PixelCenter = 0.25f;
 
     private readonly List<(Half4[] Pixels, Matrix View, Matrix Projection)> frames = [];
     private readonly List<float> flicker = [];
@@ -85,14 +89,14 @@ public class IndirectFlickerTest : RayTracingGameTestBase
     {
         var (pixels, view, projection) = frames[1];
         Matrix.Invert(ref view, out var inverseView);
-        for (int y = 8; y < height - 8; y += Step)
-        for (int x = 8; x < width - 8; x += Step)
+        for (int y = Reach + 1; y < height - Reach - 1; y += Step)
+        for (int x = Reach + 1; x < width - Reach - 1; x += Step)
         {
             if (!IsSmooth(pixels, x, y))
                 continue;
             float depth = pixels[y * width + x].W;
-            var viewPosition = new Vector4(((x + 0.5f) / width * 2 - 1 + projection.M31) * depth / projection.M11,
-                                           (1 - (y + 0.5f) / height * 2 + projection.M32) * depth / projection.M22, -depth, 1);
+            var viewPosition = new Vector4(((x + PixelCenter) / width * 2 - 1 + projection.M31) * depth / projection.M11,
+                                           (1 - (y + PixelCenter) / height * 2 + projection.M32) * depth / projection.M22, -depth, 1);
             var world = Vector4.Transform(viewPosition, inverseView);
             if (Sample(frames[0], world) is not { } before || Sample(frames[2], world) is not { } after)
                 continue;
@@ -106,10 +110,10 @@ public class IndirectFlickerTest : RayTracingGameTestBase
         var p = Vector4.Transform(world, frame.View);
         if (p.Z > -0.1f)
             return null;
-        float fx = ((p.X * frame.Projection.M11 / -p.Z - frame.Projection.M31) * 0.5f + 0.5f) * width - 0.5f;
-        float fy = (0.5f - (p.Y * frame.Projection.M22 / -p.Z - frame.Projection.M32) * 0.5f) * height - 0.5f;
+        float fx = ((p.X * frame.Projection.M11 / -p.Z - frame.Projection.M31) * 0.5f + 0.5f) * width - PixelCenter;
+        float fy = (0.5f - (p.Y * frame.Projection.M22 / -p.Z - frame.Projection.M32) * 0.5f) * height - PixelCenter;
         int x = (int)MathF.Floor(fx), y = (int)MathF.Floor(fy);
-        if (x < 8 || y < 8 || x >= width - 8 || y >= height - 8 || !IsSmooth(frame.Pixels, x, y))
+        if (x <= Reach || y <= Reach || x >= width - Reach - 1 || y >= height - Reach - 1 || !IsSmooth(frame.Pixels, x, y))
             return null;
         if (MathF.Abs(frame.Pixels[y * width + x].W + p.Z) > 0.01f - 0.01f * p.Z)
             return null;
@@ -122,8 +126,8 @@ public class IndirectFlickerTest : RayTracingGameTestBase
     {
         float Inverse(int px, int py) => pixels[py * width + px].W is var d && (float)d > 0 ? 1f / d : 10f;
         float center = Inverse(x, y);
-        return center < 9f && MathF.Abs(Inverse(x - 6, y) + Inverse(x + 6, y) - 2 * center) < 0.01f * center
-                           && MathF.Abs(Inverse(x, y - 6) + Inverse(x, y + 6) - 2 * center) < 0.01f * center;
+        return center < 9f && MathF.Abs(Inverse(x - Reach, y) + Inverse(x + Reach, y) - 2 * center) < 0.01f * center
+                           && MathF.Abs(Inverse(x, y - Reach) + Inverse(x, y + Reach) - 2 * center) < 0.01f * center;
     }
 
     private static float Luminance(Half4 c) => 0.2126f * c.X + 0.7152f * c.Y + 0.0722f * c.Z;

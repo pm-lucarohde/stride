@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Stride.Rendering.RayTracing.Tests;
 
-/// <summary>Checks that views of different sizes drawn by one renderer each get indirect textures of their own size.</summary>
+/// <summary>Checks that views of different sizes drawn by one renderer each get quarter-rate indirect textures for their own size.</summary>
 public class SurfelScreenTargetsTest : RayTracingGameTestBase
 {
     private (int Width, int Height) large;
@@ -50,9 +50,9 @@ public class SurfelScreenTargetsTest : RayTracingGameTestBase
         RunGameTest(game);
         Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
 
-        Assert.Equal((96, 64), game.large);
-        Assert.Equal((32, 16), game.small);
-        Assert.Equal((96, 64), game.largeAgain);
+        Assert.Equal((48, 32), game.large);
+        Assert.Equal((16, 8), game.small);
+        Assert.Equal((48, 32), game.largeAgain);
         Assert.True(game.smallReleased, "The textures of a view that stopped drawing stay.");
         Assert.True(game.eyeSharesItsLightingView, "A stereo eye does not find the textures of its lighting view.");
     }

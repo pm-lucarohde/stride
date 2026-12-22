@@ -4,9 +4,10 @@
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
     /// <summary>Renders surfel GI inspection views: surfels, grid heatmap, variance, ray counts, probe levels and indirect.</summary>
-    shader SurfelGIDebugViewBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling
+    shader SurfelGIDebugViewBase : ComputeShaderBase, SurfelCommon, ProbeClipmapSampling, SurfelIndirectUpsample
     {
         stage float4x4 InverseViewProjection;
+        stage float4x4 ViewMatrix;
         stage int2 OutputSize;
         stage int DebugMode;
         stage float4 MissColor;
@@ -15,7 +16,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         StructuredBuffer<uint2> GridHeaders;
         StructuredBuffer<uint> GridSurfels;
         Texture2D<float2> SurfelRadialDepth;
-        Texture2D<float4> IndirectDiffuseInput;
         RWTexture2D<float4> Output;
 
         stage float LoadDepth(int2 pixel) { return 1.0; }
@@ -66,23 +66,27 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (any(pixel >= OutputSize))
                 return;
 
-            // Mode 7: raw upsampled indirect diffuse texture
-            if (DebugMode == 7)
-            {
-                Output[pixel] = float4(IndirectDiffuseInput.Load(int3(pixel, 0)).rgb, 1.0);
-                return;
-            }
-
             float depth = LoadDepth(pixel);
             if (depth >= 0.99999)
             {
-                Output[pixel] = MissColor;
+                Output[pixel] = DebugMode == 7 ? float4(0, 0, 0, 1) : MissColor;
                 return;
             }
 
             float2 ndc = float2((pixel.x + 0.5) / OutputSize.x * 2.0 - 1.0, 1.0 - (pixel.y + 0.5) / OutputSize.y * 2.0);
             float3 worldPos = Unproject(ndc, depth);
             float3 normal = OctahedralDecode(LoadNormal(pixel));
+
+            // Mode 7: upsampled indirect diffuse, black where the probes light the pixel
+            if (DebugMode == 7)
+            {
+                float3 indirect;
+                float3 viewNormal = normalize(mul(float4(normal, 0.0), ViewMatrix).xyz);
+                float linearDepth = abs(mul(float4(worldPos, 1.0), ViewMatrix).z);
+                bool found = TryUpsampleIndirect(pixel, linearDepth, viewNormal, indirect);
+                Output[pixel] = float4(found ? indirect : 0, 1.0);
+                return;
+            }
 
             // Mode 6: active probe clipmap level color-coded and modulated by probe irradiance
             if (DebugMode == 6)

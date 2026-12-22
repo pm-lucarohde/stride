@@ -27,6 +27,6 @@ public enum RayTracingDebugView
     /// <summary>Active probe clipmap level color-coded and modulated by probe irradiance.</summary>
     ProbeLevels,
 
-    /// <summary>Upsampled full-resolution indirect diffuse irradiance buffer.</summary>
+    /// <summary>Indirect diffuse irradiance, upsampled as the opaque pass does it.</summary>
     IndirectDiffuse,
 }

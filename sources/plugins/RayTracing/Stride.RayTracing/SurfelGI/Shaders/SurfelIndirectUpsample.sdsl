@@ -1,0 +1,70 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+namespace Stride.Rendering.RayTracing.SurfelGI
+{
+    /// <summary>Upsamples the quarter-rate indirect diffuse to one full-resolution pixel by depth and normal.</summary>
+    shader SurfelIndirectUpsample : ProbeClipmapAddressing
+    {
+        rgroup PerView.Lighting
+        {
+            // Irradiance and linear depth; a depth of zero marks a pixel without surface
+            Texture2D<float4> SurfelIndirectTexture;
+            // View-space normals, octahedral
+            Texture2D<float2> SurfelIndirectNormals;
+        }
+
+        /// <summary>Gets the irradiance of a surface point drawn at a pixel, or returns false where no gathered neighbor lies on its surface.</summary>
+        bool TryUpsampleIndirect(int2 pixel, float linearDepth, float3 viewNormal, out float3 irradiance)
+        {
+            uint width, height;
+            SurfelIndirectTexture.GetDimensions(width, height);
+            int2 last = int2((int)width - 1, (int)height - 1);
+            int2 corner = pixel / 2;
+            irradiance = 0;
+            // Pixels outside the texture (a frame drawn at another size) take the probes
+            if (any(corner > last))
+                return false;
+
+            float2 f = float2(pixel - corner * 2) * 0.5;
+            float weightSum = 0;
+            float3 nearest = 0;
+            float nearestDifference = 1e9;
+            [unroll]
+            for (int i = 0; i < 4; i++)
+            {
+                int2 o = int2(i & 1, i >> 1);
+                int2 tap = min(corner + o, last);
+                float4 value = SurfelIndirectTexture.Load(int3(tap, 0));
+                if (value.w <= 0.0)
+                    continue;
+                float difference = abs(linearDepth - value.w) / max(linearDepth, 0.1);
+                if (difference < nearestDifference)
+                {
+                    nearestDifference = difference;
+                    nearest = value.rgb;
+                }
+                // Neighbors across a depth step stay out, so silhouettes never bleed
+                if (difference > 0.12)
+                    continue;
+
+                float d = difference * 16.0;
+                float facing = saturate(dot(viewNormal, OctahedralDecode(SurfelIndirectNormals.Load(int3(tap, 0)))));
+                float facing2 = facing * facing;
+                float facing4 = facing2 * facing2;
+                float spatial = (o.x == 0 ? 1.0 - f.x : f.x) * (o.y == 0 ? 1.0 - f.y : f.y);
+                float w = facing4 * facing4 * max(spatial, 0.05) / (1.0 + d * d);
+                irradiance += value.rgb * w;
+                weightSum += w;
+            }
+
+            if (weightSum > 1e-4)
+            {
+                irradiance /= weightSum;
+                return true;
+            }
+            irradiance = nearest;
+            return nearestDifference <= 0.05;
+        }
+    };
+}

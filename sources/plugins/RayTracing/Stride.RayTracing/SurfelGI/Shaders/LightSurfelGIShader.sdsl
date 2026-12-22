@@ -3,19 +3,14 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Lights opaque surfaces from the upsampled surfel GI texture and transparents from the probe clipmap.</summary>
+    /// <summary>Lights opaque surfaces from the quarter-rate surfel GI texture and transparents from the probe clipmap.</summary>
     shader LightSurfelGIShader : EnvironmentLight, MaterialPixelShadingStream, NormalStream, PositionStream4
-                                 , ShaderBaseStream, Transformation, ProbeClipmapSampling
+                                 , ShaderBaseStream, Transformation, ProbeClipmapSampling, SurfelIndirectUpsample
     {
         cbuffer PerView.Lighting
         {
             float Intensity;
             int UseSurfelIndirect;
-        }
-
-        rgroup PerView.Lighting
-        {
-            Texture2D<float4> SurfelIndirectTexture;
         }
 
         override void PrepareEnvironmentLight()
@@ -30,17 +25,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float3 irradiance;
             if (UseSurfelIndirect != 0)
             {
-                // Pixels outside the texture (a frame drawn at another size) take the probes
-                uint2 pixel = uint2(streams.ShadingPosition.xy);
-                uint2 size;
-                SurfelIndirectTexture.GetDimensions(size.x, size.y);
-                float4 gi = 0;
-                if (all(pixel < size))
-                    gi = SurfelIndirectTexture.Load(int3(pixel, 0));
-                float pixelDepth = abs(mul(streams.PositionWS, View).z);
-                if (gi.w > 0.0 && abs(gi.w - pixelDepth) <= max(0.05 * pixelDepth, 0.05))
-                    irradiance = gi.rgb;
-                else
+                // The prepass wrote the mesh normal; a mesh without normals takes the shading normal
+                float3 normal = dot(streams.meshNormalWS, streams.meshNormalWS) > 1e-8 ? streams.meshNormalWS : streams.normalWS;
+                float3 viewNormal = normalize(mul(float4(normal, 0.0), View).xyz);
+                float linearDepth = abs(mul(streams.PositionWS, View).z);
+                if (!TryUpsampleIndirect(int2(streams.ShadingPosition.xy), linearDepth, viewNormal, irradiance))
                     irradiance = SampleProbeIrradiance(streams.PositionWS.xyz, streams.normalWS);
             }
             else
