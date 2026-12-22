@@ -277,7 +277,7 @@ public sealed class RealisticScene
         for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
                 pixels[y * size + x] = (((x / cell) ^ (y / cell)) & 1) == 0 ? a : b;
-        return Texture.New2D(device, size, size, PixelFormat.R8G8B8A8_UNorm, pixels);
+        return CreateMipmappedTexture(size, pixels);
     }
 
     private Texture CreateStripeTexture(int size, Color a, Color b, int stripe)
@@ -286,7 +286,44 @@ public sealed class RealisticScene
         for (int y = 0; y < size; y++)
             for (int x = 0; x < size; x++)
                 pixels[y * size + x] = ((y / stripe) & 1) == 0 ? a : b;
-        return Texture.New2D(device, size, size, PixelFormat.R8G8B8A8_UNorm, pixels);
+        return CreateMipmappedTexture(size, pixels);
+    }
+
+    // Without smaller mips, the fine stripes and checkers alias into bands that crawl over distant surfaces
+    private unsafe Texture CreateMipmappedTexture(int size, Color[] pixels)
+    {
+        var levels = new List<Color[]> { pixels };
+        for (int s = size / 2; s > 0; s /= 2)
+        {
+            var source = levels[^1];
+            var level = new Color[s * s];
+            for (int y = 0; y < s; y++)
+            {
+                for (int x = 0; x < s; x++)
+                {
+                    var i = y * 2 * s * 2 + x * 2;
+                    level[y * s + x] = Average(source[i], source[i + 1], source[i + s * 2], source[i + s * 2 + 1]);
+                }
+            }
+            levels.Add(level);
+        }
+
+        var handles = levels.ConvertAll(level => GCHandle.Alloc(level, GCHandleType.Pinned));
+        try
+        {
+            var data = new DataBox[levels.Count];
+            for (int i = 0; i < data.Length; i++)
+                data[i] = new DataBox(handles[i].AddrOfPinnedObject(), (size >> i) * sizeof(Color), levels[i].Length * sizeof(Color));
+            return Texture.New2D(device, size, size, MipMapCount.Auto, PixelFormat.R8G8B8A8_UNorm, data);
+        }
+        finally
+        {
+            handles.ForEach(handle => handle.Free());
+        }
+
+        static Color Average(Color a, Color b, Color c, Color d) => new(
+            (byte)((a.R + b.R + c.R + d.R + 2) / 4), (byte)((a.G + b.G + c.G + d.G + 2) / 4),
+            (byte)((a.B + b.B + c.B + d.B + 2) / 4), (byte)((a.A + b.A + c.A + d.A + 2) / 4));
     }
 
     private Texture CreateFoliageCutoutTexture(int size)
