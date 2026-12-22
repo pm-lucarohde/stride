@@ -19,6 +19,7 @@
       "sources\\plugins\\BulletPhysics\\Stride.Navigation\\Stride.Navigation.csproj",
       "sources\\plugins\\BulletPhysics\\Stride.Physics\\Stride.Physics.csproj",
       "sources\\plugins\\Particles\\Stride.Particles\\Stride.Particles.csproj",
+      "sources\\plugins\\RayTracing\\Stride.RayTracing\\Stride.RayTracing.csproj",
       "sources\\plugins\\SpriteStudio\\Stride.SpriteStudio.Runtime\\Stride.SpriteStudio.Runtime.csproj",
       "sources\\plugins\\UI\\Stride.UI\\Stride.UI.csproj",
       "sources\\plugins\\Video\\Stride.Video\\Stride.Video.csproj",
