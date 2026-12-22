@@ -396,6 +396,9 @@ public class ForwardRendererRayTracing : ForwardRenderer
             timestampPools[i] = null;
             timestampPoolWritten[i] = false;
         }
+        foreach (var renderer in shadowLightRenderers ?? [])
+            lightingFeature.LightRenderers.Remove(renderer);
+        shadowLightRenderers = null;
         lighting.Dispose();
         requestedDeformations.Clear();
         currentDeformations.Clear();
