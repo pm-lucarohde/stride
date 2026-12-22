@@ -49,28 +49,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             // Reject outer-ring taps jumping across closer foreground occluders using perspective-exact harmonic depth
             if (checkMidpoint)
             {
-                float cw = center.w;
-                float vw = value.w;
-                float prod = cw * vw;
-                if (pixelRadius > 8.0)
-                {
-                    int2 mid1 = pixel + int2(round(float2(offset) * (1.0 / 3.0)));
-                    int2 mid2 = pixel + int2(round(float2(offset) * (2.0 / 3.0)));
-                    float d1 = QuarterIndirectInput[mid1].w;
-                    float d2 = QuarterIndirectInput[mid2].w;
-                    float exp1 = prod / max(lerp(vw, cw, 1.0 / 3.0), 1e-4);
-                    float exp2 = prod / max(lerp(vw, cw, 2.0 / 3.0), 1e-4);
-                    if ((d1 > 0.0 && d1 < exp1 - max(exp1 * 0.02, 0.06)) || (d2 > 0.0 && d2 < exp2 - max(exp2 * 0.02, 0.06)))
-                        return;
-                }
-                else
-                {
-                    int2 mid = pixel + offset / 2;
-                    float midDepth = QuarterIndirectInput[mid].w;
-                    float expectedDepth = (2.0 * prod) / max(cw + vw, 1e-4);
-                    if (midDepth > 0.0 && midDepth < expectedDepth - max(expectedDepth * 0.02, 0.06))
-                        return;
-                }
+                float midDepth = QuarterIndirectInput[pixel + offset / 2].w;
+                float expectedDepth = 2.0 * center.w * value.w / max(center.w + value.w, 1e-4);
+                if (midDepth > 0.0 && midDepth < expectedDepth - max(expectedDepth * 0.02, 0.06))
+                    return;
             }
 
             float3 normal = OctahedralDecode(QuarterNormalInput.Load(int3(tap, 0)));

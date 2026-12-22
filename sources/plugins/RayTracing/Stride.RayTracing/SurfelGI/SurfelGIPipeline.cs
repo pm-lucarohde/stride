@@ -24,14 +24,13 @@ internal sealed class SurfelGIPipeline : IDisposable
     // Frames the temporal pass averages on a surface that stays in view
     private const float MaxHistoryFrames = 32.0f;
     // Circular bilateral blur radii in meters (paired with per-pixel disk rotation to avoid ring stamping)
-    private static readonly float[] DenoiseRadii = [0.09f, 0.2f, 0.42f, 0.85f];
-    // Rotated across 4 passes (0, 45, 22.5, 67.5 degrees) so taps form an isotropic multi-scale disk
+    private static readonly float[] DenoiseRadii = [0.28f, 0.55f, 1.0f];
+    // Rotated across the passes (0, 45, 22.5 degrees) so taps form an isotropic multi-scale disk
     private static readonly Vector2[] DenoiseRotations =
     [
         new(1.0f, 0.0f),
         new(0.70710678f, 0.70710678f),
         new(0.92387953f, 0.38268343f),
-        new(0.38268343f, 0.92387953f),
     ];
 
     private readonly GraphicsDevice device;
