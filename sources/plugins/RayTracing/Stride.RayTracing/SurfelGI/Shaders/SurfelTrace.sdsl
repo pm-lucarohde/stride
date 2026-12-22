@@ -126,7 +126,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 float emitterShare = (hitDist * hitDist) / (hitDist * hitDist + rReg * rReg);
                 float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
                 float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);
-                radiance = HitEmissive(instanceId) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
+                radiance = HitEmissive(instanceId, primitive, barycentrics) * (emitterShare * emissiveMis) + albedo * (direct + indirect);
             }
             else
             {

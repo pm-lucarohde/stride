@@ -8,6 +8,8 @@ namespace Stride.Rendering.RayTracing
     shader RayTracingSceneBase
     {
         static const uint NoIndex = 0xFFFFFFFF;
+        // Hits and light samples read emission at the same mip, so their weights stay in balance
+        static const float EmissiveMip = 3.0;
 
         // Light shaders read the scene per view; every light group shares the one set of bindless tables
         rgroup PerView.Lighting
@@ -80,10 +82,36 @@ namespace Stride.Rendering.RayTracing
             return normal;
         }
 
-        /// <summary>Gets the radiance a hit emits.</summary>
-        float3 HitEmissive(uint instanceId)
+        /// <summary>Interpolates the texture coordinates of a triangle hit, or returns false for a mesh without them.</summary>
+        bool TryHitTexcoord(uint geometrySlot, uint primitive, float2 barycentrics, out float2 uv)
         {
-            return SceneMaterials[SceneInstances[instanceId].y * 3 + 1].xyz;
+            uint geometry = geometrySlot * 3;
+            uint4 geometry1 = SceneGeometries[geometry + 1];
+            uv = 0;
+            if (geometry1.z == NoIndex)
+                return false;
+
+            uint4 geometry2 = SceneGeometries[geometry + 2];
+            uint3 vertices = TriangleVertices(geometry2, primitive);
+            uv = LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.x) * (1 - barycentrics.x - barycentrics.y)
+               + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.y) * barycentrics.x
+               + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.z) * barycentrics.y;
+            return true;
+        }
+
+        /// <summary>Gets the radiance a triangle hit emits: the emissive color of its material times its emissive texture.</summary>
+        float3 HitEmissive(uint instanceId, uint primitive, float2 barycentrics)
+        {
+            uint4 instance = SceneInstances[instanceId];
+            uint material = instance.y * 3;
+            float3 emissive = SceneMaterials[material + 1].xyz;
+            uint emissiveTexture = asuint(SceneMaterials[material + 2].x);
+            if (emissiveTexture == NoIndex)
+                return emissive;
+            float2 uv;
+            if (!TryHitTexcoord(instance.x, primitive, barycentrics, uv))
+                return emissive;
+            return emissive * SceneTextures[NonUniformResourceIndex(emissiveTexture)].SampleLevel(SceneSampler, uv, EmissiveMip).rgb;
         }
 
         /// <summary>Gets P(instance) divided by triangle count when the instance is in the emissive light table, else 0.</summary>
@@ -116,17 +144,9 @@ namespace Stride.Rendering.RayTracing
             uint albedoTexture = asuint(SceneMaterials[material + 1].w);
             if (albedoTexture == NoIndex)
                 return albedo;
-
-            uint geometry = instance.x * 3;
-            uint4 geometry1 = SceneGeometries[geometry + 1];
-            uint4 geometry2 = SceneGeometries[geometry + 2];
-            if (geometry1.z == NoIndex)
+            float2 uv;
+            if (!TryHitTexcoord(instance.x, primitive, barycentrics, uv))
                 return albedo;
-
-            uint3 vertices = TriangleVertices(geometry2, primitive);
-            float2 uv = LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.x) * (1 - barycentrics.x - barycentrics.y)
-                      + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.y) * barycentrics.x
-                      + LoadTexcoord(geometry1.z, geometry1.w, geometry2.x, vertices.z) * barycentrics.y;
             return albedo * SceneTextures[NonUniformResourceIndex(albedoTexture)].SampleLevel(SceneSampler, uv, mipLevel);
         }
 

@@ -63,7 +63,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     float3 lighting = DirectLightingSeeded(position, normal, 0.01 * LevelSpacing(level), thread ^ (uint)ProbeUpdateStart) + SampleProbeIrradiance(position, normal);
                     float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), normal, ray.Direction, distance, 1.0 / (4.0 * EmissivePi));
                     float nearDamp = (distance * distance) / (distance * distance + 0.25);
-                    result = float4(HitEmissive(instanceId) * (nearDamp * emissiveMis) + albedo * lighting, distance);
+                    result = float4(HitEmissive(instanceId, primitive, barycentrics) * (nearDamp * emissiveMis) + albedo * lighting, distance);
                 }
             }
             // A NaN would stay in the probe through the hysteresis, so it becomes black here

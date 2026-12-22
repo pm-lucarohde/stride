@@ -30,6 +30,8 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         EmissiveAreaLightSurfels,
         EmissiveAreaLightProbes,
         EmissiveAreaLightOccluded,
+        EmissiveTextureSurfels,
+        EmissiveTextureProbes,
     }
 
     private readonly Mode mode;
@@ -52,7 +54,8 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
     protected override int CheckedFrame => mode switch
     {
         Mode.SkinnedDeformationAndBones => 14,
-        Mode.EmissiveAreaLightSurfels or Mode.EmissiveAreaLightProbes or Mode.EmissiveAreaLightOccluded => 24,
+        Mode.EmissiveAreaLightSurfels or Mode.EmissiveAreaLightProbes or Mode.EmissiveAreaLightOccluded
+            or Mode.EmissiveTextureSurfels or Mode.EmissiveTextureProbes => 24,
         _ => 12,
     };
 
@@ -90,10 +93,16 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
             case Mode.EmissiveAreaLightOccluded:
                 SetUpEmissiveAreaLight(surfelsEnabled: true, occluded: true);
                 break;
+            case Mode.EmissiveTextureSurfels:
+                SetUpEmissiveAreaLight(surfelsEnabled: true, occluded: false, textured: true);
+                break;
+            case Mode.EmissiveTextureProbes:
+                SetUpEmissiveAreaLight(surfelsEnabled: false, occluded: false, textured: true);
+                break;
         }
     }
 
-    private void SetUpEmissiveAreaLight(bool surfelsEnabled, bool occluded)
+    private void SetUpEmissiveAreaLight(bool surfelsEnabled, bool occluded, bool textured = false)
     {
         var settings = Renderer.GlobalIllumination;
         settings.SurfelsEnabled = surfelsEnabled;
@@ -107,20 +116,23 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         AddPlane(Vector3.Zero, 2.0f, new ComputeColor(Color4.White));
         TestScene.Entities.Add(new Entity { new LightComponent { Type = new LightSurfelGI(), Intensity = 1 } });
 
+        // The map glows only on its right half, as bright as the plain color over the whole panel
+        var map = Texture.New2D(GraphicsDevice, 2, 2, PixelFormat.R32G32B32A32_Float,
+                                [Vector4.Zero, new Vector4(2.0f, 1.6f, 1.0f, 1), Vector4.Zero, new Vector4(2.0f, 1.6f, 1.0f, 1)]);
         var emissiveMat = Material.New(GraphicsDevice, new MaterialDescriptor
         {
             Attributes =
             {
                 Diffuse = new MaterialDiffuseMapFeature(new ComputeColor(Color4.Black)),
                 DiffuseModel = new MaterialDiffuseLambertModelFeature(),
-                Emissive = new MaterialEmissiveMapFeature(new ComputeColor(new Color4(1.0f, 0.8f, 0.5f, 1.0f)))
+                Emissive = new MaterialEmissiveMapFeature(textured ? new ComputeTextureColor(map) : new ComputeColor(new Color4(1.0f, 0.8f, 0.5f, 1.0f)))
                 {
                     Intensity = new ComputeFloat(40.0f),
                 },
             },
         });
         var emParams = emissiveMat.Passes[0].Parameters;
-        linearEmissive = emParams.Get(MaterialKeys.EmissiveValue).ToVector3() * emParams.Get(MaterialKeys.EmissiveIntensity);
+        linearEmissive = (textured ? new Vector3(1.0f, 0.8f, 0.5f) : emParams.Get(MaterialKeys.EmissiveValue).ToVector3()) * emParams.Get(MaterialKeys.EmissiveIntensity);
         var emitterModel = new ProceduralModelDescriptor(new PlaneProceduralModel
         {
             Size = new Vector2(1.0f, 1.0f),
@@ -419,13 +431,15 @@ public class RayTracingFeaturesTest : RayTracingGameTestBase
         Assert.True(missPixel.G < 0.05f, $"Expected miss at old rest-pose area, got {missPixel}");
     }
 
-    [SkippableFact]
-    public void SmallEmissiveAreaLightMatchesAnalyticalIrradianceInSurfelsAndProbes()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SmallEmissiveAreaLightMatchesAnalyticalIrradianceInSurfelsAndProbes(bool textured)
     {
-        var surfels = new RayTracingFeaturesTest(Mode.EmissiveAreaLightSurfels);
+        var surfels = new RayTracingFeaturesTest(textured ? Mode.EmissiveTextureSurfels : Mode.EmissiveAreaLightSurfels);
         RunGameTest(surfels);
         Skip.If(surfels.Renderer is null, "The device cannot trace rays inline with bindless tables.");
-        var probes = new RayTracingFeaturesTest(Mode.EmissiveAreaLightProbes);
+        var probes = new RayTracingFeaturesTest(textured ? Mode.EmissiveTextureProbes : Mode.EmissiveAreaLightProbes);
         RunGameTest(probes);
         var occluded = new RayTracingFeaturesTest(Mode.EmissiveAreaLightOccluded);
         RunGameTest(occluded);

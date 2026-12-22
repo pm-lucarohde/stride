@@ -142,7 +142,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 {
                     uint drawSeed = HashUint(emSeed + (uint)d * 2654435761u);
                     float3 origin = SurfelRayOrigin(w0.xyz, normal, radius, drawSeed);
-                    emissiveIrr += SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, HashUint(drawSeed + 7u), 1) / (float)draws;
+                    emissiveIrr += SampleSurfelEmissive(origin, normal, SurfelRayLength, HashUint(drawSeed + 7u), 1) / (float)draws;
                 }
                 if (all(isfinite(emissiveIrr)))
                 {

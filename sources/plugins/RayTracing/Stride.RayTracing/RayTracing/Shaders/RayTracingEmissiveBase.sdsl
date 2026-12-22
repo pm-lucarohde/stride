@@ -11,7 +11,7 @@ namespace Stride.Rendering.RayTracing
         // Softens light closer than a surfel can resolve; one value at every distance keeps halos alike near and far
         static const float EmissiveDiscRadius = 0.36;
 
-        // Opaque emissive instances: 3x4 ObjectToWorld rows, float4(emissive.rgb, cdf), float4(geom, tris, prob/tris, flags)
+        // Opaque emissive instances: 3x4 ObjectToWorld rows, float4(emissive.rgb, cdf), float4(geom, tris, prob/tris, flags and texture)
         int EmissiveLightCount;
         StructuredBuffer<float4> EmissiveLights;
 
@@ -119,6 +119,13 @@ namespace Stride.Rendering.RayTracing
 
             worldPos = w0 * b0 + w1 * u1 + w2 * u2;
             emissive = r3.rgb;
+            uint emissiveTexture = asuint(r4.w) >> 1u;
+            if (emissiveTexture != 0u)
+            {
+                float2 uv;
+                if (TryHitTexcoord(geometrySlot, tri, float2(u1, u2), uv))
+                    emissive *= SceneTextures[NonUniformResourceIndex(emissiveTexture - 1u)].SampleLevel(SceneSampler, uv, EmissiveMip).rgb;
+            }
             areaPdf = probOverTris / (0.5 * twoArea);
             return true;
         }
@@ -142,7 +149,7 @@ namespace Stride.Rendering.RayTracing
         }
 
         /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 12 candidates per draw.</summary>
-        float3 SampleSurfelEmissive(float3 origin, float3 normal, float radius, float maxDist, uint seed, int draws)
+        float3 SampleSurfelEmissive(float3 origin, float3 normal, float maxDist, uint seed, int draws)
         {
             if (EmissiveLightCount <= 0)
                 return 0;

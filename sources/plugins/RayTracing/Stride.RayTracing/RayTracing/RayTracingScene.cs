@@ -320,7 +320,7 @@ internal sealed class RayTracingScene : IDisposable
             instances.Add(new RayTracingInstance(renderMesh.World, bottomLevel, (uint)instanceIndex, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometrySlot, Material = (uint)material.Slot });
             if (!alphaTested)
-                AddEmissiveCandidate(instanceIndex, geometrySlot, draw.DrawCount / 3, renderMesh.World, material.Emissive, bounds.Extent);
+                AddEmissiveCandidate(instanceIndex, geometrySlot, draw.DrawCount / 3, renderMesh.World, material, bounds.Extent);
         }
     }
 
@@ -369,7 +369,7 @@ internal sealed class RayTracingScene : IDisposable
             instances.Add(new RayTracingInstance(meshWorld, geometry.BottomLevel, (uint)instanceIndex, mask));
             instanceData.Add(new RayTracingInstanceData { Geometry = (uint)geometry.Slot, Material = (uint)material.Slot });
             if (!alphaTested)
-                AddEmissiveCandidate(instanceIndex, geometry.Slot, draw.DrawCount / 3, meshWorld, material.Emissive, bounds.Extent);
+                AddEmissiveCandidate(instanceIndex, geometry.Slot, draw.DrawCount / 3, meshWorld, material, bounds.Extent);
         }
     }
 
@@ -623,15 +623,16 @@ internal sealed class RayTracingScene : IDisposable
             var baseColor = parameters.ContainsKey(MaterialKeys.DiffuseValue) ? parameters.Get(MaterialKeys.DiffuseValue)
                 : albedoTexture is not null ? Color4.White
                 : FallbackAlbedo;
-            if (albedoTexture != material.AlbedoTexture)
-            {
-                var newIndex = albedoTexture is null ? RayTracingGeometryData.None : Acquire(albedoTexture);
-                ReleaseTexture(material.AlbedoTexture);
-                material.AlbedoTexture = albedoTexture;
-                material.AlbedoIndex = newIndex;
-            }
+            SetMaterialTexture(ref material.AlbedoTexture, ref material.AlbedoIndex, albedoTexture);
 
-            var emissive = parameters.ContainsKey(MaterialKeys.EmissiveValue) ? parameters.Get(MaterialKeys.EmissiveValue).ToVector3() : Vector3.Zero;
+            var emissiveTexture = parameters.Get(MaterialKeys.EmissiveMap);
+            if (!CanSample(emissiveTexture))
+                emissiveTexture = null;
+            SetMaterialTexture(ref material.EmissiveTexture, ref material.EmissiveIndex, emissiveTexture);
+
+            var emissive = parameters.ContainsKey(MaterialKeys.EmissiveValue) ? parameters.Get(MaterialKeys.EmissiveValue).ToVector3()
+                : emissiveTexture is not null ? Vector3.One
+                : Vector3.Zero;
             if (parameters.ContainsKey(MaterialKeys.EmissiveIntensity))
                 emissive *= parameters.Get(MaterialKeys.EmissiveIntensity);
             material.Emissive = emissive;
@@ -641,7 +642,7 @@ internal sealed class RayTracingScene : IDisposable
                 BaseColor = baseColor,
                 Emissive = emissive,
                 AlbedoTexture = material.AlbedoIndex,
-                EmissiveTexture = RayTracingGeometryData.None,
+                EmissiveTexture = material.EmissiveIndex,
                 AlphaCutoff = alphaCutoff,
             });
             if (created)
@@ -654,10 +655,21 @@ internal sealed class RayTracingScene : IDisposable
             if (created)
             {
                 ReleaseTexture(material.AlbedoTexture);
+                ReleaseTexture(material.EmissiveTexture);
                 materialSlots.Free(material.Slot);
             }
             throw;
         }
+    }
+
+    private void SetMaterialTexture(ref Texture current, ref uint index, Texture texture)
+    {
+        if (texture == current)
+            return;
+        var newIndex = texture is null ? RayTracingGeometryData.None : Acquire(texture);
+        ReleaseTexture(current);
+        current = texture;
+        index = newIndex;
     }
 
     private void ReleaseUnused(int frame)
@@ -704,6 +716,7 @@ internal sealed class RayTracingScene : IDisposable
         {
             var material = materials[key];
             ReleaseTexture(material.AlbedoTexture);
+            ReleaseTexture(material.EmissiveTexture);
             materialSlots.Free(material.Slot);
             materials.Remove(key);
         }
@@ -869,8 +882,9 @@ internal sealed class RayTracingScene : IDisposable
         commandList.ResourceBarrierTransition(emissiveLightBuffer, BarrierLayout.ShaderResource);
     }
 
-    private void AddEmissiveCandidate(int instanceIndex, int geometrySlot, int triangleCount, in Matrix world, Vector3 emissive, Vector3 extent)
+    private void AddEmissiveCandidate(int instanceIndex, int geometrySlot, int triangleCount, in Matrix world, SceneMaterial material, Vector3 extent)
     {
+        var emissive = material.Emissive;
         if (triangleCount <= 0 || !float.IsFinite(emissive.X) || !float.IsFinite(emissive.Y) || !float.IsFinite(emissive.Z))
             return;
         emissive = Vector3.Max(emissive, Vector3.Zero);
@@ -883,7 +897,7 @@ internal sealed class RayTracingScene : IDisposable
         var power = luma * MathF.Max(approxArea, 0.01f);
         if (!float.IsFinite(power) || power <= 0.0f)
             return;
-        emissiveCandidates.Add(new EmissiveCandidate(instanceIndex, geometrySlot, triangleCount, world, emissive, power));
+        emissiveCandidates.Add(new EmissiveCandidate(instanceIndex, geometrySlot, triangleCount, world, emissive, material.EmissiveIndex, power));
     }
 
     // Normalizes emissive instance selection weights into a CDF and stamps P(instance)/triangleCount onto SceneInstances
@@ -930,7 +944,8 @@ internal sealed class RayTracingScene : IDisposable
             var det = m.M11 * (m.M22 * m.M33 - m.M23 * m.M32)
                     - m.M12 * (m.M21 * m.M33 - m.M23 * m.M31)
                     + m.M13 * (m.M21 * m.M32 - m.M22 * m.M31);
-            var flags = det < 0.0f ? 1u : 0u;
+            // The texture index plus one, zero for none, above the bit for a mirroring transform
+            var flags = (det < 0.0f ? 1u : 0u) | (unchecked(c.EmissiveTexture + 1) << 1);
             var row = i * RowsPerEmissiveLight;
             emissiveRows[row] = new Vector4(m.M11, m.M21, m.M31, m.M41);
             emissiveRows[row + 1] = new Vector4(m.M12, m.M22, m.M32, m.M42);
@@ -1082,7 +1097,7 @@ internal sealed class RayTracingScene : IDisposable
 
     private readonly record struct VertexStream(Buffer Buffer, int Offset, int Stride, int VertexCount, PixelFormat Format);
 
-    private readonly record struct EmissiveCandidate(int InstanceIndex, int GeometrySlot, int TriangleCount, Matrix World, Vector3 Emissive, float Power);
+    private readonly record struct EmissiveCandidate(int InstanceIndex, int GeometrySlot, int TriangleCount, Matrix World, Vector3 Emissive, uint EmissiveTexture, float Power);
 
     private struct BindlessEntry
     {
@@ -1170,6 +1185,8 @@ internal sealed class RayTracingScene : IDisposable
         public int LastUsedFrame;
         public Texture AlbedoTexture;
         public uint AlbedoIndex = RayTracingGeometryData.None;
+        public Texture EmissiveTexture;
+        public uint EmissiveIndex = RayTracingGeometryData.None;
         public Vector3 Emissive;
     }
 

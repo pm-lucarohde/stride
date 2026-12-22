@@ -19,7 +19,7 @@ internal struct RayTracingGeometryData
     public uint IndexBuffer, IndexBase, IndexSize;
 }
 
-/// <summary>The surface a hit shades with: a base color times an optional albedo texture, plus emission.</summary>
+/// <summary>The surface a hit shades with: a base color and an emission, each times an optional texture.</summary>
 /// <remarks>Its size is three float4, so the shader reads it with three structured loads.</remarks>
 [StructLayout(LayoutKind.Sequential)]
 internal struct RayTracingMaterialData
