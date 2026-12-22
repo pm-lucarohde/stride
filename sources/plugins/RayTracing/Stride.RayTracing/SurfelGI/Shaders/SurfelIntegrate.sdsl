@@ -135,7 +135,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             batchIrradiance /= (float)validRays;
             if (EmissiveLightCount > 0)
             {
-                int draws = w2.w < 512.0 ? 4 : 2;
+                int draws = w2.w < 512.0 ? 4 : 3;
                 uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
                 float3 emissiveIrr = 0;
                 for (int d = 0; d < draws; d++)

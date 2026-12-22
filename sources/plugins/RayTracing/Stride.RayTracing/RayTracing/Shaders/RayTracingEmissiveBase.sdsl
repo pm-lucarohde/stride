@@ -141,7 +141,7 @@ namespace Stride.Rendering.RayTracing
             return hemiPdf / (hemiPdf + neePdf);
         }
 
-        /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 24 candidates per draw.</summary>
+        /// <summary>Estimates MIS-weighted direct emissive irradiance over pi at a surfel using RIS with 12 candidates per draw.</summary>
         float3 SampleSurfelEmissive(float3 origin, float3 normal, float radius, float maxDist, uint seed, int draws)
         {
             if (EmissiveLightCount <= 0)
@@ -158,9 +158,9 @@ namespace Stride.Rendering.RayTracing
                 float3 winnerDir = 0;
                 float winnerDist = 0.0;
 
-                for (int c = 0; c < 24; c++)
+                for (int c = 0; c < 12; c++)
                 {
-                    uint lightIdx = PickEmissiveLight(((float)c + EmissiveRand01(rng)) * (1.0 / 24.0));
+                    uint lightIdx = PickEmissiveLight(((float)c + EmissiveRand01(rng)) * (1.0 / 12.0));
                     float3 emPos, emNormal, emissive;
                     bool twoSided;
                     float areaPdf;
@@ -203,7 +203,7 @@ namespace Stride.Rendering.RayTracing
                 {
                     float shadowDist = max(winnerDist - clamp(0.001 * winnerDist, 0.002, 0.05), 0.001);
                     if (IsVisible(origin, winnerDir, shadowDist))
-                        total += winnerContrib * ((weightSum / 24.0) / winnerWeight);
+                        total += winnerContrib * ((weightSum / 12.0) / winnerWeight);
                 }
             }
             return total / (float)max(draws, 1);
