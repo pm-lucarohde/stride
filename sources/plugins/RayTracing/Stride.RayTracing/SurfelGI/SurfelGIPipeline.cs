@@ -122,8 +122,8 @@ internal sealed class SurfelGIPipeline : IDisposable
         updateEffect = NewCompute(context, "SurfelUpdate", 64, 1);
         gridPrepareEffect = NewCompute(context, "SurfelGridPrepare", 64, 1);
         gridScatterEffect = NewCompute(context, "SurfelGridScatter", 64, 1);
-        spawnEffect = NewCompute(context, "SurfelSpawn", 8, 8);
-        spawnMSEffect = NewCompute(context, "SurfelSpawnMS", 8, 8);
+        spawnEffect = NewCompute(context, "SurfelSpawn", 8, 4);
+        spawnMSEffect = NewCompute(context, "SurfelSpawnMS", 8, 4);
         prepareRaysEffect = NewCompute(context, "SurfelPrepareRays", 256, 1);
         rayGenEffect = NewCompute(context, "SurfelRayGen", 64, 1);
         rayBinPrefixEffect = NewCompute(context, "SurfelRayBinPrefix", 256, 1);
@@ -437,7 +437,8 @@ internal sealed class SurfelGIPipeline : IDisposable
                 spawn.Parameters.Set(SurfelSpawnKeys.NormalInput, normalTexture);
                 spawn.Parameters.Set(SurfelSpawnKeys.TransformIdInput, transformIdTexture);
             }
-            spawn.ThreadGroupCounts = new Int3((width + 15) / 16, (height + 15) / 16, 1);
+            // Half of the 16x16 tiles, in turns
+            spawn.ThreadGroupCounts = new Int3(((width + 15) / 16 + 1) / 2, (height + 15) / 16, 1);
             spawn.Draw(context);
 
             if (timestampPool is not null)

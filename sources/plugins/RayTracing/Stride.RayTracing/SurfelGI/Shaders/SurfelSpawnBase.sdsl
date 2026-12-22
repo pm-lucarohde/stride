@@ -27,7 +27,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         RWStructuredBuffer<uint> SurfelAliveList;
         RWStructuredBuffer<uint> SurfelCounters;
 
-        groupshared uint TileBestKey[64];
+        groupshared uint TileBestKey[32];
 
         float3 LoadPrepassPixel(int2 pixel, out uint transformId)
         {
@@ -37,10 +37,13 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
         override void Compute()
         {
-            // 8x8 threads cover a 16x16 screen tile by rotating a 2x2 sub-pixel offset each frame
+            // Every other 16x16 screen tile takes its turn, like a checkerboard that swaps each frame
+            uint turn = SurfelFrameIndex >> 1u;
+            int2 tile = int2((int)(streams.GroupId.x * 2u + ((streams.GroupId.y + SurfelFrameIndex) & 1u)), (int)streams.GroupId.y);
+            // 8x4 threads cover a tile over eight turns, by a new offset within 2x4 pixels each turn
             uint localIdx = streams.GroupThreadId.y * 8u + streams.GroupThreadId.x;
-            int2 subOffset = int2((int)(SurfelFrameIndex & 1u), (int)((SurfelFrameIndex >> 1u) & 1u));
-            int2 pixel = int2(streams.GroupId.xy) * 16 + int2(streams.GroupThreadId.xy) * 2 + subOffset;
+            int2 subOffset = int2((int)(turn & 1u), (int)(((turn >> 1u) & 1u) * 2u + ((turn >> 2u) & 1u)));
+            int2 pixel = tile * 16 + int2(streams.GroupThreadId.xy) * int2(2, 4) + subOffset;
             uint candidateKey = 0xFFFFFFFFu;
             float3 worldPos = 0;
             float3 normal = float3(0, 1, 0);
@@ -119,7 +122,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     }
 
                     // Spawn above the apply probe-fallback threshold while keeping dense smoothstep overlap
-                    if (coverage < 0.48 && cell >= 0 && !cellFull)
+                    if (coverage < 0.70 && cell >= 0 && !cellFull)
                     {
                         uint rng = HashUint((uint)pixel.x * 1973u + (uint)pixel.y * 9277u + SurfelFrameIndex * 26699u);
                         uint covQuant = (uint)clamp(coverage * 1023.0, 0.0, 1023.0);
@@ -132,7 +135,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             TileBestKey[localIdx] = candidateKey;
             GroupMemoryBarrierWithGroupSync();
 
-            for (uint stride = 32u; stride > 0u; stride >>= 1u)
+            for (uint stride = 16u; stride > 0u; stride >>= 1u)
             {
                 if (localIdx < stride)
                     TileBestKey[localIdx] = min(TileBestKey[localIdx], TileBestKey[localIdx + stride]);
@@ -142,11 +145,11 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint winner = TileBestKey[0];
             if (winner != 0xFFFFFFFFu && (winner & 0xFFu) == localIdx)
             {
-                // Every tile under a new surfel's disc sees the same gap this frame: each spawns for four times its
+                // Every tile under a new surfel's disc sees the same gap this frame: each spawns for eight times its
                 // share of the disc, so a gap fills within a few frames and a cell does not fill past what the grid reads
                 float tileWorld = TileWorldBase + TileWorldPerMeter * max(length(worldPos - CameraPosition), 0.25);
-                uint spawnRng = HashUint(streams.GroupId.x * 7919u + streams.GroupId.y * 104729u + SurfelFrameIndex * 1299709u);
-                if (Rand01(spawnRng) >= 4.0 * tileWorld * tileWorld / (3.14159 * radius * radius))
+                uint spawnRng = HashUint((uint)tile.x * 7919u + (uint)tile.y * 104729u + SurfelFrameIndex * 1299709u);
+                if (Rand01(spawnRng) >= 8.0 * tileWorld * tileWorld / (3.14159 * radius * radius))
                     return;
                 uint prevTop;
                 InterlockedAdd(SurfelCounters[CounterFreeTop], 0xFFFFFFFFu, prevTop);
