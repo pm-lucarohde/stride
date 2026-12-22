@@ -103,7 +103,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             else
             {
                 // Outer-grid surfels span up to 5 tangent-plane cells so grid-origin snaps do not pop sharing
-                float outerShareRadius = clamp(radius * 1.0, 0.55, 1.15);
+                float outerShareRadius = clamp(radius, 0.55, 1.15);
                 float outerShareRadiusSq = outerShareRadius * outerShareRadius;
                 float3 tangent, bitangent;
                 BuildTangentBasis(normal, tangent, bitangent);

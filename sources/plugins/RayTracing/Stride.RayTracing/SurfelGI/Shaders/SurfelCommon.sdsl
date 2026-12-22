@@ -12,8 +12,6 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         static const uint CounterAllocatedRays = 3;
         static const uint CounterGridCursor = 4;
         static const uint CounterSpawned = 5;
-        static const uint CounterDispatchAliveX = 8;
-        static const uint CounterDispatchRaysX = 12;
 
         static const int SurfelsPerRow = 512;
         static const uint CellReadLimit = 256u;

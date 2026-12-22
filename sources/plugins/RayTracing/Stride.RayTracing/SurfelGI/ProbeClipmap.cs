@@ -137,17 +137,8 @@ internal sealed class ProbeClipmap : IDisposable
         parameters.Set(keys.ProbeSampler, sampler);
     }
 
-    /// <summary>Sets what <c>ProbeClipmapSampling</c> reads, in the composition of a light or in a compute effect.</summary>
-    public void SetSamplingParameters(ParameterCollection parameters, string compositionName = null)
-    {
-        if (compositionName is null)
-        {
-            SetSamplingParameters(parameters, in DefaultSamplingKeys);
-            return;
-        }
-        var keys = CreateSamplingKeys(compositionName);
-        SetSamplingParameters(parameters, in keys);
-    }
+    /// <summary>Sets what <c>ProbeClipmapSampling</c> reads in a compute effect.</summary>
+    public void SetSamplingParameters(ParameterCollection parameters) => SetSamplingParameters(parameters, in DefaultSamplingKeys);
 
     internal struct SamplingKeys
     {

@@ -95,7 +95,7 @@ public class SurfelGISettings
     [DefaultValue(131072)]
     public int MaxSurfels { get; set => SetBudget(ref field, value); } = 131072;
 
-    /// <summary>Gets or sets the global ray budget traced for surfels each frame.</summary>
+    /// <summary>Gets or sets how many gather rays all surfels share each frame; shadow rays at lights and hits come on top.</summary>
     [DataMember(80)]
     [DataMemberRange(256, 524288, 256, 4096, 0)]
     [DefaultValue(131072)]

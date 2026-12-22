@@ -13,6 +13,6 @@ public readonly record struct SurfelGITimings(
     float SurfelIntegrateAndShareMs,
     float SurfelApplyMs)
 {
-    /// <summary>Gets the total surfel GI GPU time (probes + surfel update/grid/spawn/trace/integrate/share/apply).</summary>
+    /// <summary>Gets the GPU time of the surfel GI passes; opaque materials upsample the light in their own pass, outside of it.</summary>
     public float TotalGIMs => ProbesMs + SurfelUpdateAndGridMs + SurfelTraceMs + SurfelIntegrateAndShareMs + SurfelApplyMs;
 }

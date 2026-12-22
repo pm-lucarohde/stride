@@ -11,7 +11,7 @@ using Buffer = Stride.Graphics.Buffer;
 
 namespace Stride.Rendering.RayTracing.SurfelGI;
 
-/// <summary>Runs the GPU surfel pool, spatial grid, ray budgeting/binning/tracing, integration and upsampled apply.</summary>
+/// <summary>Runs the GPU surfel pool, spatial grid, ray budgeting/binning/tracing, integration and quarter-rate apply.</summary>
 internal sealed class SurfelGIPipeline : IDisposable
 {
     private const int SurfelsPerRow = 512;

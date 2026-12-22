@@ -20,7 +20,8 @@ using Stride.Rendering.Shadows;
 namespace Stride.Rendering.RayTracing;
 
 /// <summary>A forward renderer that keeps a ray tracing scene of the models it renders, and lights it with surfel GI.</summary>
-/// <remarks>On a device without inline ray tracing it renders like <see cref="ForwardRenderer"/> and logs why once.</remarks>
+/// <remarks>Its probes and surfels follow one camera: give each camera its own renderer. On a device without inline
+/// ray tracing it renders like <see cref="ForwardRenderer"/> and logs why once.</remarks>
 [Display("Forward & ray tracing renderer")]
 public class ForwardRendererRayTracing : ForwardRenderer
 {

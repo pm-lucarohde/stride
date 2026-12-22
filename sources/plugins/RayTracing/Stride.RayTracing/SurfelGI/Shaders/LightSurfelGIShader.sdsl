@@ -3,7 +3,7 @@
 
 namespace Stride.Rendering.RayTracing.SurfelGI
 {
-    /// <summary>Lights opaque surfaces from the quarter-rate surfel GI texture and transparents from the probe clipmap.</summary>
+    /// <summary>Lights surfaces from the quarter-rate surfel GI texture, and from the probe clipmap where it holds no light near their depth.</summary>
     shader LightSurfelGIShader : EnvironmentLight, MaterialPixelShadingStream, NormalStream, PositionStream4
                                  , ShaderBaseStream, Transformation, ProbeClipmapSampling, SurfelIndirectUpsample
     {
