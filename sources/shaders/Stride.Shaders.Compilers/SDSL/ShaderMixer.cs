@@ -31,7 +31,7 @@ public partial class ShaderMixer(IExternalShaderLoader shaderLoader)
     /// (3-element vectors...) use Direct3D's tight layout, so they read the same CPU data as on Direct3D 11.
     /// </param>
     /// <param name="CBufferStructPadding">
-    /// For Direct3D 11, whose HLSL FXC packs itself: the structs of cbuffers get padding members, so that FXC places their members at
+    /// For Direct3D, where FXC and DXC pack the HLSL themselves: the structs of cbuffers get padding members, so that their members are at
     /// the offsets of the other APIs (<see cref="SpirvBuilder.CBufferPadding"/>). Metal can't take them: it rounds up the size of some structs.
     /// </param>
     public record struct Options(bool ResourcesRegisterSeparate, bool StripGoogleUserType = false, bool Direct3DStructuredBufferLayout = false, bool CBufferStructPadding = false);

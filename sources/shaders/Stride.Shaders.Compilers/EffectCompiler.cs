@@ -202,8 +202,8 @@ namespace Stride.Shaders.Compiler
             StripGoogleUserType: platform is GraphicsPlatform.Vulkan,
             // Vulkan and D3D12 (spirv_to_dxil) read the SPIR-V layout; D3D11 packs the HLSL like Direct3D already
             Direct3DStructuredBufferLayout: platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12,
-            // The other APIs read the offsets of the SPIR-V
-            CBufferStructPadding: platform is GraphicsPlatform.Direct3D11);
+            // HLSL packs the structs itself: always on D3D11, for the effects DXC compiles on D3D12. Vulkan and spirv_to_dxil read the offsets
+            CBufferStructPadding: platform is GraphicsPlatform.Direct3D11 or GraphicsPlatform.Direct3D12);
 
         public override TaskOrResult<EffectBytecodeCompilerResult> Compile(ShaderMixinSource mixinTree, EffectCompilerParameters effectParameters, CompilerParameters compilerParameters, ObjectId mixinObjectId)
         {

@@ -58,6 +58,13 @@ public partial class ShaderMixer
                 foreach (var member in cbuffer.Members)
                     Collect(member.Type);
             }
+            // A shader record is a cbuffer in HLSL, whose own members get their offsets as those of a cbuffer do
+            else if (i.Op == Op.OpVariableSDSL && (OpVariableSDSL)i is { StorageClass: StorageClass.ShaderRecordBufferKHR } record
+                && context.ReverseTypes[record.ResultType] is PointerType { BaseType: StructType recordStruct })
+            {
+                foreach (var member in recordStruct.Members)
+                    Collect(member.Type);
+            }
         }
 
         var padded = new Dictionary<int, StructPadding>();

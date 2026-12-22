@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Silk.NET.SPIRV;
 using Silk.NET.SPIRV.Cross;
 using Stride.Core.Diagnostics;
+using Stride.Graphics;
 using Stride.Shaders.Compiler;
 using Stride.Shaders.Compilers;
 using Stride.Shaders.Compilers.SDSL;
@@ -329,6 +330,39 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
     }
 
     [Fact]
+    public void StructsOfConstantBuffersAndRecordsKeepTheirOffsetsInHlsl()
+    {
+        SpirvCrossSupport.SkipUnlessAvailable();
+        const string code = """
+            shader RtStructPaddingD3D12
+            {
+                struct Floats { float F[2]; };
+                struct InBuffer { Floats A; float B; };
+                struct InRecord { Floats C; float D; };
+                struct Rec { InRecord Nested; float E; };
+                struct Payload { float4 Color; };
+
+                cbuffer Test { InBuffer Data; }
+                [shaderrecord] Rec Local;
+
+                [shader("closesthit")]
+                void ClosestHit(inout Payload p, in BuiltInTriangleIntersectionAttributes a)
+                {
+                    p.Color = float4(Data.A.F[1], Data.B, Local.Nested.D, Local.E);
+                }
+            }
+            """;
+        var (bytecode, _) = Mix("RtStructPaddingD3D12", code);
+        var legalized = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(bytecode));
+        var translator = new SpirvTranslator(legalized.AsMemory());
+        var hlsl = translator.Translate(Backend.Hlsl, translator.GetEntryPoints().Single(), hlslShaderModel: 65, preserveStructuredBuffers: false);
+
+        // B and D are at offset 32, where HLSL would pack them at 20 without the padding member before them
+        Assert.Matches(@"Floats\S* A;\s+float3 _padding0;\s+float B;", hlsl);
+        Assert.Matches(@"Floats\S* C;\s+float3 _padding0;\s+float D;", hlsl);
+    }
+
+    [Fact]
     public void HelperParameterNamedLikeThePayloadKeepsThePayloadParameter()
     {
         SpirvCrossSupport.SkipUnlessAvailable();
@@ -370,7 +404,7 @@ public class Direct3D12RayTracingCompilerTests : IDisposable
         File.WriteAllText(Path.Combine(sourceDir.FullName, $"{name}.sdsl"), code);
         var mixer = new ShaderMixer(new ShaderLoader(sourceDir.FullName));
         var log = new LoggerResult();
-        var options = new ShaderMixer.Options(ResourcesRegisterSeparate: false, StripGoogleUserType: true, Direct3DStructuredBufferLayout: true);
+        var options = EffectCompiler.GetMixerOptions(GraphicsPlatform.Direct3D12);
         var ok = mixer.MergeSDSL(new ShaderClassSource(name), options, log, out var bytecode, out _, out _, out var entryPoints);
         Assert.True(ok && !log.HasErrors, string.Join(Environment.NewLine, log.Messages.Select(m => m.Text)));
         var bytes = bytecode.ToArray();
