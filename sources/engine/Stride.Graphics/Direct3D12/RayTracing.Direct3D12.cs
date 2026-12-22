@@ -312,8 +312,9 @@ namespace Stride.Graphics
                 if (rentedAddresses is not null)
                     ArrayPool<ulong>.Shared.Return(rentedAddresses);
             }
+            // All instead of the emit stage: a translation layer to Vulkan writes the info with a copy, which that stage misses
             EnhancedBarriers.BufferBarrier(NativeCommandList.Handle, scratch,
-                                           D3D12BarrierSync.EmitRaytracingAccelerationStructurePostbuildInfo, D3D12BarrierSync.Copy,
+                                           D3D12BarrierSync.All, D3D12BarrierSync.Copy,
                                            D3D12BarrierAccess.UnorderedAccess, D3D12BarrierAccess.CopySource);
             NativeCommandList.CopyBufferRegion(destination.NativeResource, (ulong)destinationOffset,
                                                postbuildInfoBuffer.NativeResource, 0, (ulong)byteLength);
