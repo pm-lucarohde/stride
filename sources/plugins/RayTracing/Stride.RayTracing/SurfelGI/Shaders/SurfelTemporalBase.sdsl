@@ -25,10 +25,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         // View-space normals, octahedral
         Texture2D<float2> QuarterNormalInput;
         Texture2D<float4> HistoryInput;
-        // Accumulated frames / 255, signed drift of the input from the history around 0.5
-        Texture2D<float2> HistoryMetaInput;
+        // World normal (octahedral), accumulated frames / 255, signed drift of the input from the history around 0.5
+        Texture2D<float4> HistorySurfaceInput;
         RWTexture2D<float4> HistoryOutput;
-        RWTexture2D<float2> HistoryMetaOutput;
+        RWTexture2D<float4> HistorySurfaceOutput;
 
         float LoadDepth(int2 pixel, out uint transformId)
         {
@@ -103,10 +103,12 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (any(pixel >= QuarterSize))
                 return;
             float4 current = CurrentInput.Load(int3(pixel, 0));
+            // A value that is not finite would stay in the history for good
+            current = all(isfinite(current)) ? current : float4(0, 0, 0, 0);
             if (current.w <= 0.0)
             {
                 HistoryOutput[pixel] = float4(0, 0, 0, 0);
-                HistoryMetaOutput[pixel] = float2(0, 0);
+                HistorySurfaceOutput[pixel] = float4(0, 0, 0, 0);
                 return;
             }
 
@@ -140,16 +142,19 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                     if (any(tap < 0) || any(tap >= QuarterSize))
                         continue;
                     float4 value = HistoryInput.Load(int3(tap, 0));
-                    if (value.w <= 0.0)
+                    if (value.w <= 0.0 || !all(isfinite(value)))
+                        continue;
+                    // Next to a crease the other surface lies close to this one's plane too
+                    float4 surface = HistorySurfaceInput.Load(int3(tap, 0));
+                    if (dot(OctahedralDecode(surface.xy * 2.0 - 1.0), prevNormal) < 0.85)
                         continue;
                     float3 tapPosition = PointAtDepth(tap, value.w, PrevInverseViewProjection, PrevViewMatrix);
                     if (abs(dot(tapPosition - prevPosition, prevNormal)) > planeTolerance)
                         continue;
                     float w = (o.x == 0 ? 1.0 - f.x : f.x) * (o.y == 0 ? 1.0 - f.y : f.y) + 1e-4;
                     history += value.rgb * w;
-                    float2 meta = HistoryMetaInput.Load(int3(tap, 0));
-                    frames += meta.x * 255.0 * w;
-                    drift += (meta.y * 2.0 - 1.0) * w;
+                    frames += surface.z * 255.0 * w;
+                    drift += (surface.w * 2.0 - 1.0) * w;
                     weightSum += w;
                 }
             }
@@ -164,7 +169,10 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 drift /= weightSum;
                 float currentLuma = dot(current.rgb, float3(0.2126, 0.7152, 0.0722));
                 float historyLuma = dot(history, float3(0.2126, 0.7152, 0.0722));
-                float difference = (currentLuma - historyLuma) / max(max(currentLuma, historyLuma), 0.02);
+                // The channel that changed most counts, so a change of hue at equal luminance is seen too
+                float3 change = (current.rgb - history) / max(max(currentLuma, historyLuma), 0.02);
+                float difference = abs(change.r) > abs(change.g) ? change.r : change.g;
+                difference = clamp(abs(change.b) > abs(difference) ? change.b : difference, -1.0, 1.0);
                 // Noise changes sign from frame to frame; only a lasting one-sided difference is a change of light
                 drift = lerp(drift, difference, 0.15);
                 float response = smoothstep(0.12, 0.45, abs(drift)) * 0.25;
@@ -178,7 +186,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             HistoryOutput[pixel] = float4(result, current.w);
-            HistoryMetaOutput[pixel] = float2(frames / 255.0, drift * 0.5 + 0.5);
+            HistorySurfaceOutput[pixel] = float4(OctahedralEncode(normal) * 0.5 + 0.5, frames / 255.0, drift * 0.5 + 0.5);
         }
     };
 }

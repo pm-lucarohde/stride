@@ -80,6 +80,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     // Views of one size share their screen textures: each view writes them just before its own opaque pass
     private readonly Dictionary<Int2, ScreenTargets> screenTargets = [];
     private readonly Dictionary<RenderView, Int2> viewSizes = [];
+    private readonly Dictionary<RenderView, ViewHistory> viewHistories = [];
+    private readonly List<RenderView> releasedViews = [];
     private readonly List<Int2> releasedSizes = [];
     private bool initialized;
     private Vector3 lastGridOrigin;
@@ -167,8 +169,9 @@ internal sealed class SurfelGIPipeline : IDisposable
         long raysBytes = rayData.SizeInBytes + binnedRays.SizeInBytes + rayBinHeaders.SizeInBytes + rayHits.SizeInBytes;
         long indirectBytes = 0;
         foreach (var targets in screenTargets.Values)
-            indirectBytes += TextureBytes(targets.QuarterNormal) + TextureBytes(targets.Full)
-                + 2 * (TextureBytes(targets.History[0]) + TextureBytes(targets.HistoryMeta[0]));
+            indirectBytes += TextureBytes(targets.QuarterNormal) + TextureBytes(targets.Full);
+        foreach (var history in viewHistories.Values)
+            indirectBytes += 2 * (TextureBytes(history.Light[0]) + TextureBytes(history.Surface[0]));
         return (surfelsBytes, gridBytes, raysBytes, indirectBytes);
     }
 
@@ -184,7 +187,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     {
         if (Targets(view) is not { } targets)
             return;
-        targets.HasHistory = false;
+        if (viewHistories.TryGetValue(view, out var history))
+            history.IsValid = false;
         commandList.Clear(targets.Full, default);
         commandList.ResourceBarrierTransition(targets.Full, BarrierLayout.ShaderResource);
     }
@@ -205,10 +209,7 @@ internal sealed class SurfelGIPipeline : IDisposable
             var quarterHeight = (size.Y + 1) / 2;
             targets = new ScreenTargets(
                 Texture.New2D(device, quarterWidth, quarterHeight, PixelFormat.R16G16_Float, normalFlags),
-                Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags),
-                [NewHistory(PixelFormat.R16G16B16A16_Float), NewHistory(PixelFormat.R16G16B16A16_Float)],
-                [NewHistory(PixelFormat.R8G8_UNorm), NewHistory(PixelFormat.R8G8_UNorm)]);
-            Texture NewHistory(PixelFormat format) => Texture.New2D(device, quarterWidth, quarterHeight, format, normalFlags);
+                Texture.New2D(device, size.X, size.Y, PixelFormat.R16G16B16A16_Float, flags));
             screenTargets.Add(size, targets);
         }
         targets.LastUsedFrame = frame;
@@ -226,6 +227,31 @@ internal sealed class SurfelGIPipeline : IDisposable
                 viewSizes.Remove(gone);
         }
         releasedSizes.Clear();
+
+        foreach (var (otherView, history) in viewHistories)
+        {
+            if (frame - history.LastFrame > 2)
+                releasedViews.Add(otherView);
+        }
+        foreach (var released in releasedViews)
+        {
+            viewHistories[released].Dispose();
+            viewHistories.Remove(released);
+        }
+        releasedViews.Clear();
+    }
+
+    // Each view keeps its own history, also stereo eyes and views of one size, which share the other screen textures
+    private ViewHistory History(RenderView view, int width, int height, int frame)
+    {
+        if (viewHistories.TryGetValue(view, out var history) && (history.Light[0].Width != width || history.Light[0].Height != height))
+        {
+            history.Dispose();
+            history = null;
+        }
+        if (history is null)
+            viewHistories[view] = history = new ViewHistory(device, width, height) { LastFrame = frame };
+        return history;
     }
 
     private ScreenTargets Targets(RenderView view)
@@ -253,7 +279,8 @@ internal sealed class SurfelGIPipeline : IDisposable
             return false;
         }
         // This frame's history texture is free until the temporal pass, so the gather and the blur work in it
-        var quarterIndirect = targets.History[1];
+        var history = History(renderView, targets.QuarterNormal.Width, targets.QuarterNormal.Height, frameIndex);
+        var quarterIndirect = history.Light[1];
         var fullIndirect = targets.Full;
 
         // A view that only applies (the second stereo eye) reads the grid where the world update placed it
@@ -621,24 +648,24 @@ internal sealed class SurfelGIPipeline : IDisposable
         }
 
         // 14. Long temporal accumulation on the surface; the even number of blur passes ends in fullIndirect
-        var history = targets.History;
-        var historyMeta = targets.HistoryMeta;
-        var useHistory = targets.HasHistory && ReferenceEquals(targets.HistoryView, renderView) && targets.HistoryFrame == frameIndex - 1;
-        Matrix.Invert(ref targets.PrevViewProjection, out var prevInverseViewProjection);
+        var light = history.Light;
+        var surface = history.Surface;
+        var useHistory = history.IsValid && history.LastFrame == frameIndex - 1;
+        Matrix.Invert(ref history.ViewProjection, out var prevInverseViewProjection);
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(transformIdTexture, BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(history[0], BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(historyMeta[0], BarrierLayout.ShaderResource);
-        commandList.ResourceBarrierTransition(history[1], BarrierLayout.UnorderedAccess);
-        commandList.ResourceBarrierTransition(historyMeta[1], BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(light[0], BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(surface[0], BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(light[1], BarrierLayout.UnorderedAccess);
+        commandList.ResourceBarrierTransition(surface[1], BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
         var temporal = isMsaa ? temporalMSEffect : temporalEffect;
         SetCommon(temporal.Parameters, gridOrigin, cellSize, frameIndex);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.InverseViewProjection, inverseViewProjection);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.ViewMatrix, view);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.PrevViewProjection, targets.PrevViewProjection);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.PrevViewProjection, history.ViewProjection);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.PrevInverseViewProjection, prevInverseViewProjection);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.PrevViewMatrix, targets.PrevViewMatrix);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.PrevViewMatrix, history.View);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.FullSize, new Int2(width, height));
         temporal.Parameters.Set(SurfelTemporalBaseKeys.QuarterSize, new Int2(qW, qH));
         temporal.Parameters.Set(SurfelTemporalBaseKeys.DepthSampleOffset, sampleOffset);
@@ -648,10 +675,10 @@ internal sealed class SurfelGIPipeline : IDisposable
         temporal.Parameters.Set(SurfelTemporalBaseKeys.SurfelTransforms, transforms.Buffer);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.CurrentInput, fullIndirect);
         temporal.Parameters.Set(SurfelTemporalBaseKeys.QuarterNormalInput, targets.QuarterNormal);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryInput, history[0]);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryMetaInput, historyMeta[0]);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryOutput, history[1]);
-        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryMetaOutput, historyMeta[1]);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryInput, light[0]);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistorySurfaceInput, surface[0]);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistoryOutput, light[1]);
+        temporal.Parameters.Set(SurfelTemporalBaseKeys.HistorySurfaceOutput, surface[1]);
         if (isMsaa)
         {
             temporal.Parameters.Set(SurfelTemporalMSKeys.DepthInput, depthTexture);
@@ -666,7 +693,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         temporal.Draw(context);
 
         // 15. Full-resolution joint bilateral upsample
-        commandList.ResourceBarrierTransition(history[1], BarrierLayout.ShaderResource);
+        commandList.ResourceBarrierTransition(light[1], BarrierLayout.ShaderResource);
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.UnorderedAccess);
         ComputeBarrier(commandList);
         var upsample = isMsaa ? upsampleMSEffect : upsampleEffect;
@@ -676,7 +703,7 @@ internal sealed class SurfelGIPipeline : IDisposable
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullSize, new Int2(width, height));
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterSize, new Int2(qW, qH));
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.DepthSampleOffset, sampleOffset);
-        upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterIndirectInput, history[1]);
+        upsample.Parameters.Set(SurfelUpsampleBaseKeys.QuarterIndirectInput, light[1]);
         upsample.Parameters.Set(SurfelUpsampleBaseKeys.FullIndirectOutput, fullIndirect);
         if (isMsaa)
         {
@@ -692,14 +719,13 @@ internal sealed class SurfelGIPipeline : IDisposable
         upsample.Draw(context);
 
         commandList.ResourceBarrierTransition(fullIndirect, BarrierLayout.ShaderResource);
-        (history[0], history[1]) = (history[1], history[0]);
-        (historyMeta[0], historyMeta[1]) = (historyMeta[1], historyMeta[0]);
-        targets.PrevViewMatrix = view;
-        targets.PrevViewProjection = renderView.ViewProjection;
+        (light[0], light[1]) = (light[1], light[0]);
+        (surface[0], surface[1]) = (surface[1], surface[0]);
+        history.View = view;
+        history.ViewProjection = renderView.ViewProjection;
+        history.LastFrame = frameIndex;
+        history.IsValid = true;
         LatestIndirectDiffuse = fullIndirect;
-        targets.HistoryView = renderView;
-        targets.HistoryFrame = frameIndex;
-        targets.HasHistory = true;
         if (timestampPool is not null)
             commandList.WriteTimestamp(timestampPool, timestampBase + 4);
         return true;
@@ -800,7 +826,10 @@ internal sealed class SurfelGIPipeline : IDisposable
         rayGuiding.Dispose();
         foreach (var targets in screenTargets.Values)
             targets.Dispose();
+        foreach (var history in viewHistories.Values)
+            history.Dispose();
         screenTargets.Clear();
+        viewHistories.Clear();
         viewSizes.Clear();
     }
 
@@ -834,32 +863,43 @@ internal sealed class SurfelGIPipeline : IDisposable
         => commandList.GlobalBarrier(BarrierSync.ComputeShader, BarrierAccess.ShaderWrite,
                                      BarrierSync.ComputeShader, BarrierAccess.ShaderRead | BarrierAccess.ShaderWrite | BarrierAccess.IndirectArgument);
 
-    private sealed class ScreenTargets(Texture quarterNormal, Texture full, Texture[] history, Texture[] historyMeta) : IDisposable
+    private sealed class ScreenTargets(Texture quarterNormal, Texture full) : IDisposable
     {
         public Texture QuarterNormal { get; } = quarterNormal;
 
         public Texture Full { get; } = full;
 
-        // Accumulated indirect diffuse with linear depth, and its frame count with drift: last frame's and this frame's
-        public Texture[] History { get; } = history;
-
-        public Texture[] HistoryMeta { get; } = historyMeta;
-
         public int LastUsedFrame;
-        public bool HasHistory;
-        public RenderView HistoryView;
-        public int HistoryFrame;
-        public Matrix PrevViewMatrix = Matrix.Identity;
-        public Matrix PrevViewProjection = Matrix.Identity;
 
         public void Dispose()
         {
             QuarterNormal.Dispose();
             Full.Dispose();
-            foreach (var texture in History)
+        }
+    }
+
+    // Accumulated light of a view: index 0 holds the previous frame, index 1 is written this frame
+    private sealed class ViewHistory(GraphicsDevice device, int width, int height) : IDisposable
+    {
+        // Indirect diffuse and linear depth
+        public readonly Texture[] Light = [New(device, width, height, PixelFormat.R16G16B16A16_Float), New(device, width, height, PixelFormat.R16G16B16A16_Float)];
+        // World normal, frame count and drift
+        public readonly Texture[] Surface = [New(device, width, height, PixelFormat.R8G8B8A8_UNorm), New(device, width, height, PixelFormat.R8G8B8A8_UNorm)];
+
+        public bool IsValid;
+        public int LastFrame;
+        public Matrix View = Matrix.Identity;
+        public Matrix ViewProjection = Matrix.Identity;
+
+        public void Dispose()
+        {
+            foreach (var texture in Light)
                 texture.Dispose();
-            foreach (var texture in HistoryMeta)
+            foreach (var texture in Surface)
                 texture.Dispose();
         }
+
+        private static Texture New(GraphicsDevice device, int width, int height, PixelFormat format)
+            => Texture.New2D(device, width, height, format, TextureFlags.ShaderResource | TextureFlags.UnorderedAccess);
     }
 }
