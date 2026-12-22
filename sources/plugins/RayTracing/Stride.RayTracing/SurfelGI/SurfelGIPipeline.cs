@@ -76,7 +76,7 @@ internal sealed class SurfelGIPipeline : IDisposable
 
     // Views of one size share their screen textures: each view writes them just before its own opaque pass
     private readonly Dictionary<Int2, ScreenTargets> screenTargets = [];
-    private readonly Dictionary<RenderView, Int2> viewSizes = [];
+    private readonly Dictionary<RenderView, (Int2 Size, int LastUsedFrame)> viewSizes = [];
     private readonly Dictionary<RenderView, ViewHistory> viewHistories = [];
     private readonly List<RenderView> releasedViews = [];
     private readonly List<Int2> releasedSizes = [];
@@ -198,8 +198,8 @@ internal sealed class SurfelGIPipeline : IDisposable
     public void EnsureScreenTargets(RenderView view, int fallbackWidth, int fallbackHeight, int frame)
     {
         view = SizeKey(view);
-        if (!viewSizes.TryGetValue(view, out var size))
-            viewSizes[view] = size = new Int2(Math.Max(fallbackWidth, 1), Math.Max(fallbackHeight, 1));
+        var size = viewSizes.TryGetValue(view, out var known) ? known.Size : new Int2(Math.Max(fallbackWidth, 1), Math.Max(fallbackHeight, 1));
+        viewSizes[view] = (size, frame);
         if (!screenTargets.TryGetValue(size, out var targets))
         {
             var flags = TextureFlags.ShaderResource | TextureFlags.UnorderedAccess | TextureFlags.RenderTarget;
@@ -222,10 +222,17 @@ internal sealed class SurfelGIPipeline : IDisposable
         {
             screenTargets[released].Dispose();
             screenTargets.Remove(released);
-            foreach (var gone in viewSizes.Where(x => x.Value == released).Select(x => x.Key).ToList())
-                viewSizes.Remove(gone);
         }
         releasedSizes.Clear();
+
+        foreach (var (otherView, other) in viewSizes)
+        {
+            if (frame - other.LastUsedFrame > 2)
+                releasedViews.Add(otherView);
+        }
+        foreach (var released in releasedViews)
+            viewSizes.Remove(released);
+        releasedViews.Clear();
 
         foreach (var (otherView, history) in viewHistories)
         {
@@ -254,7 +261,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     }
 
     private ScreenTargets Targets(RenderView view)
-        => view is not null && viewSizes.TryGetValue(SizeKey(view), out var size) && screenTargets.TryGetValue(size, out var targets) ? targets : null;
+        => view is not null && viewSizes.TryGetValue(SizeKey(view), out var known) && screenTargets.TryGetValue(known.Size, out var targets) ? targets : null;
 
     // Stereo eyes draw at one size and take their lighting from the view the renderer collects
     private static RenderView SizeKey(RenderView view) => view.LightingView ?? view;
@@ -271,10 +278,10 @@ internal sealed class SurfelGIPipeline : IDisposable
         var width = depthTexture.ViewWidth;
         var height = depthTexture.ViewHeight;
         // Lights already bound the textures of the size the view had: a new size gets its textures at the next collect
-        if (Targets(renderView) is not { } targets || viewSizes[SizeKey(renderView)] != new Int2(width, height))
+        if (Targets(renderView) is not { } targets || viewSizes[SizeKey(renderView)].Size != new Int2(width, height))
         {
             ClearIndirect(commandList, renderView);
-            viewSizes[SizeKey(renderView)] = new Int2(width, height);
+            viewSizes[SizeKey(renderView)] = (new Int2(width, height), frameIndex);
             return false;
         }
         // This frame's history texture is free until the temporal pass, so the blur swaps it with the view's texture
