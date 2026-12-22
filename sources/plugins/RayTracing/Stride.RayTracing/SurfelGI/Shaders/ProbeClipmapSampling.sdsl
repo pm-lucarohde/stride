@@ -97,7 +97,15 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         float3 SampleProbeIrradiance(float3 position, float3 normal)
         {
             float3 irradiance;
-            return TrySampleProbeIrradiance(position, normal, irradiance) ? irradiance : 0;
+            if (TrySampleProbeIrradiance(position, normal, irradiance))
+                return irradiance;
+            // Past the clipmap its border probes go on, so surfaces don't turn dark as the camera moves away
+            int level = ProbeGrid.w - 1;
+            float spacing = LevelSpacing(level);
+            float3 bias = normal * min(0.15 * spacing, 0.35);
+            float3 local = clamp((position + bias) / spacing - 0.5 - float3(ProbeOrigins[level].xyz), 0.01, float3(ProbeGrid.xyz) - 1.01);
+            float edge;
+            return TrySampleLevel(level, (local + 0.5 + float3(ProbeOrigins[level].xyz)) * spacing - bias, normal, irradiance, edge) ? irradiance : 0;
         }
     };
 }
