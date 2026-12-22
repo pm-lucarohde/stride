@@ -136,7 +136,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             if (EmissiveLightCount > 0)
             {
                 float3 origin = w0.xyz + normal * clamp(radius * 0.015, 0.004, 0.015);
-                int draws = (fresh || w2.w < 64.0) ? 2 : 1;
+                int draws = w2.w < 512.0 ? 4 : 2;
                 uint emSeed = idx * 747796405u ^ (SurfelFrameIndex * 2891336453u + 131u);
                 float3 emissiveIrr = SampleSurfelEmissive(origin, normal, radius, SurfelRayLength, emSeed, draws);
                 if (all(isfinite(emissiveIrr)))
@@ -166,9 +166,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             if (fresh)
             {
-                // Surfel-seeded priors carry 96 virtual rays for pop-free handoff; probe-only priors converge quickly (8 rays)
+                // Surfel-seeded priors carry 32 virtual rays for pop-free handoff; probe-only priors converge quickly (8 rays)
                 bool fromSurfels = m0.w < 0.5 && any(w2.rgb > 0.0);
-                float priorRays = fromSurfels ? 96.0 : (any(w2.rgb > 0.0) ? 8.0 : 0.0);
+                float priorRays = fromSurfels ? 32.0 : (any(w2.rgb > 0.0) ? 8.0 : 0.0);
                 mean = (w2.rgb * priorRays + batchIrradiance * (float)validRays) / (priorRays + (float)validRays);
                 shortMean = mean;
                 float3 initDiff = batchIrradiance - mean;

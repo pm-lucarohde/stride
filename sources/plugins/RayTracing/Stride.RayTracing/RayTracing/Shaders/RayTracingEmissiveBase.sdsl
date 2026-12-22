@@ -8,6 +8,8 @@ namespace Stride.Rendering.RayTracing
     {
         static const float EmissivePi = 3.14159265;
         static const uint RowsPerEmissive = 5u;
+        // Softens light closer than a surfel can resolve; one value at every distance keeps halos alike near and far
+        static const float EmissiveDiscRadius = 0.36;
 
         // Opaque emissive instances: 3x4 ObjectToWorld rows, float4(emissive.rgb, cdf), float4(geom, tris, prob/tris, flags)
         int EmissiveLightCount;
@@ -181,7 +183,7 @@ namespace Stride.Rendering.RayTracing
                     // Energy-conserving disc-area regularization prevents near-fixture spikes and lumpy halos
                     float neePdf = areaPdf * distSq / cosEmitter;
                     float hemiPdf = max(cosSurface, 0.01) / EmissivePi;
-                    float rReg = clamp(radius * 0.75, 0.24, 0.36);
+                    float rReg = EmissiveDiscRadius;
                     float emitterShare = distSq / (distSq + rReg * rReg);
                     float3 contrib = emissive * (emitterShare * (cosSurface / EmissivePi) / (neePdf + hemiPdf));
                     float w = dot(contrib, float3(0.2126, 0.7152, 0.0722));

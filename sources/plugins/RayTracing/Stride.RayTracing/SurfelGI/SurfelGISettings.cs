@@ -116,8 +116,8 @@ public class SurfelGISettings
     /// <summary>Gets or sets the world-space surfel radius at unit distance (projected screen radius target).</summary>
     [DataMember(110)]
     [DataMemberRange(0.01, 0.5, 0.01, 0.05, 3)]
-    [DefaultValue(0.05f)]
-    public float SurfelScreenRadius { get; set; } = 0.05f;
+    [DefaultValue(0.025f)]
+    public float SurfelScreenRadius { get; set; } = 0.025f;
 
     /// <summary>Gets or sets how many frames an unseen surfel stays alive before becoming eligible for recycling.</summary>
     [DataMember(120)]

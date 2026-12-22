@@ -122,7 +122,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (!QueryHitSurfels(hitPos, hitNormal, indirect))
                     indirect = SampleProbeIrradiance(hitPos, hitNormal);
                 // Energy-conserving disc-area regularization matching SampleSurfelEmissive for MIS consistency
-                float rReg = clamp(sw0.w * 0.75, 0.24, 0.36);
+                float rReg = EmissiveDiscRadius;
                 float emitterShare = (hitDist * hitDist) / (hitDist * hitDist + rReg * rReg);
                 float hemiPdf = max(dot(sw1.xyz, dir), 0.01) / SurfelPi;
                 float emissiveMis = EmissiveHitMisWeight(instanceId, primitive, query.CommittedObjectToWorld3x4(), hitNormal, dir, hitDist, hemiPdf);

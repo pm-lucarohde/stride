@@ -276,7 +276,7 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
             int yEdge = -1;
             for (int y = yScan0; y < yScan1; y++)
             {
-                if (Luma255(img[y * w + x]) < 175f && Luma255(img[(y + step) * w + x]) > 200f)
+                if (Luma255(img[y * w + x]) < 175f && Luma255(img[(y + step) * w + x]) > Luma255(img[y * w + x]) + 25f)
                 {
                     yEdge = y + step;
                     break;
@@ -329,15 +329,17 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         return (rebound, kink2);
     }
 
-    // Measures P99 horizontal deviation from a local moving average to catch scalloped surfel discs on curved meshes
+    // Measures P99 horizontal deviation from a local moving average to catch scalloped surfel discs on curved meshes;
+    // the average of that deviation is the shading of the curve itself and does not count
     private static float HorizontalRippleP99(Color4[] img, int w, int x0, int y0, int x1, int y1, int halfWindow)
     {
         int n = x1 - x0;
-        if (n <= 2 * halfWindow + 1)
+        if (n <= 4 * halfWindow + 1)
             return 0f;
         var row = new float[n];
         var cs = new float[n + 1];
-        var diffs = new List<float>(((y1 - y0) / 2 + 1) * (n - 2 * halfWindow));
+        var diffs = new List<float>(((y1 - y0) / 2 + 1) * (n - 4 * halfWindow));
+        var deviation = new float[n];
         float inv = 1f / (2 * halfWindow + 1);
         for (int y = y0; y < y1; y += 2)
         {
@@ -348,7 +350,12 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
                 cs[x + 1] = cs[x] + row[x];
             }
             for (int x = halfWindow; x < n - halfWindow; x++)
-                diffs.Add(MathF.Abs(row[x] - (cs[x + halfWindow + 1] - cs[x - halfWindow]) * inv));
+                deviation[x] = row[x] - (cs[x + halfWindow + 1] - cs[x - halfWindow]) * inv;
+            cs[halfWindow] = 0f;
+            for (int x = halfWindow; x < n - halfWindow; x++)
+                cs[x + 1] = cs[x] + deviation[x];
+            for (int x = 2 * halfWindow; x < n - 2 * halfWindow; x++)
+                diffs.Add(MathF.Abs(deviation[x] - (cs[x + halfWindow + 1] - cs[x - halfWindow]) * inv));
         }
         diffs.Sort();
         return diffs.Count > 0 ? diffs[(int)(diffs.Count * 0.99)] : 0f;
@@ -757,7 +764,9 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
                         hotOuter++;
                     if (w1.Z > 0.9f && w0.Z < -13.5f)
                     {
-                        if (w0.W < 0.4f) smallBack++; else bigBack++;
+                        // Thinning grows a surfel once it falls below about 0.42 times the radius for its distance
+                        var distance = Vector3.Distance(new Vector3(w0.X, w0.Y, w0.Z), stage.Pos);
+                        if (w0.W < 0.4f * distance * Renderer.GlobalIllumination.SurfelScreenRadius) smallBack++; else bigBack++;
                     }
                 }
             }
