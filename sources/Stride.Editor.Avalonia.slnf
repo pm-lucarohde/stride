@@ -61,6 +61,7 @@
       "sources\\plugins\\BulletPhysics\\Stride.Physics\\Stride.Physics.csproj",
       "sources\\plugins\\Particles\\Stride.Particles.Editor\\Stride.Particles.Editor.csproj",
       "sources\\plugins\\Particles\\Stride.Particles\\Stride.Particles.csproj",
+      "sources\\plugins\\RayTracing\\Stride.RayTracing\\Stride.RayTracing.csproj",
       "sources\\plugins\\SpriteStudio\\Stride.SpriteStudio.Assets\\Stride.SpriteStudio.Assets.csproj",
       "sources\\plugins\\SpriteStudio\\Stride.SpriteStudio.Editor.Avalonia\\Stride.SpriteStudio.Editor.Avalonia.csproj",
       "sources\\plugins\\SpriteStudio\\Stride.SpriteStudio.Editor\\Stride.SpriteStudio.Editor.csproj",
