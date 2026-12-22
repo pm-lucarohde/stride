@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using NuGet.Common;
+using NuGet.Packaging.Core;
 using NuGet.Protocol;
 using Stride.Assets.Templates;
 using Stride.Core;
@@ -22,6 +23,13 @@ public sealed class StrideVersionManager
     private const string MainPackageId = GameStudioEditors.WpfPackageId;
 
     private readonly NugetStore store = new(oldRootDirectory: null);
+
+    /// <summary>Receives the messages of the package store and of its NuGet operations.</summary>
+    public IPackagesLogger Logger
+    {
+        get => store.Logger;
+        set => store.Logger = value;
+    }
 
     /// <summary>Raised with the project file name when a NuGet restore starts (e.g. during version resolution).</summary>
     public event Action<string>? RestoreStarting;
@@ -112,6 +120,7 @@ public sealed class StrideVersionManager
         var installed = await InstallWithProgress(target, progress)
             ?? throw new InvalidOperationException($"Failed to install Stride {target.Version}.");
         await InstallCompanions(installed.Version, progress, cancellationToken);
+        await InstallAssetCompiler(installed.Version, progress, cancellationToken);
 
         return ToStrideVersion(installed.Version);
     }
@@ -119,11 +128,18 @@ public sealed class StrideVersionManager
     /// <summary>
     ///   Installs <paramref name="version"/> from the packages in <paramref name="folder"/>, such as the packages of a CI run,
     ///   and returns it, with the packages of their own version (not <paramref name="version"/>) it installed from the
-    ///   folder. The folder is a source of this install only: the NuGet.config is left as is.
+    ///   folder. The folder is a source of this install only: the NuGet.config is left as is. A package the folder has is
+    ///   installed from it, not from another source with the same version (another build of that version in a dev feed).
     /// </summary>
     /// <remarks>
-    ///   A package of its own version (Stride.CrashReporter, the content templates) that is already installed, or that a
-    ///   configured source publishes, is deleted from the folder first: it is taken from there, as for any install.
+    ///   <para>
+    ///     Every package of the folder at <paramref name="version"/> is installed, also those only games use (Stride.Audio):
+    ///     their restores take a package at the exact version they ask for from the global packages folder.
+    ///   </para>
+    ///   <para>
+    ///     A package of its own version (Stride.CrashReporter, the content templates) that is already installed, or that a
+    ///     configured source publishes, is deleted from the folder first: it is taken from there, as for any install.
+    ///   </para>
     /// </remarks>
     public async Task<(StrideVersion Version, IReadOnlyList<PackageName> OwnVersionPackages)> InstallFrom(string folder, PackageVersion version, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
     {
@@ -136,8 +152,17 @@ public sealed class StrideVersionManager
             name => !string.IsNullOrEmpty(store.GetInstalledPath(name.Id, name.Version)),
             async name => (await store.FindSourcePackagesById(name.Id, cancellationToken)).Any(package => package.Version == name.Version));
 
-        store.AddSessionPackageSource($"Stride {version} from {folder}", folder);
+        store.AddSessionPackageSource($"Stride {version} from {folder}", folder, exclusive: true);
         var installed = await Install(version.ToString(), includePrerelease: false, includeNightly: false, tag: null, progress, cancellationToken);
+
+        var others = packages.Where(package => package.Name.Version == version).ToList();
+        for (var i = 0; i < others.Count; i++)
+        {
+            var (name, path) = others[i];
+            progress?.Report(new InstallProgress(InstallStage.Installing, version.ToString(), name.Id, i + 1, others.Count));
+            await store.AddPackageFile(folder, new PackageIdentity(name.Id, name.Version.ToNuGetVersion()), path, cancellationToken);
+        }
+
         // Only those an installed package depends on: the asset packs, for one, are installed when used
         return (installed, fromFolder.Where(name => !string.IsNullOrEmpty(store.GetInstalledPath(name.Id, name.Version))).ToList());
     }
@@ -189,6 +214,20 @@ public sealed class StrideVersionManager
         }
     }
 
+    // Installs the asset compiler of a version, which upgrade and new run: a build-only package, which no Game Studio
+    // depends on from 4.5.12. Before that, Game Studio's dependency already installed it.
+    private async Task InstallAssetCompiler(PackageVersion version, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+    {
+        var packageId = AssetCompilerPackageId(version);
+        if (store.FindLocalPackage(packageId, version) is not null)
+            return;
+
+        var published = await store.FindSourcePackagesById(packageId, cancellationToken);
+        if (published.FirstOrDefault(package => package.Version == version) is { } build
+            && await InstallWithProgress(build, progress) is null)
+            throw new InvalidOperationException($"Failed to install the Asset Compiler of Stride {version}.");
+    }
+
     // Installs a resolved package, forwarding NuGet's restore events as InstallProgress updates.
     private async Task<NugetLocalPackage?> InstallWithProgress(NugetServerPackage target, IProgress<InstallProgress>? progress)
     {
@@ -227,8 +266,9 @@ public sealed class StrideVersionManager
     }
 
     /// <summary>
-    ///   Uninstalls the given Stride version (each of its Game Studios) along with any dependencies they pulled in
-    ///   that are no longer used by another installed version. Returns false if it was not installed.
+    ///   Uninstalls the given Stride version (each of its Game Studios) along with the dependencies they pulled in and the
+    ///   other Stride packages of that version, except those another installed version still uses. Returns false if it was
+    ///   not installed.
     /// </summary>
     /// <exception cref="VersionInUseException">A program runs from the packages to remove; nothing was removed.</exception>
     public Task<bool> Uninstall(string versionSpec, IProgress<InstallProgress>? progress = null)
@@ -243,10 +283,12 @@ public sealed class StrideVersionManager
         if (locals.Count == 0)
             return false;
 
-        // Dependency closure of the version being removed.
+        // Dependency closure of the version being removed, and its packages nothing installed depends on (see InstallFrom).
         var removing = new Dictionary<string, NugetLocalPackage>();
         foreach (var local in locals)
             CollectStrideDependencies(local, removing);
+        foreach (var package in store.GetStridePackagesInstalled(version))
+            removing.TryAdd($"{package.Id}/{package.Version}", package);
 
         // Dependencies still referenced by another installed version are kept.
         var stillReferenced = new Dictionary<string, NugetLocalPackage>();
@@ -764,10 +806,33 @@ public sealed class StrideVersionManager
     /// </summary>
     public string? LocateAssetCompiler(PackageVersion version)
     {
-        var packageId = version.Version >= new Version(4, 4, 0) ? "Stride.AssetCompiler" : "Stride.Core.Assets.CompilerApp";
+        var packageId = AssetCompilerPackageId(version);
         // Tools.Run starts the apphost next to it when there is one, else the .dll via `dotnet`.
         return LocateExecutable(packageId, version, packageId + ".dll");
     }
+
+    /// <summary>
+    ///   Locates the asset compiler of an installed version, installing its package first when it's missing (a version
+    ///   installed by the launcher, which installs only the Game Studios). Null if the sources don't have it either.
+    /// </summary>
+    public async Task<string?> LocateOrInstallAssetCompiler(PackageVersion version, IProgress<InstallProgress>? progress, CancellationToken cancellationToken)
+    {
+        if (LocateAssetCompiler(version) is { } compiler)
+            return compiler;
+
+        try
+        {
+            await InstallAssetCompiler(version, progress, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
+        return LocateAssetCompiler(version);
+    }
+
+    private static string AssetCompilerPackageId(PackageVersion version)
+        => version.Version >= new Version(4, 4, 0) ? "Stride.AssetCompiler" : "Stride.Core.Assets.CompilerApp";
 
     // The csproj files referenced by a solution file, or those in a folder plus those referenced by any
     // .sln/.slnx/.slnf there. Mirrors how `dotnet build` finds its target: the folder only, not a recursive scan.
@@ -876,8 +941,8 @@ public sealed class StrideVersionManager
             return null;
 
         List<string> directories = [Path.Combine(installPath, "tools"), Path.Combine(installPath, "lib")];
-        // A dev-redirect stub of a tool (build/redirect-packages.cs) has no tools/ closure, only its own DLL in lib/,
-        // which can't start alone: run the checkout's build instead, as the stub's build redirect does.
+        // A dev-redirect stub of a tool (build/redirect-packages.cs) has no tools/ closure, so nothing in it can start:
+        // run the checkout's build instead, as the stub's build redirect does.
         if (!Directory.Exists(directories[0]) && NugetStore.TryGetDevRedirectOutputDirectory(installPath, packageId) is { } devOutputDirectory)
             directories.Insert(0, devOutputDirectory);
 

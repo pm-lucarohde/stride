@@ -29,6 +29,7 @@
     <!-- Vulkan test renderer uses Vortice, like the engine's Vulkan backend -->
     <PackageReference Include="Vortice.Vulkan" />
     <PackageReference Include="Silk.NET.Direct3D11" />
+    <PackageReference Include="Silk.NET.Direct3D12" />
     <!-- Direct reference so Vulkan-only builds keep the DLL (Stride's graphics API filter strips
          it as D3D-only otherwise); xunit v3 discovery force-loads it through GetExportedTypes
          because FrameRenderer.D3D11 exposes DXGI types. -->
@@ -73,6 +74,8 @@
     <Content Include="..\..\engine\Stride.Rendering\**\*.sdfx" Exclude="**\obj\**;**\bin\**" CopyToOutputDirectory="PreserveNewest" Link="assets\Stride\SDFX\%(Filename)%(Extension)" />
     <Content Include="..\..\engine\Stride.Engine\**\*.sdsl" Exclude="**\obj\**;**\bin\**" CopyToOutputDirectory="PreserveNewest" Link="assets\Stride\SDSL\%(Filename)%(Extension)" />
     <Content Include="..\..\engine\Stride.Engine\**\*.sdfx" Exclude="**\obj\**;**\bin\**" CopyToOutputDirectory="PreserveNewest" Link="assets\Stride\SDFX\%(Filename)%(Extension)" />
+    <!-- ShaderTemplateTests: the shaders of Game Studio's asset templates -->
+    <Content Include="..\..\editor\Stride.Assets.Templates\Templates\**\*.sdsl" CopyToOutputDirectory="PreserveNewest" Link="assets\Templates\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

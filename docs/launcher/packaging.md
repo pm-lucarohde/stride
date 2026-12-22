@@ -111,7 +111,7 @@ Releases go through [release-launcher.yml](../../.github/workflows/release-launc
 1. The setups: when the `launcher-setup/<bootstrapper version>` release exists, the run takes its MSIs. Otherwise it builds them and creates that release, as a pre-release on a pre-release run; the next release of the tool marks it as released.
    - A deploy stops when the bootstrapper or `Setup` changed since that release: bump `StrideLauncherBootstrapperVersion`.
    - A change of `Stride.DotNetEnvironment` alone only gets a warning: it is usually for the tool, and a new setup costs per-machine installs a UAC prompt.
-2. The tool, packed with those MSIs: a `launcher/<tool version>` GitHub release with the notes, then NuGet.org. The RID packages go first, and the pointer package once nuget.org serves them, so that `dotnet tool install` never finds a pointer without its RID packages.
+2. The tool, packed with those MSIs: a `launcher/<tool version>` GitHub release, whose notes are a draft read before the approval of Deploy, then NuGet.org. The RID packages go first, and the pointer package once nuget.org serves them, so that `dotnet tool install` never finds a pointer without its RID packages.
 If the deploy fails, e.g. on the NuGet push, use "Re-run failed jobs": the deploy runs again with the same build, an existing setups release gets the same MSIs again, and NuGet skips the packages it already has. "Re-run all jobs" stops at the version check, as the `launcher/<tool version>` tag exists.
 
 On Linux and macOS there is no installer: users install the tool with `dotnet tool install -g Stride.Launcher`, or `stride launcher`, which does it, and the launcher writes its menu entry at its first start (see [cross-platform.md](cross-platform.md#menu-entries)).

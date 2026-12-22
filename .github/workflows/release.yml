@@ -31,6 +31,10 @@ on:
         description: Deploy even if CI didn't pass on this commit (an urgent release while a known flake is red)
         default: false
         type: boolean
+      skip-notes-check:
+        description: Deploy even if the check of the draft release notes fails (a change not in the upgrade guide yet, a doc link not live yet). The check then only warns, and the changes not in the guide are left out of the notes.
+        default: false
+        type: boolean
       upload-binlog:
         description: Capture and upload an MSBuild binlog (parallel/race diagnostics). The build has no secrets, so it may hold the binlog.
         default: false
@@ -212,13 +216,7 @@ jobs:
         if: ${{ needs.Validate.outputs.samples-version != '' }}
         shell: pwsh
         run: |
-          $file = 'sources/templates/StrideSamplesVersion.props'
-          $version = '${{ needs.Validate.outputs.samples-version }}'
-          (Get-Content $file -Raw) -replace '<_StrideCommittedSamplesVersion>[^<]*</', "<_StrideCommittedSamplesVersion>$version</" | Set-Content $file -NoNewline
-          if (-not (Select-String -Path $file -SimpleMatch "<_StrideCommittedSamplesVersion>$version</" -Quiet)) {
-            echo "::error::Could not set the content version $version in $file"
-            exit 1
-          }
+          ./.github/scripts/set-samples-version.ps1 -Version '${{ needs.Validate.outputs.samples-version }}'
 
       - name: Build Package
         run: |
@@ -311,6 +309,48 @@ jobs:
           path: bin/packages/*.nupkg
           if-no-files-found: error
 
+      # In this job, the first summary of the run, so that it comes before the release notes
+      - name: How to test this build
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Single-quoted, so that the Markdown backticks stay
+          $summary = @'
+          ### Test Stride {VERSION}
+
+          To test the packages, install them with the `stride` CLI. The first command installs the CLI, or updates it. The install downloads the packages of this run, which needs a GitHub token: the login of `gh`, or `GH_TOKEN`. Game Studio, the launcher and `stride` then use this version like any installed one.
+
+          ```
+          dotnet tool update -g Stride.Cli
+          stride sdk install --run {RUN_ID} --repo {REPO}
+          ```
+
+          When the tests are done, uninstall it. Its packages have the release's version, so they would otherwise be used in place of the published packages:
+
+          ```
+          stride sdk uninstall {VERSION}
+          ```
+
+          '@
+          if ('${{ inputs.deploy }}' -eq 'true') {
+            $summary += @'
+
+          ### Review and approve
+
+          The **Release notes** job writes the notes into a draft release, at the top of the [Releases](https://github.com/{REPO}/releases) list (only maintainers see drafts). Its summary, below, lists what needs you: the changes not in the upgrade guide yet, the links to doc.stride3d.net that don't answer yet, and the suggested Highlights. To change the notes, click **Edit** on the draft, then **Save draft**. Never **Publish release**: Deploy publishes the draft as it is saved then.
+
+          Deploy the docs when the upgrade guide or the release notes of the version changed (stride-docs-deploy-azure.yml in stride-docs, slot `production`). Then approve Deploy: **Review deployments** on this page, then `production`. It stops before signing anything while a change has no section in the guide or a link doesn't answer; otherwise it signs and publishes these packages, then the release.
+
+          '@
+          }
+          else {
+            $summary += "`nThis run doesn't deploy. To publish, run Release again with **deploy**: it waits for an approval after the build, so its packages can be tested and its notes read first.`n"
+          }
+          $summary.Replace('{VERSION}', $env:VERSION).Replace('{RUN_ID}', $env:RUN_ID).Replace('{REPO}', $env:REPO) |
+            Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
       - name: Upload build log
         uses: actions/upload-artifact@v7
@@ -321,60 +361,60 @@ jobs:
           if-no-files-found: ignore
 
   #
+  # Generate the AI release notes while Package builds: they need only the range, which the version gives. On a deploy
+  # run, they go to a draft release that the release manager reads and edits before approving Deploy, which publishes it.
+  # Without deploy, they are only in the job summary and an artifact. A separate job with no 'production' environment,
+  # so it needs no approval, and its failure only leaves the release with GitHub's generated notes.
+  #
+  ReleaseNotes:
+    name: Release notes ${{ needs.Validate.outputs.version }}
+    needs: Validate
+    permissions:
+      contents: read       # passed down only as the model's read-only token; the draft uses the Stride Bot token
+      pull-requests: read  # lets the model trace commits to their PRs
+    uses: ./.github/workflows/release-notes-apply.yml
+    with:
+      tag: releases/${{ needs.Validate.outputs.version }}
+      to: ${{ github.sha }}
+      tag-match: 'releases/*'
+      product: the Stride engine
+      # Whole repo except the separately-released products.
+      scope: >-
+        . :(exclude)sources/launcher/Stride.Cli
+        :(exclude)sources/tools/Stride.VisualStudio.*
+        :(exclude)sources/launcher/Stride.Launcher
+        :(exclude)sources/launcher/Stride.Launcher.Bootstrapper
+        :(exclude)sources/launcher/Setup
+        :(exclude)sources/shared/Stride.DotNetEnvironment
+      draft: ${{ inputs.deploy }}
+      release-title: Stride ${{ needs.Validate.outputs.version }}
+      prerelease: ${{ needs.Validate.outputs.prerelease == 'true' }}
+      docs-notes: true          # engine release only: stride-docs has the engine's release notes
+    secrets:
+      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
+      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}
+
+  #
   # Surface the package version in the run UI. A job can't reference its own outputs in its
   # name, so this lightweight job shows Package's version even when Deploy is skipped.
   #
   Version:
     name: Packaged ${{ needs.Package.outputs.version }}
     needs: Package
-    if: ${{ always() && needs.Package.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - run: echo "::notice title=Packaged::${{ needs.Package.outputs.version }}"
 
-      # Deploy waits for its approval meanwhile, and publishes these exact packages, signed: test them before approving.
-      - name: How to test this build
-        shell: bash
-        env:
-          VERSION: ${{ needs.Package.outputs.version }}
-          RUN_ID: ${{ github.run_id }}
-          REPO: ${{ github.repository }}
-        run: |
-          {
-            # Quoted, so that the Markdown backticks stay: envsubst replaces the variables.
-            envsubst '$VERSION $RUN_ID $REPO' <<'EOF'
-          ### Test Stride $VERSION
-
-          To test the packages, install them with the `stride` CLI. The first command installs the CLI, or updates it. The install downloads the packages of this run, which needs a GitHub token: the login of `gh`, or `GH_TOKEN`. Game Studio, the launcher and `stride` then use this version like any installed one.
-
-          ```
-          dotnet tool update -g Stride.Cli
-          stride sdk install --run $RUN_ID --repo $REPO
-          ```
-
-          When the tests are done, uninstall it. Its packages have the release's version, so they would otherwise be used in place of the published packages:
-
-          ```
-          stride sdk uninstall $VERSION
-          ```
-
-          EOF
-            if [ "${{ inputs.deploy }}" = "true" ]; then
-              echo "Deploy waits for a release manager's approval in the \`production\` environment: it signs and publishes these packages."
-            else
-              echo "This run doesn't deploy. To publish, run Release again with \`deploy\`: it waits for an approval after the build, so its packages can be tested first."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
   #
-  # Sign the packages, push them to NuGet.org, tag the built commit, create the GitHub Release, and open the next number
+  # Sign the packages, push them to NuGet.org, tag the built commit, publish the GitHub Release, and open the next number
   # on the branch. The build has no secrets: the signing key is only used here, in production, after a release manager's
   # approval. The version checks ran in Validate, and Package checked the packages carry that version.
   #
   Deploy:
     name: Deploy ${{ needs.Package.outputs.version }}
-    if: ${{ inputs.deploy }}
-    needs: [Validate, Package]
+    # After the notes, so that their draft is the release it publishes; a failed notes job doesn't stop it.
+    if: ${{ !cancelled() && inputs.deploy && needs.Validate.result == 'success' && needs.Package.result == 'success' }}
+    needs: [Validate, Package, ReleaseNotes]
     runs-on: windows-2025  # the sign tool needs Windows
     environment: production  # Requires manual approval in GitHub settings
     defaults:
@@ -402,6 +442,63 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ steps.release.outputs.token }}  # push the tag and the post-release version-bump commit
+
+      # GitHub refuses this job's tag push when the workflows of the branch changed since the build: stop here, not halfway
+      - name: Check that Deploy can push its tags
+        shell: pwsh
+        run: |
+          $tags = @("releases/$env:VERSION")
+          if ($env:SAMPLES_VERSION) { $tags += "samples/$env:SAMPLES_VERSION" }
+          ./.github/scripts/check-deploy-workflows.ps1 -Branch $env:GITHUB_REF_NAME -Tags $tags
+
+      # Before anything is signed or published, the draft release as the release manager saved it, which is what gets
+      # published: each bullet left under Not in the upgrade guide yet becomes its entry of Breaking and behavior changes
+      # once a section of the guide cites its pull request, and its links to doc.stride3d.net must answer. A change is
+      # written back to the draft. The checkout above fetched the default branch: its guide is the one of now. skip-notes-check only warns, and drops the bullets left with their block.
+      - name: Check the release notes
+        env:
+          GH_TOKEN: ${{ steps.release.outputs.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'master' }}
+          WARN_ONLY: ${{ inputs.skip-notes-check }}
+        run: |
+          TAG="releases/$VERSION"
+          if ! STATE=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null); then
+            # A draft that lost its tag stops Deploy, which would otherwise publish GitHub's generated notes instead.
+            ID=$(TITLE="Stride $VERSION" gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+              --jq '.[] | select(.draft and .name == env.TITLE and (.tag_name | startswith("untagged-"))) | .id' | head -n1)
+            if [ -n "$ID" ]; then
+              echo "::error::The draft release 'Stride $VERSION' lost its tag $TAG: an API update of a draft must send tag_name. Give it back with 'gh api -X PATCH repos/$GITHUB_REPOSITORY/releases/$ID -f tag_name=$TAG', then re-run Deploy."
+              exit 1
+            fi
+            echo "::notice::No draft release $TAG: no notes to check."
+            exit 0
+          fi
+          if [ "$STATE" = published ]; then
+            echo "::notice::Release $TAG is already published: its notes are left as they are."
+            exit 0
+          fi
+          mkdir -p notes-check/guide
+          gh release view "$TAG" --json body --jq .body > notes-check/draft-body.md
+          NUMBER="${VERSION%%-*}"
+          MAJOR_MINOR="${NUMBER%.*}"
+          # Every page: a change that also shipped in a patch release of an earlier version has its section in its page.
+          while read -r page; do
+            git show "origin/$DEFAULT_BRANCH:$page" > "notes-check/guide/${page##*/}"
+          done < <(git ls-tree --name-only "origin/$DEFAULT_BRANCH" docs/upgrade/ | grep '\.md$' || true)
+          GUIDE="notes-check/guide/$MAJOR_MINOR.md"
+          GUIDE_URL="https://doc.stride3d.net/en/upgrade/$MAJOR_MINOR.html"
+          [ -s "$GUIDE" ] || GUIDE_URL=""
+          ARGS=()
+          [ "$WARN_ONLY" = true ] && ARGS=(-WarnOnly)
+          RESULT=0
+          pwsh -NoProfile -File .github/actions/ai-release-notes/check-release-notes.ps1 -Body notes-check/draft-body.md \
+            -Guide "$GUIDE" -GuideUrl "$GUIDE_URL" -Repo "$GITHUB_REPOSITORY" -OutDir notes-check "${ARGS[@]}" || RESULT=$?
+          if [ -f notes-check/body.md ]; then
+            gh release edit "$TAG" --notes-file notes-check/body.md
+            echo "::notice::Wrote the checked notes back to the draft release $TAG."
+          fi
+          exit "$RESULT"
+
       # package.proj loads the build tasks DLL, an LFS file, and the prerequisites installer is built from LFS files.
       - uses: ./.github/actions/lfs-pull
 
@@ -441,21 +538,21 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/sign-prerequisites-installer.ps1 -Package "bin/packages/Stride.GameStudio.$env:VERSION.nupkg" -Commit "${{ github.sha }}"
         env:
-          StrideSignTenantId: ${{ secrets.STRIDE_SIGN_TENANT_ID }}
-          StrideSignClientId: ${{ secrets.STRIDE_SIGN_CLIENT_ID }}
+          StrideSignTenantId: ${{ vars.STRIDE_SIGN_TENANT_ID }}
+          StrideSignClientId: ${{ vars.STRIDE_SIGN_CLIENT_ID }}
           StrideSignClientSecret: ${{ secrets.STRIDE_SIGN_CLIENT_SECRET }}
-          StrideSignKeyVaultCertificate: ${{ secrets.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
-          StrideSignKeyVaultName: ${{ secrets.STRIDE_SIGN_KEYVAULT_NAME }}
+          StrideSignKeyVaultCertificate: ${{ vars.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
+          StrideSignKeyVaultName: ${{ vars.STRIDE_SIGN_KEYVAULT_NAME }}
 
       # The packages, and the executables in them (build/package/sign-file-list.txt)
       - name: Sign
         run: dotnet build build/package.proj -t:SignPackage --no-restore -p:StrideSign=true
         env:
-          StrideSignTenantId: ${{ secrets.STRIDE_SIGN_TENANT_ID }}
-          StrideSignClientId: ${{ secrets.STRIDE_SIGN_CLIENT_ID }}
+          StrideSignTenantId: ${{ vars.STRIDE_SIGN_TENANT_ID }}
+          StrideSignClientId: ${{ vars.STRIDE_SIGN_CLIENT_ID }}
           StrideSignClientSecret: ${{ secrets.STRIDE_SIGN_CLIENT_SECRET }}
-          StrideSignKeyVaultCertificate: ${{ secrets.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
-          StrideSignKeyVaultName: ${{ secrets.STRIDE_SIGN_KEYVAULT_NAME }}
+          StrideSignKeyVaultCertificate: ${{ vars.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
+          StrideSignKeyVaultName: ${{ vars.STRIDE_SIGN_KEYVAULT_NAME }}
 
       # A short-lived key from nuget.org's trusted publishing policy for this workflow file, instead of a stored one
       - name: NuGet login
@@ -464,41 +561,58 @@ jobs:
         with:
           user: ${{ vars.STRIDE_NUGET_USER }}
 
+      # GameStudio is pushed in the next steps, once nuget.org serves its dependencies: the launcher finds no Game Studio
+      # it can't restore.
       - name: Push NuGet packages
         shell: pwsh
         run: |
-          $packages = Get-ChildItem -Path bin/packages -Filter "*.nupkg"
-          $gameStudio = $packages | Where-Object { $_.Name -match 'GameStudio' }
-          $main = $packages | Where-Object { $_.Name -notmatch 'GameStudio' }
+          $main = @(Get-ChildItem -Path bin/packages -Filter "*.nupkg" | Where-Object { $_.Name -notmatch 'GameStudio' })
 
           # --skip-duplicate keeps a re-run of this job working after a partial deploy. The shell only checks the last
           # command's exit code, so each push is checked here: a real failure stops before GameStudio.
           $skipped = @()
-          function Push-Package($pkg) {
+          echo "::group::Pushing main packages ($($main.Count))"
+          foreach ($pkg in $main) {
             echo "Pushing $($pkg.Name)..."
             dotnet nuget push $pkg.FullName --api-key $env:STRIDE_NUGET_API_KEY --source "https://api.nuget.org/v3/index.json" --timeout 1800 --skip-duplicate | Tee-Object -Variable out
             if ($LASTEXITCODE -ne 0) {
               echo "::error::Push failed for $($pkg.Name)"
               exit 1
             }
-            if ("$out" -match 'already exists') { $script:skipped += $pkg.Name }
+            if ("$out" -match 'already exists') { $skipped += $pkg.Name }
           }
-
-          echo "::group::Pushing main packages ($($main.Count))"
-          foreach ($pkg in $main) { Push-Package $pkg }
           echo "::endgroup::"
 
-          if ($gameStudio) {
-            echo "::group::Pushing GameStudio (last, so dependencies are already available)"
-            foreach ($pkg in $gameStudio) { Push-Package $pkg }
-            echo "::endgroup::"
-          }
-
           if ($skipped.Count -gt 0) {
-            echo "::warning title=Packages already on the feed::$($skipped.Count) of $($packages.Count) package(s) were already on nuget.org and were skipped. Normal for a re-run of this job. Otherwise, the feed now has mixed packages."
+            echo "::warning title=Packages already on the feed::$($skipped.Count) of $($main.Count) package(s) were already on nuget.org and were skipped. Normal for a re-run of this job. Otherwise, the feed now has mixed packages."
           }
+          ./.github/scripts/wait-nuget-packages.ps1 $main.FullName
         env:
           STRIDE_NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+
+      # The key of the first login lasts an hour, which the wait above can take
+      - name: NuGet login for GameStudio
+        id: nuget-login-gamestudio
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.STRIDE_NUGET_USER }}
+
+      # The release is published once a restore finds GameStudio
+      - name: Push GameStudio
+        shell: pwsh
+        run: |
+          $gameStudio = @(Get-ChildItem -Path bin/packages -Filter "*.nupkg" | Where-Object { $_.Name -match 'GameStudio' })
+          foreach ($pkg in $gameStudio) {
+            echo "Pushing $($pkg.Name)..."
+            dotnet nuget push $pkg.FullName --api-key $env:STRIDE_NUGET_API_KEY --source "https://api.nuget.org/v3/index.json" --timeout 1800 --skip-duplicate
+            if ($LASTEXITCODE -ne 0) {
+              echo "::error::Push failed for $($pkg.Name)"
+              exit 1
+            }
+          }
+          ./.github/scripts/wait-nuget-packages.ps1 $gameStudio.FullName
+        env:
+          STRIDE_NUGET_API_KEY: ${{ steps.nuget-login-gamestudio.outputs.NUGET_API_KEY }}
 
       - name: Tag release
         run: |
@@ -510,15 +624,49 @@ jobs:
             git push origin "$TAG"
           fi
 
-      - name: Create GitHub Release
+      # The crash reporter names its releases <app>@<version>, in the project this build reports to.
+      - name: Attach the commits to the Sentry releases
+        continue-on-error: true  # Sentry being down must not fail a release
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: stride3d
+        run: |
+          [ -n "$SENTRY_AUTH_TOKEN" ] || { echo "No SENTRY_AUTH_TOKEN: skipped"; exit 0; }
+          for app in gamestudio assetcompiler; do
+            npx --yes @sentry/cli@2 releases new -p stride "$app@$VERSION"
+            npx --yes @sentry/cli@2 releases set-commits "$app@$VERSION" --commit "stride3d/stride@$GITHUB_SHA" --ignore-missing
+            npx --yes @sentry/cli@2 releases finalize "$app@$VERSION"
+          done
+
+      # The ReleaseNotes job made a draft release, which the release manager read and saved before approving: it gets
+      # the packages, then is published as it is, now that its tag exists. A release already published (someone clicked
+      # Publish, or a re-run of this job) keeps its body and gets the packages it lacks. Without a release (the notes
+      # failed), it is created with GitHub's generated notes.
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ steps.release.outputs.token }}
         run: |
-          # A re-run of a deploy that failed in a later step.
-          if gh release view "releases/$VERSION" >/dev/null 2>&1; then
-            echo "Release releases/$VERSION already exists, skipping"
+          TAG="releases/$VERSION"
+          ASSETS=(bin/packages/*.nupkg)
+          if STATE=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null); then
+            UPLOADED=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            MISSING=()
+            for PKG in "${ASSETS[@]}"; do
+              grep -qxF "$(basename "$PKG")" <<< "$UPLOADED" || MISSING+=("$PKG")
+            done
+            if [ ${#MISSING[@]} -gt 0 ]; then
+              gh release upload "$TAG" "${MISSING[@]}"
+            fi
+            if [ "$STATE" = draft ]; then
+              # The tag step above pushed the tag, so publishing makes none: see the note on --target below.
+              gh release edit "$TAG" --draft=false --verify-tag
+              echo "::notice::Published the draft release $TAG, with the notes as saved."
+            else
+              echo "::notice::Release $TAG was already published: its notes are left as they are."
+            fi
             exit 0
           fi
+          echo "::warning::No draft release $TAG: it is created with GitHub's generated notes. Edit them on the release page."
           # Base the changelog on the previous engine release, not the chronologically previous
           # tag (which could be a cli/* release and would interleave the two products' changelogs).
           PREV=$(git describe --tags --abbrev=0 --match 'releases/*' "$GITHUB_SHA^" 2>/dev/null || true)
@@ -530,23 +678,16 @@ jobs:
           # versions, and the releases of a fork (4.4.0-mystudio.7), stay eligible for the Latest label.
           PRERELEASE_ARG=()
           if [ "${{ needs.Validate.outputs.prerelease }}" = "true" ]; then PRERELEASE_ARG=(--prerelease); fi
-          # The content packs go on the samples release below.
-          ASSETS=()
-          for PKG in bin/packages/*.nupkg; do
-            case "$(basename "$PKG")" in
-              Stride.Templates.Samples.*|Stride.Templates.Games.Starters.*|Stride.Templates.AssetPacks.*) ;;
-              *) ASSETS+=("$PKG");;
-            esac
-          done
           # No --target: the tag step above already pushed the tag. With a target, GitHub refuses a token without
           # the workflow permission when the workflow files differ between that commit and the default branch.
-          gh release create "releases/$VERSION" \
+          gh release create "$TAG" \
             --title "Stride $VERSION" \
             --verify-tag \
             --generate-notes "${START_TAG_ARG[@]}" "${PRERELEASE_ARG[@]}" \
             "${ASSETS[@]}"
 
-      - name: Tag and release the samples
+      # The samples ship with the engine, at its version: their packs are on its release, and their changes go at its end
+      - name: Tag the samples and list their changes in the release
         if: ${{ needs.Validate.outputs.samples-version != '' }}
         env:
           GH_TOKEN: ${{ steps.release.outputs.token }}
@@ -557,34 +698,40 @@ jobs:
             git tag "$TAG" "$GITHUB_SHA"
             git push origin "$TAG"
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, skipping"
+          RELEASE="releases/$VERSION"
+          gh release view "$RELEASE" --json body --jq .body > release-body.md
+          if grep -qF '<!-- samples -->' release-body.md; then
+            echo "The release $RELEASE lists the samples already"
             exit 0
           fi
-          # The changelog is the sample commits since the previous samples/* tag, so engine commits don't leak into it.
+          # The sample commits since the previous samples/* tag, so engine commits don't leak into it.
           PREV=$(git describe --tags --abbrev=0 --match 'samples/*' "$TAG^" 2>/dev/null || true)
           RANGE="$TAG"
           [ -n "$PREV" ] && RANGE="$PREV..$TAG"
           NOTES=$(git log --no-merges --pretty='- %s (%h)' "$RANGE" -- samples ':(exclude)samples/NewGame' ':(exclude)samples/Library')
-          [ -z "$NOTES" ] && NOTES="_No sample changes since the previous samples release._"
+          COUNT=$(grep -c '^- ' <<< "$NOTES" || true)
           {
-            echo "## What's changed in the Stride samples"
-            echo ""
-            echo "$NOTES"
-            if [ -n "$PREV" ]; then
-              echo ""
-              echo "**Full samples changelog**: ${{ github.server_url }}/${{ github.repository }}/compare/$PREV...$TAG"
+            echo
+            echo '<!-- samples -->'
+            echo '## 📦 Samples and templates'
+            echo
+            echo "The samples, the game starters and the asset packs of $V are the \`Stride.Templates.*\` packages of this release."
+            echo
+            if [ "$COUNT" -gt 0 ]; then
+              echo "<details><summary>$COUNT change(s) to the samples${PREV:+ since ${PREV#samples/}}</summary>"
+              echo
+              echo "$NOTES"
+              if [ -n "$PREV" ]; then
+                echo
+                echo "**Full samples changelog**: ${{ github.server_url }}/${{ github.repository }}/compare/$PREV...$TAG"
+              fi
+              echo
+              echo '</details>'
+            else
+              echo '_No sample changes since the previous samples release._'
             fi
-          } > samples-notes.md
-          PRERELEASE_ARG=()
-          case "$V" in *-*) PRERELEASE_ARG=(--prerelease);; esac
-          gh release create "$TAG" \
-            --title "Stride samples $V" \
-            --notes-file samples-notes.md \
-            --verify-tag \
-            --latest=false \
-            "${PRERELEASE_ARG[@]}" \
-            bin/packages/Stride.Templates.Samples.*.nupkg bin/packages/Stride.Templates.Games.Starters.*.nupkg bin/packages/Stride.Templates.AssetPacks.*.nupkg
+          } >> release-body.md
+          gh release edit "$RELEASE" --notes-file release-body.md
 
       # Once the content is on the feed, the branch names it, so engines built from here on use it.
       - name: Commit the content version
@@ -596,8 +743,7 @@ jobs:
           for ATTEMPT in 1 2 3 4 5; do
             git fetch origin "$BRANCH"
             git checkout -B "$BRANCH" FETCH_HEAD
-            sed -i "s|<_StrideCommittedSamplesVersion>[^<]*</|<_StrideCommittedSamplesVersion>$V</|" "$FILE"
-            if ! grep -q "<_StrideCommittedSamplesVersion>$V</_StrideCommittedSamplesVersion>" "$FILE"; then
+            if ! pwsh -NoProfile -File .github/scripts/set-samples-version.ps1 -Version "$V" -File "$FILE"; then
               echo "::error::Could not set the content version $V in $FILE. The samples are published; set it by hand."
               exit 1
             fi
@@ -690,35 +836,38 @@ jobs:
             echo "| $id | https://www.nuget.org/packages/$id/$v |" >> $env:GITHUB_STEP_SUMMARY
           }
 
-  #
-  # Generate and apply the AI release notes. A separate job so the 5-15 min generation runs
-  # off the Deploy critical path: the release (packages + GitHub release with the default
-  # --generate-notes body) is already live when Deploy finishes; this replaces the body with
-  # the bullet list a few minutes later. No 'production' environment, so it needs no second
-  # approval.
-  #
-  ReleaseNotes:
-    name: Release notes ${{ needs.Package.outputs.version }}
-    needs: [Package, Deploy]
-    permissions:
-      contents: read       # passed down only as the model's read-only token; apply uses the Stride Bot token
-      pull-requests: read  # lets the model trace commits to their PRs
-    uses: ./.github/workflows/release-notes-apply.yml
-    with:
-      tag: releases/${{ needs.Package.outputs.version }}
-      tag-match: 'releases/*'
-      product: the Stride engine
-      # Whole repo except the separately-released products.
-      scope: >-
-        . :(exclude)sources/launcher/Stride.Cli
-        :(exclude)sources/tools/Stride.VisualStudio.*
-        :(exclude)sources/launcher/Stride.Launcher
-        :(exclude)sources/launcher/Stride.Launcher.Bootstrapper
-        :(exclude)sources/launcher/Setup
-        :(exclude)sources/shared/Stride.DotNetEnvironment
-      apply: true
-      add-contributors: true    # engine release only: New Contributors is repo-wide
-      docs-notes: true          # engine release only: stride-docs has the engine's release notes
-    secrets:
-      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}
+      # The short form of the notes as published, so with the edits of the draft: the Discord post, and for a stable
+      # release the entry of the docs Changelog (betas stay out of it).
+      - name: Short release notes
+        if: success()
+        continue-on-error: true  # the release is out: a failure here only loses the short form
+        env:
+          GH_TOKEN: ${{ steps.release.outputs.token }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/releases/${{ needs.Package.outputs.version }}
+          STABLE: ${{ !contains(needs.Package.outputs.version, '-') }}
+        run: |
+          gh release view "releases/$VERSION" --json body --jq .body > published-body.md
+          COMPACT=.github/actions/ai-release-notes/compact-notes.ps1
+          DISCORD=$(pwsh -NoProfile -File "$COMPACT" -Body published-body.md -Format discord -Version "$VERSION" -Url "$URL")
+          {
+            echo "## Announce $VERSION"
+            echo
+            echo "Post this on Discord:"
+            echo
+            echo '````markdown'
+            printf '%s\n' "$DISCORD"
+            echo '````'
+            if [ "${#DISCORD}" -gt 2000 ]; then
+              echo
+              echo "> [!WARNING]"
+              echo "> It has ${#DISCORD} characters: a Discord message takes 2000. Shorten it, or post it in two."
+            fi
+            if [ "$STABLE" = "true" ]; then
+              echo
+              echo "Add this entry at the top of \`## Changelog\` in \`en/release-notes/${VERSION%.*}.md\` of stride-docs:"
+              echo
+              echo '````markdown'
+              pwsh -NoProfile -File "$COMPACT" -Body published-body.md -Format changelog -Version "$VERSION" -Url "$URL"
+              echo '````'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

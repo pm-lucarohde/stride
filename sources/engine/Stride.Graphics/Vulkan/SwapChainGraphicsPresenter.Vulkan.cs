@@ -33,6 +33,8 @@ namespace Stride.Graphics
         private int acquireRecreateDepth;
         // Out of date while the surface is 0x0 (minimized window)
         private bool recreationPending;
+        // The present mode is fixed when the swapchain is created: Immediate or One
+        private PresentInterval swapChainPresentInterval;
         private VkSemaphore[] acquireSemaphores;
         private VkFence[] frameFences;
 
@@ -103,7 +105,7 @@ namespace Stride.Graphics
             {
                 // Signal semaphore (that we will wait on during present for GPU=>GPU sync, to make sure all previous command buffers have been executed)
                 var submitSemaphore = submitSemaphores[currentBufferIndex];
-                var waitInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.FrameFence.Semaphore, GraphicsDevice.FrameFence.NextFenceValue - 1);
+                var waitInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.FrameFence.Semaphore, GraphicsDevice.FrameFence.LastSignaledValue);
                 var signalInfo = GraphicsDevice.SemaphoreSubmit(submitSemaphore);
                 var submitInfo = new VkSubmitInfo2
                 {
@@ -142,14 +144,26 @@ namespace Stride.Graphics
                 GraphicsDevice.CheckResult(presentResult);
             }
 
+            if (GetSwapChainPresentInterval() != swapChainPresentInterval)
+            {
+                OnRecreated();
+                return;
+            }
+
             currentFrameIndex = (currentFrameIndex + 1) % kNumberOfFramesInFlight;
 
             // Wait for frame fence to be available
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkWaitForFences(GraphicsDevice.NativeDevice, frameFences[currentFrameIndex], VkBool32.True, ulong.MaxValue));
-            GraphicsDevice.NativeDeviceApi.vkResetFences(GraphicsDevice.NativeDevice, frameFences[currentFrameIndex]);
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkWaitForFences(frameFences[currentFrameIndex], VkBool32.True, ulong.MaxValue));
+            GraphicsDevice.NativeDeviceApi.vkResetFences(frameFences[currentFrameIndex]);
 
             AcquireNextImage();
         }
+
+        // Vulkan has no present mode that waits for two refresh periods: Two presents as One
+        private PresentInterval GetSwapChainPresentInterval()
+            => (GraphicsDevice.Tags.Get(ForcedPresentInterval) ?? PresentInterval) == PresentInterval.Immediate
+                ? PresentInterval.Immediate
+                : PresentInterval.One;
 
         /// <summary>
         ///   Acquires the next swapchain image and points the back buffer at it.
@@ -162,7 +176,7 @@ namespace Stride.Graphics
         private unsafe void AcquireNextImage()
         {
             // Get next image
-            var result = GraphicsDevice.NativeDeviceApi.vkAcquireNextImageKHR(GraphicsDevice.NativeDevice, swapChain, ulong.MaxValue, acquireSemaphores[currentFrameIndex], VkFence.Null, out currentBufferIndex);
+            var result = GraphicsDevice.NativeDeviceApi.vkAcquireNextImageKHR(swapChain, ulong.MaxValue, acquireSemaphores[currentFrameIndex], VkFence.Null, out currentBufferIndex);
             if (result == VkResult.ErrorOutOfDateKHR || result == VkResult.ErrorSurfaceLostKHR || result == VkResult.ErrorFullScreenExclusiveModeLostEXT)
             {
                 // No image acquired: the surface changed while the swapchain was being (re)created
@@ -197,22 +211,14 @@ namespace Stride.Graphics
                 // The layouts the submissions left belong to the previous image
                 backBuffer.SubmittedLayouts = default;
 
-                // Signal vkAcquireNextImageKHR Fence => GraphicsDevice.CommandList (so that next command list will wait for this to complete)
-                var commandListFenceValue = GraphicsDevice.CommandListFence.NextFenceValue++;
-                var nextCommandListFenceValue = commandListFenceValue + 1;
-                var waitInfos = stackalloc VkSemaphoreSubmitInfo[]
-                {
-                    GraphicsDevice.SemaphoreSubmit(GraphicsDevice.CommandListFence.Semaphore, commandListFenceValue),
-                    GraphicsDevice.SemaphoreSubmit(acquireSemaphores[currentFrameIndex]),
-                };
-                var signalInfo = GraphicsDevice.SemaphoreSubmit(GraphicsDevice.CommandListFence.Semaphore, nextCommandListFenceValue);
+                // The commands submitted from now on wait for the image: the wait of an empty batch also holds the
+                // batches submitted after it on the queue
+                var waitInfo = GraphicsDevice.SemaphoreSubmit(acquireSemaphores[currentFrameIndex]);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
-                    waitSemaphoreInfoCount = 2,
-                    pWaitSemaphoreInfos = &waitInfos[0],
-                    signalSemaphoreInfoCount = 1,
-                    pSignalSemaphoreInfos = &signalInfo,
+                    waitSemaphoreInfoCount = 1,
+                    pWaitSemaphoreInfos = &waitInfo,
                 };
 
                 GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkQueueSubmit2(GraphicsDevice.NativeCommandQueue, 1, &submitInfo, VkFence.Null));
@@ -247,7 +253,7 @@ namespace Stride.Graphics
         {
             DestroySwapchain();
 
-            GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
+            GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surface, null);
             surface = VkSurfaceKHR.Null;
 
             base.OnDestroyed(immediately);
@@ -348,25 +354,25 @@ namespace Stride.Graphics
 
             foreach (var semaphore in submitSemaphores)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(GraphicsDevice.NativeDevice, semaphore);
+                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(semaphore);
             }
             submitSemaphores = null;
 
             foreach (var swapchainImage in swapchainImages)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroyImageView(GraphicsDevice.NativeDevice, swapchainImage.NativeColorAttachmentView, null);
+                GraphicsDevice.NativeDeviceApi.vkDestroyImageView(swapchainImage.NativeColorAttachmentView, null);
             }
             swapchainImages = null;
 
             for (int i = 0; i < kNumberOfFramesInFlight; i++)
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(GraphicsDevice.NativeDevice, acquireSemaphores[i]);
-                GraphicsDevice.NativeDeviceApi.vkDestroyFence(GraphicsDevice.NativeDevice, frameFences[i]);
+                GraphicsDevice.NativeDeviceApi.vkDestroySemaphore(acquireSemaphores[i]);
+                GraphicsDevice.NativeDeviceApi.vkDestroyFence(frameFences[i]);
             }
             acquireSemaphores = null;
             frameFences = null;
 
-            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(GraphicsDevice.NativeDevice, swapChain, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroySwapchainKHR(swapChain, null);
             swapChain = VkSwapchainKHR.Null;
         }
 
@@ -482,22 +488,14 @@ namespace Stride.Graphics
             Span<VkPresentModeKHR> presentModes = stackalloc VkPresentModeKHR[(int)presentModeCount];
             GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceSurfacePresentModesKHR(GraphicsDevice.NativePhysicalDevice, surface, presentModes);
             var swapChainPresentMode = VkPresentModeKHR.Fifo; // Always supported
-            foreach (var presentMode in presentModes)
+            swapChainPresentInterval = GetSwapChainPresentInterval();
+            if (swapChainPresentInterval == PresentInterval.Immediate)
             {
-                // TODO VULKAN: Handle PresentInterval.Two
-                if (Description.PresentationInterval == PresentInterval.Immediate)
-                {
-                    // Prefer mailbox to immediate
-                    if (presentMode == VkPresentModeKHR.Immediate)
-                    {
-                        swapChainPresentMode = VkPresentModeKHR.Immediate;
-                    }
-                    else if (presentMode == VkPresentModeKHR.Mailbox)
-                    {
-                        swapChainPresentMode = VkPresentModeKHR.Mailbox;
-                        break;
-                    }
-                }
+                // Immediate tears, as Direct3D does with the tearing flag; Mailbox where the surface has no Immediate (Wayland, some Android drivers).
+                if (presentModes.Contains(VkPresentModeKHR.Immediate))
+                    swapChainPresentMode = VkPresentModeKHR.Immediate;
+                else if (presentModes.Contains(VkPresentModeKHR.Mailbox))
+                    swapChainPresentMode = VkPresentModeKHR.Mailbox;
             }
 
             // CompositeAlpha: Android typically only exposes Inherit; pick whichever supported bit
@@ -542,7 +540,24 @@ namespace Stride.Graphics
                 hasWarnedFullScreenExclusiveUnavailable = true;
                 Log.Warning("VK_EXT_full_screen_exclusive is not available: the driver decides whether the full-screen window gets exclusive mode");
             }
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(GraphicsDevice.NativeDevice, &swapchainCreateInfo, null, out var newSwapChain));
+
+            // Code that draws into the back buffer from outside the engine can view it in the sRGB or UNORM twin of its format
+            var twinFormat = Description.BackBufferFormat.IsSRgb ? Description.BackBufferFormat.ToNonSRgb() : Description.BackBufferFormat.ToSRgb();
+            VkFormat* viewFormats = stackalloc VkFormat[] { backBufferFormat, VulkanConvertExtensions.ConvertPixelFormat(twinFormat) };
+            var formatListInfo = new VkImageFormatListCreateInfo
+            {
+                sType = VkStructureType.ImageFormatListCreateInfo,
+                viewFormatCount = 2,
+                pViewFormats = viewFormats,
+            };
+            if (GraphicsDevice.HasSwapchainMutableFormatSupport && twinFormat != Description.BackBufferFormat)
+            {
+                swapchainCreateInfo.flags |= VkSwapchainCreateFlagsKHR.MutableFormat;
+                formatListInfo.pNext = swapchainCreateInfo.pNext;
+                swapchainCreateInfo.pNext = &formatListInfo;
+            }
+
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSwapchainKHR(&swapchainCreateInfo, null, out var newSwapChain));
 
             DestroySwapchain();
 
@@ -556,7 +571,7 @@ namespace Stride.Graphics
             DestroySwapchain();
             if (surface != VkSurfaceKHR.Null)
             {
-                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(GraphicsDevice.NativeInstance, surface, null);
+                GraphicsDevice.NativeInstanceApi.vkDestroySurfaceKHR(surface, null);
                 surface = VkSurfaceKHR.Null;
             }
             CreateSurface();
@@ -602,7 +617,7 @@ namespace Stride.Graphics
                     hinstance = Process.GetCurrentProcess().Handle,
                     hwnd = controlHandle,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateWin32SurfaceKHR(GraphicsDevice.NativeInstance, &surfaceCreateInfo, null, out surface));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeInstanceApi.vkCreateWin32SurfaceKHR(&surfaceCreateInfo, null, out surface));
             }
             else if (Platform.Type == PlatformType.Android)
             {
@@ -644,33 +659,33 @@ namespace Stride.Graphics
                 viewType = VkImageViewType.Image2D,
             };
 
-            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(GraphicsDevice.NativeDevice, swapChain, out uint swapchainImageCount);
+            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(swapChain, out uint swapchainImageCount);
             Span<VkImage> buffers = stackalloc VkImage[(int)swapchainImageCount];
-            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(GraphicsDevice.NativeDevice, swapChain, buffers);
+            GraphicsDevice.NativeDeviceApi.vkGetSwapchainImagesKHR(swapChain, buffers);
             swapchainImages = new SwapChainImageInfo[buffers.Length];
 
             for (int index = 0; index < buffers.Length; index++)
             {
                 // Create image views
                 swapchainImages[index].NativeImage = createInfo.image = buffers[index];
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateImageView(GraphicsDevice.NativeDevice, &createInfo, null, out swapchainImages[index].NativeColorAttachmentView));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateImageView(&createInfo, null, out swapchainImages[index].NativeColorAttachmentView));
             }
 
             // Create submit semaphores
             submitSemaphores = new VkSemaphore[buffers.Length];
             var semaphoreCreateInfo = new VkSemaphoreCreateInfo { sType = VkStructureType.SemaphoreCreateInfo };
             for (int i = 0; i < submitSemaphores.Length; ++i)
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(GraphicsDevice.NativeDevice, &semaphoreCreateInfo, null, out submitSemaphores[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(&semaphoreCreateInfo, null, out submitSemaphores[i]));
 
             frameFences = new VkFence[kNumberOfFramesInFlight];
             acquireSemaphores = new VkSemaphore[kNumberOfFramesInFlight];
             var fenceCreateInfo = new VkFenceCreateInfo { sType = VkStructureType.FenceCreateInfo };
             for (int i = 0; i < kNumberOfFramesInFlight; i++)
             {
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(GraphicsDevice.NativeDevice, &semaphoreCreateInfo, null, out acquireSemaphores[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateSemaphore(&semaphoreCreateInfo, null, out acquireSemaphores[i]));
                 // Make all fence except 0 as signaled (so that next Present()=>vkWaitForFences is not blocked when fetching secondary buffers for first time)
                 fenceCreateInfo.flags = i == 0 ? VkFenceCreateFlags.None : VkFenceCreateFlags.Signaled;
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateFence(GraphicsDevice.NativeDevice, &fenceCreateInfo, null, out frameFences[i]));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateFence(&fenceCreateInfo, null, out frameFences[i]));
             }
 
             // Get next image

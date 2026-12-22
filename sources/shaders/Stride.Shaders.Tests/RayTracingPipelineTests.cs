@@ -10,7 +10,7 @@ using Spv = Stride.Shaders.Spirv.Tools.Spv;
 
 namespace Stride.Shaders.Parsers.Tests;
 
-/// <summary>Ray tracing pipeline stages, intrinsics, system values, shader records and SDSL0328.</summary>
+/// <summary>Ray tracing pipeline stages, intrinsics, system values, shader records and SDSL0331.</summary>
 public class RayTracingPipelineTests : IDisposable
 {
     private readonly DirectoryInfo sourceDir = Directory.CreateTempSubdirectory("stride-rt-pipeline");
@@ -400,7 +400,7 @@ public class RayTracingPipelineTests : IDisposable
     [InlineData("[shaderrecord] float BadRecord;")]
     [InlineData("[shaderrecord] static Payload BadStaticRecord;")]
     [InlineData("cbuffer BadCb { [shaderrecord] Payload InCb; }")]
-    public void InvalidRayTracingStageOrRecordReportsSDSL0328(string member)
+    public void InvalidRayTracingStageOrRecordReportsSDSL0331(string member)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, "InvalidRT.sdsl"), $$"""
             shader InvalidRT
@@ -412,7 +412,7 @@ public class RayTracingPipelineTests : IDisposable
 
         var (ok, log, _, _, _) = MixCore("InvalidRT");
         Assert.False(ok);
-        Assert.Contains("SDSL0328", log);
+        Assert.Contains("SDSL0331", log);
     }
 
     [Fact]

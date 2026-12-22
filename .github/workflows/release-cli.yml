@@ -4,7 +4,8 @@ name: Release CLI
 #
 # Versioned independently of the engine: the SemVer in sources/launcher/Stride.Cli/Stride.Cli.csproj
 # is the source of truth - bump <Version> by hand before a stable release. A deploy pushes to
-# NuGet.org, tags cli/<version> at the built commit, and creates a GitHub Release.
+# NuGet.org, tags cli/<version> at the built commit, and publishes the GitHub Release. Its notes are a draft release,
+# which the release manager reads before approving Deploy, as for the engine (release.yml).
 
 on:
   workflow_dispatch:
@@ -56,6 +57,7 @@ jobs:
     # No environment and no secrets: the package is signed by the Deploy job, in production.
     outputs:
       version: ${{ steps.version.outputs.version }}
+      notes-scope: ${{ steps.notes-scope.outputs.scope }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,6 +65,12 @@ jobs:
           fetch-depth: 0  # full history + tags for the re-publish guard
           fetch-tags: true
       - uses: ./.github/actions/runner-folders
+
+      # The sources that ship in the CLI, for the git-log notes of Deploy and the AI notes.
+      - name: Release notes scope
+        id: notes-scope
+        shell: pwsh
+        run: echo "scope=$(./.github/scripts/release-notes-scope.ps1 -Project sources/launcher/Stride.Cli/Stride.Cli.csproj)" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -74,6 +82,9 @@ jobs:
           dotnet build build\package.proj `
             -t:BuildPackageCli `
             --no-restore `
+            -p:StrideSentryDsn=${{ vars.STRIDE_SENTRY_CLI_DSN || vars.STRIDE_SENTRY_DSN }} `
+            -p:StrideSentryEngineDsn=${{ vars.STRIDE_SENTRY_DSN }} `
+            -p:StrideSentryEnvironment=${{ (vars.STRIDE_SENTRY_CLI_DSN || vars.STRIDE_SENTRY_DSN) != '' && 'release' || '' }} `
             -p:VersionSuffix=${{ inputs.version-suffix }}
 
       - name: Detect version
@@ -112,14 +123,66 @@ jobs:
           path: bin/cli/*.nupkg
           if-no-files-found: error
 
-  # Surface the version in the run UI even when Deploy is skipped.
+  #
+  # The AI release notes, while the package is tested. On a deploy run, they go to a draft release that the release
+  # manager reads and edits before approving Deploy, which publishes it. Without deploy, they are only in the job summary
+  # and an artifact. A failure only leaves the release with the git log notes of Deploy.
+  #
+  ReleaseNotes:
+    name: Release notes cli/${{ needs.Package.outputs.version }}
+    needs: Package
+    permissions:
+      contents: read       # passed down only as the model's read-only token; the draft uses the Stride Bot token
+      pull-requests: read  # lets the model trace commits to their PRs
+    uses: ./.github/workflows/release-notes-apply.yml
+    with:
+      tag: cli/${{ needs.Package.outputs.version }}
+      to: ${{ github.sha }}
+      tag-match: 'cli/*'
+      product: the Stride CLI
+      scope: ${{ needs.Package.outputs.notes-scope }}
+      draft: ${{ inputs.deploy }}
+      release-title: Stride CLI ${{ needs.Package.outputs.version }}
+      prerelease: ${{ inputs.version-suffix != '' }}
+    secrets:
+      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
+      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}
+
+  # Surface the version in the run UI even when Deploy is skipped, and the draft release notes before the approval.
   Version:
     name: Packaged CLI ${{ needs.Package.outputs.version }}
-    needs: Package
+    needs: [Package, ReleaseNotes]
     if: ${{ always() && needs.Package.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - run: echo "::notice title=Packaged CLI::${{ needs.Package.outputs.version }}"
+
+      - name: Release notes
+        if: ${{ inputs.deploy }}
+        env:
+          RELEASE_URL: ${{ needs.ReleaseNotes.outputs.release-url }}
+          RELEASE_STATE: ${{ needs.ReleaseNotes.outputs.release-state }}
+        run: |
+          {
+            echo "### Release notes"
+            echo
+            case "$RELEASE_STATE" in
+              created|draft|replaced)
+                if [ "$RELEASE_STATE" = replaced ]; then
+                  echo "> [!WARNING]"
+                  echo "> The draft release was of an older commit: it now has the notes of this run. The summary of the **Release notes** job has its old body, to carry edits over by hand."
+                  echo
+                fi
+                echo "**[Open the draft release]($RELEASE_URL)**: it has the release notes. Read them, and to change them, click **Edit**, change the text, then **Save draft**. Don't click **Publish release**: Deploy publishes the draft as it is saved then, with the package." ;;
+              published)
+                echo "The [release]($RELEASE_URL) is already published: Deploy adds the package to it, and keeps its notes." ;;
+              *)
+                echo "> [!WARNING]"
+                echo "> No draft release notes: see the **Release notes** job. Deploy then publishes the release with the git log of the CLI, which you can edit afterwards." ;;
+            esac
+            echo
+            echo "Deploy waits for a release manager's approval in the \`production\` environment: read the notes, then approve it."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # The users' CLI updates itself with `stride self update`. On each OS, update this package to a next version, so a
   # package whose update code is broken is not deployed: once released, that code can't be fixed.
@@ -220,8 +283,9 @@ jobs:
 
   Deploy:
     name: Deploy ${{ needs.Package.outputs.version }}
-    if: ${{ inputs.deploy }}
-    needs: [Package, SelfUpdate]
+    # After the notes, so that their draft is the release it publishes; a failed notes job doesn't stop it.
+    if: ${{ !cancelled() && inputs.deploy && needs.Package.result == 'success' && needs.SelfUpdate.result == 'success' }}
+    needs: [Package, SelfUpdate, ReleaseNotes]
     runs-on: windows-2025  # the sign tool needs Windows
     environment: production  # requires manual approval in GitHub settings
     defaults:
@@ -260,6 +324,11 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ steps.release.outputs.token }}  # push the cli/<version> tag
+
+      # GitHub refuses this job's tag push when the workflows of the branch changed since the build: stop here, not halfway
+      - name: Check that Deploy can push its tags
+        shell: pwsh
+        run: ./.github/scripts/check-deploy-workflows.ps1 -Branch $env:GITHUB_REF_NAME -Tags "cli/${{ needs.Package.outputs.version }}"
       # package.proj loads the build tasks DLL, an LFS file.
       - uses: ./.github/actions/lfs-pull
 
@@ -276,11 +345,11 @@ jobs:
       - name: Sign
         run: dotnet build build/package.proj -t:SignPackageCli --no-restore -p:StrideSign=true
         env:
-          StrideSignTenantId: ${{ secrets.STRIDE_SIGN_TENANT_ID }}
-          StrideSignClientId: ${{ secrets.STRIDE_SIGN_CLIENT_ID }}
+          StrideSignTenantId: ${{ vars.STRIDE_SIGN_TENANT_ID }}
+          StrideSignClientId: ${{ vars.STRIDE_SIGN_CLIENT_ID }}
           StrideSignClientSecret: ${{ secrets.STRIDE_SIGN_CLIENT_SECRET }}
-          StrideSignKeyVaultCertificate: ${{ secrets.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
-          StrideSignKeyVaultName: ${{ secrets.STRIDE_SIGN_KEYVAULT_NAME }}
+          StrideSignKeyVaultCertificate: ${{ vars.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
+          StrideSignKeyVaultName: ${{ vars.STRIDE_SIGN_KEYVAULT_NAME }}
 
       # A short-lived key from nuget.org's trusted publishing policy for this workflow file, instead of a stored one
       - name: NuGet login
@@ -299,6 +368,11 @@ jobs:
         env:
           STRIDE_NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
 
+      # The release is published once `dotnet tool update` finds the new version
+      - name: Wait for nuget.org to serve the packages
+        shell: pwsh
+        run: ./.github/scripts/wait-nuget-packages.ps1 (Get-ChildItem bin/cli -Filter *.nupkg).FullName
+
       - name: Tag release
         run: |
           TAG="cli/${{ needs.Package.outputs.version }}"
@@ -309,21 +383,52 @@ jobs:
             git push origin "$TAG"
           fi
 
-      - name: Create GitHub Release
+      # The crash reporter names its releases <app>@<version>, in the project this build reports to.
+      - name: Attach the commits to the Sentry releases
+        continue-on-error: true  # Sentry being down must not fail a release
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: stride3d
+          SENTRY_PROJECT: ${{ vars.STRIDE_SENTRY_CLI_DSN != '' && 'stride-cli' || 'stride' }}
+          VERSION: ${{ needs.Package.outputs.version }}
+        run: |
+          [ -n "$SENTRY_AUTH_TOKEN" ] || { echo "No SENTRY_AUTH_TOKEN: skipped"; exit 0; }
+          for app in cli; do
+            npx --yes @sentry/cli@2 releases new -p "$SENTRY_PROJECT" "$app@$VERSION"
+            npx --yes @sentry/cli@2 releases set-commits "$app@$VERSION" --commit "stride3d/stride@$GITHUB_SHA" --ignore-missing
+            npx --yes @sentry/cli@2 releases finalize "$app@$VERSION"
+          done
+
+      # The ReleaseNotes job made a draft release, which the release manager read and saved before approving: it gets the
+      # package, then is published as it is, on the tag pushed above. --latest=false: the "Latest" release of this
+      # repository is the engine's. A release already published keeps its body. Without a release (the notes failed), it
+      # is created with the git log of the CLI.
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ steps.release.outputs.token }}
+          NOTES_SCOPE: ${{ needs.Package.outputs.notes-scope }}
         run: |
           TAG="cli/${{ needs.Package.outputs.version }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists, skipping"
+          if STATE=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null); then
+            UPLOADED=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            for PKG in bin/cli/*.nupkg; do
+              grep -qxF "$(basename "$PKG")" <<< "$UPLOADED" || gh release upload "$TAG" "$PKG"
+            done
+            if [ "$STATE" = draft ]; then
+              gh release edit "$TAG" --draft=false --latest=false --verify-tag
+              echo "::notice::Published the draft release $TAG, with the notes as saved."
+            else
+              echo "::notice::Release $TAG was already published: its notes are left as they are."
+            fi
           else
+            echo "::warning::No draft release $TAG: it is created with the git log of the CLI. Edit its notes on the release page."
             # The CLI is a separate product from the engine. Build its changelog from the previous
-            # cli/* tag and scope it to the CLI sources, so engine commits don't leak into it (and
+            # cli/* tag and scope it to the sources that ship in the CLI, so engine commits don't leak into it (and
             # so the two products' changelogs don't interleave, as GitHub's auto notes would do).
             PREV=$(git describe --tags --abbrev=0 --match 'cli/*' "$TAG^" 2>/dev/null || true)
             RANGE="$TAG"
             [ -n "$PREV" ] && RANGE="$PREV..$TAG"
-            NOTES=$(git log --no-merges --pretty='- %s (%h)' "$RANGE" -- sources/launcher/Stride.Cli)
+            NOTES=$(git log --no-merges --pretty='- %s (%h)' "$RANGE" -- $NOTES_SCOPE)  # unquoted: one pathspec per word
             [ -z "$NOTES" ] && NOTES="_No CLI-specific changes since the previous release._"
             {
               echo "## What's changed in the Stride CLI"
@@ -335,6 +440,7 @@ jobs:
               fi
             } > cli-notes.md
             gh release create "$TAG" \
+              --verify-tag \
               --title "Stride CLI ${{ needs.Package.outputs.version }}" \
               --notes-file cli-notes.md \
               --latest=false \
@@ -354,25 +460,3 @@ jobs:
             echo ""
             echo "Install: \`dotnet tool install -g Stride.Cli --version $V\`"
           } >> "$GITHUB_STEP_SUMMARY"
-
-  #
-  # AI release notes, off the Deploy critical path (see release-notes-apply.yml). Runs after
-  # the release exists; replaces the scoped git-log body with the AI bullet list.
-  #
-  ReleaseNotes:
-    name: Release notes cli/${{ needs.Package.outputs.version }}
-    needs: [Package, Deploy]
-    if: ${{ needs.Package.outputs.version != '' }}
-    permissions:
-      contents: read       # passed down only as the model's read-only token; apply uses the Stride Bot token
-      pull-requests: read  # lets the model trace commits to their PRs
-    uses: ./.github/workflows/release-notes-apply.yml
-    with:
-      tag: cli/${{ needs.Package.outputs.version }}
-      tag-match: 'cli/*'
-      product: the Stride CLI
-      scope: sources/launcher/Stride.Cli
-      apply: true
-    secrets:
-      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}

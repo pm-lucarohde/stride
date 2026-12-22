@@ -95,22 +95,22 @@ namespace Stride.Graphics
             // requires vkBindImageMemory for the validation layer to be happy. Allocate a normal
             // VkDeviceMemory block sized to GetImageMemoryRequirements; MoltenVK ignores it as
             // soon as the IOSurface-backed MTLTexture is created on first use.
-            device.NativeDeviceApi.vkGetImageMemoryRequirements(device.NativeDevice, image, out var memReq);
+            device.NativeDeviceApi.vkGetImageMemoryRequirements(image, out var memReq);
             var allocateInfo = new VkMemoryAllocateInfo
             {
                 sType = VkStructureType.MemoryAllocateInfo,
                 allocationSize = memReq.size,
-                memoryTypeIndex = FindMemoryTypeIndex(device, memReq.memoryTypeBits),
+                memoryTypeIndex = device.FindMemoryTypeIndex(memReq.memoryTypeBits, VkMemoryPropertyFlags.None),
             };
             VkDeviceMemory memory;
-            var allocResult = device.NativeDeviceApi.vkAllocateMemory(device.NativeDevice, &allocateInfo, null, &memory);
+            var allocResult = device.NativeDeviceApi.vkAllocateMemory(&allocateInfo, null, &memory);
             if (allocResult != VkResult.Success)
             {
-                device.NativeDeviceApi.vkDestroyImage(device.NativeDevice, image, null);
+                device.NativeDeviceApi.vkDestroyImage(image, null);
                 CFRelease(ioSurface);
                 device.CheckResult(allocResult);
             }
-            device.CheckResult(device.NativeDeviceApi.vkBindImageMemory(device.NativeDevice, image, memory, 0));
+            device.CheckResult(device.NativeDeviceApi.vkBindImageMemory(image, memory, 0));
 
             var viewCreateInfo = new VkImageViewCreateInfo
             {
@@ -122,11 +122,11 @@ namespace Stride.Graphics
                 subresourceRange = new VkImageSubresourceRange(VkImageAspectFlags.Color, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1),
             };
             VkImageView imageView;
-            var viewResult = device.NativeDeviceApi.vkCreateImageView(device.NativeDevice, &viewCreateInfo, null, &imageView);
+            var viewResult = device.NativeDeviceApi.vkCreateImageView(&viewCreateInfo, null, &imageView);
             if (viewResult != VkResult.Success)
             {
-                device.NativeDeviceApi.vkFreeMemory(device.NativeDevice, memory, null);
-                device.NativeDeviceApi.vkDestroyImage(device.NativeDevice, image, null);
+                device.NativeDeviceApi.vkFreeMemory(memory, null);
+                device.NativeDeviceApi.vkDestroyImage(image, null);
                 CFRelease(ioSurface);
                 device.CheckResult(viewResult);
             }
@@ -142,17 +142,6 @@ namespace Stride.Graphics
             texture.isImportedImage = true;
             texture.InitializeFrom(description);
             return texture;
-        }
-
-        private static unsafe uint FindMemoryTypeIndex(GraphicsDevice device, uint memoryTypeBits)
-        {
-            device.NativeInstanceApi.vkGetPhysicalDeviceMemoryProperties(device.NativePhysicalDevice, out var memoryProperties);
-            for (uint i = 0; i < memoryProperties.memoryTypeCount; i++)
-            {
-                if ((memoryTypeBits & (1u << (int)i)) != 0)
-                    return i;
-            }
-            throw new InvalidOperationException("Vulkan: no memory type satisfies the IOSurface memoryTypeBits mask.");
         }
 
         [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]

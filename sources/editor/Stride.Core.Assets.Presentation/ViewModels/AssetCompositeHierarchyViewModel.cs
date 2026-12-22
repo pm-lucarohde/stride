@@ -5,6 +5,7 @@
 
 using System.Collections.Specialized;
 using Stride.Core.Assets.Quantum;
+using Stride.Core.Diagnostics;
 using Stride.Core.Extensions;
 using Stride.Core.Quantum;
 
@@ -44,6 +45,14 @@ public abstract class AssetCompositeHierarchyViewModel<TAssetPartDesign, TAssetP
         NodeContainer.GetNode(Asset.Hierarchy.Parts).ItemChanged += PartsChanged;
 
         base.OnAssetReplaced(previousAsset);
+    }
+
+    /// <inheritdoc />
+    protected internal override void Initialize(ILogger log)
+    {
+        base.Initialize(log);
+        foreach (var baseAsset in Asset.Hierarchy.Parts.Values.Select(x => x.Base?.BasePartAsset).OfType<AssetReference>().DistinctBy(x => x.Id))
+            LogIfBaseIsMissing(log, baseAsset);
     }
 
     /// <inheritdoc />
@@ -154,18 +163,13 @@ public abstract class AssetCompositeHierarchyViewModel<TAssetPartDesign, TAssetP
     {
         var part = NodeContainer.GetNode(((TAssetPartDesign)e.Member.Parent.Retrieve()).Part);
         var baseInfo = (BasePart?)e.Member.Retrieve();
-        if (baseInfo == null)
+        // A base part that is not in the session links nothing, and marks the part as having a missing base
+        IAssetNode? basePartNode = null;
+        if (baseInfo != null && Session.GetAssetById(baseInfo.BasePartAsset.Id) is AssetCompositeHierarchyViewModel<TAssetPartDesign, TAssetPart> baseAsset
+            && baseAsset.Asset.Hierarchy.Parts.TryGetValue(baseInfo.BasePartId, out var basePart))
         {
-            AssetHierarchyPropertyGraph.RefreshBase((IAssetNode)part, null);
+            basePartNode = (IAssetNode)NodeContainer.GetNode(basePart.Part);
         }
-        else
-        {
-            var baseAsset = Session.GetAssetById(baseInfo.BasePartAsset.Id) as AssetCompositeHierarchyViewModel<TAssetPartDesign, TAssetPart>;
-            if (baseAsset != null && baseAsset.Asset.Hierarchy.Parts.TryGetValue(baseInfo.BasePartId, out var basePart))
-            {
-                var basePartNode = (IAssetNode)NodeContainer.GetNode(basePart.Part);
-                AssetHierarchyPropertyGraph.RefreshBase((IAssetNode)part, basePartNode);
-            }
-        }
+        AssetHierarchyPropertyGraph.RefreshBase((IAssetNode)part, basePartNode);
     }
 }

@@ -94,7 +94,7 @@ public partial class RayTracingPipelineState
                         layout = NativeLayout,
                     };
                     GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateRayTracingPipelinesKHR(
-                        GraphicsDevice.NativeDevice, VkDeferredOperationKHR.Null, GraphicsDevice.NativePipelineCache, 1, &createInfo, null, pipelinePtr));
+                        VkDeferredOperationKHR.Null, GraphicsDevice.NativePipelineCache, 1, &createInfo, null, pipelinePtr));
                 }
 
                 var handleSize = (int)GraphicsDevice.ShaderGroupHandleSize;
@@ -102,12 +102,12 @@ public partial class RayTracingPipelineState
                 fixed (byte* handlesPtr = ShaderGroupHandles)
                 {
                     GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkGetRayTracingShaderGroupHandlesKHR(
-                        GraphicsDevice.NativeDevice, NativePipeline, 0, (uint)ShaderGroupCount, (nuint)ShaderGroupHandles.Length, handlesPtr));
+                        NativePipeline, 0, (uint)ShaderGroupCount, (nuint)ShaderGroupHandles.Length, handlesPtr));
                 }
             }
             finally
             {
-                GraphicsDevice.NativeDeviceApi.vkDestroyShaderModule(GraphicsDevice.NativeDevice, stages[0].module, allocator: null);
+                GraphicsDevice.NativeDeviceApi.vkDestroyShaderModule(stages[0].module, allocator: null);
                 PipelineState.FreeShaderStages(stages);
             }
         }

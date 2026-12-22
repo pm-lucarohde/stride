@@ -8,6 +8,10 @@ namespace Stride.Core.IO;
 
 public partial class DirectoryWatcher
 {
+    // How long a watch that failed again right after it started again waits before the next start: doubled at each failure
+    private static readonly TimeSpan MinRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(1);
+
     private readonly Dictionary<string, DirectoryWatcherItem> watchers = new(StringComparer.CurrentCultureIgnoreCase);
 
     private void InitializeInternal()
@@ -92,10 +96,21 @@ public partial class DirectoryWatcher
                         }
                     }
 
-                    foreach (var (path, watcher) in ListTrackedDirectories().Where(pair => pair.Value.Failed).ToList())
+                    // A watch started again at an earlier check, with no error since, runs: its listeners can look for what it missed
+                    foreach (var (path, watcher) in ListTrackedDirectories().Where(pair => pair.Value.Restarted && !pair.Value.Failed).ToList())
                     {
-                        if (TryRestart(watcher))
-                            (restarted ??= []).Add(path);
+                        watcher.Restarted = false;
+                        watcher.RetryDelay = TimeSpan.Zero;
+                        (restarted ??= []).Add(path);
+                    }
+
+                    var due = ListTrackedDirectories()
+                        .Select(pair => pair.Value)
+                        .Where(watcher => watcher.Failed && Stopwatch.GetElapsedTime(watcher.FailedAt) >= watcher.RetryDelay)
+                        .ToList();
+                    foreach (var watcher in due)
+                    {
+                        Restart(watcher);
                     }
 
                     // If no more directories are tracked, clear completely the watchers tree
@@ -129,7 +144,7 @@ public partial class DirectoryWatcher
 
     private IEnumerable<KeyValuePair<string, DirectoryWatcherItem>> ListTrackedDirectories()
     {
-        return watchers.Where(pair => pair.Value.Watcher != null);
+        return watchers.Where(pair => pair.Value.IsWatched);
     }
 
     private DirectoryInfo? GetDirectoryInfoFromPath(string path)
@@ -176,16 +191,16 @@ public partial class DirectoryWatcher
 
     private int CountTracked(IEnumerable<DirectoryInfo> directories)
     {
-        return ListTracked(directories).Count(watcher => watcher.Watcher != null);
+        return ListTracked(directories).Count(watcher => watcher.IsWatched);
     }
 
     private DirectoryWatcherItem Track(DirectoryInfo info, bool watcherNode)
     {
         if (watchers.TryGetValue(info.FullName, out var watcher))
         {
-            if (watcher.Watcher == null && watcherNode)
+            if (!watcher.IsWatched && watcherNode)
             {
-                watcher.Watcher = CreateFileSystemWatcher(watcher.Path);
+                StartWatch(watcher);
             }
             watcher.TrackCount++;
             return watcher;
@@ -195,7 +210,7 @@ public partial class DirectoryWatcher
 
         if (parent != null && watcherNode)
         {
-            if (parent.Watcher != null)
+            if (parent.IsWatched)
             {
                 return parent;
             }
@@ -207,7 +222,7 @@ public partial class DirectoryWatcher
             if (newCount == childrenDirectoryList.Count && newCount > 1)
             {
                 UnTrack(parent, false);
-                parent.Watcher = CreateFileSystemWatcher(parent.Path);
+                StartWatch(parent);
                 return parent;
             }
         }
@@ -215,7 +230,7 @@ public partial class DirectoryWatcher
         watcher = new DirectoryWatcherItem(info) { Parent = parent };
         if (watcherNode)
         {
-            watcher.Watcher = CreateFileSystemWatcher(watcher.Path);
+            StartWatch(watcher);
         }
         watchers.Add(watcher.Path, watcher);
 
@@ -239,6 +254,9 @@ public partial class DirectoryWatcher
                 DisposeNativeWatcher(watcher.Watcher);
                 watcher.Watcher = null;
             }
+            watcher.Failed = false;
+            watcher.Restarted = false;
+            watcher.RetryDelay = TimeSpan.Zero;
 
             watcher.Parent = null;
 
@@ -247,6 +265,57 @@ public partial class DirectoryWatcher
                 watchers.Remove(watcher.Path);
             }
         }
+    }
+
+    private void StartWatch(DirectoryWatcherItem watcher)
+    {
+        watcher.Failed = false;
+        try
+        {
+            // A watch that started with an error runs without the changes it could not watch until it starts again
+            watcher.Watcher = CreateFileSystemWatcher(watcher.Path, out var startError);
+            if (startError != null)
+                Fail(watcher, startError);
+        }
+        catch (Exception ex)
+        {
+            watcher.Watcher = null;
+            Fail(watcher, ex);
+        }
+    }
+
+    /// <summary>
+    /// Starts again a watch that failed or could not start. The caller holds the lock of <see cref="watchers"/>.
+    /// </summary>
+    private void Restart(DirectoryWatcherItem watcher)
+    {
+        // The old watch stops first: past a limit of the system, such as the inotify watches on Linux, both may not fit. The
+        // listeners find the changes made in between from ChangesMissed.
+        if (watcher.Watcher != null)
+        {
+            DisposeNativeWatcher(watcher.Watcher);
+            watcher.Watcher = null;
+        }
+        watcher.Restarted = true;
+        StartWatch(watcher);
+    }
+
+    /// <summary>
+    /// Marks a watch as failed, for the check thread to start it again. The caller holds the lock of <see cref="watchers"/>.
+    /// </summary>
+    private static void Fail(DirectoryWatcherItem watcher, Exception? exception)
+    {
+        // The first error schedules the restart
+        if (watcher.Failed)
+            return;
+
+        watcher.Failed = true;
+        watcher.FailedAt = Stopwatch.GetTimestamp();
+        // A watch that fails again before it ran a whole check, as past the Linux inotify limits, waits longer each time
+        watcher.RetryDelay = watcher.Restarted
+            ? TimeSpan.FromTicks(Math.Clamp(watcher.RetryDelay.Ticks * 2, MinRetryDelay.Ticks, MaxRetryDelay.Ticks))
+            : TimeSpan.Zero;
+        Trace.WriteLine($"The watch of '{watcher.Path}' failed and starts again in {watcher.RetryDelay.TotalSeconds} s: {exception?.Message}");
     }
 
     private void DisposeNativeWatcher(FileSystemWatcher watcher)
@@ -262,7 +331,13 @@ public partial class DirectoryWatcher
         //Console.WriteLine("Watcher disposed {0}", watcher.Path);
     }
 
-    protected FileSystemWatcher CreateFileSystemWatcher(string directory)
+    /// <summary>
+    /// Creates the native watcher of a directory and starts it.
+    /// </summary>
+    /// <param name="directory">The directory, watched with its subdirectories.</param>
+    /// <param name="startError">The first error the watcher raised while it started, such as a subdirectory it could not watch past the
+    /// Linux inotify limits; the watcher runs without the changes there.</param>
+    private FileSystemWatcher CreateFileSystemWatcher(string directory, out Exception? startError)
     {
         //Console.WriteLine("Watcher creating {0}", directory);
         var watcher = new FileSystemWatcher()
@@ -281,6 +356,10 @@ public partial class DirectoryWatcher
         watcher.Renamed += OnModified;
         watcher.Error += WatcherOnError;
 
+        // On Linux, .NET 10 raises the errors of the start before EnableRaisingEvents returns, so before the watcher is in watchers
+        Exception? error = null;
+        ErrorEventHandler onStartError = (_, e) => error ??= e.GetException();
+        watcher.Error += onStartError;
         try
         {
             watcher.EnableRaisingEvents = true;
@@ -291,8 +370,12 @@ public partial class DirectoryWatcher
             DisposeNativeWatcher(watcher);
             throw;
         }
+        finally
+        {
+            watcher.Error -= onStartError;
+        }
 
-        //Console.WriteLine("Watcher created {0}", directory);
+        startError = error;
         return watcher;
     }
 
@@ -306,46 +389,12 @@ public partial class DirectoryWatcher
                 // listeners that they may have missed changes
                 var watcher = watchers.Values.FirstOrDefault(item => item.Watcher == sender);
                 if (watcher != null)
-                {
-                    watcher.Failed = true;
-                    Trace.WriteLine($"The watch of '{watcher.Path}' failed and starts again: {errorEventArgs.GetException()?.Message}");
-                }
+                    Fail(watcher, errorEventArgs.GetException());
             }
         }
         catch (Exception ex)
         {
             Trace.WriteLine($"Unexpected exception in WatcherOnError: {ex}");
-        }
-    }
-
-    /// <summary>
-    /// Replaces the native watcher of a watch that failed. The caller holds the lock of <see cref="watchers"/>.
-    /// </summary>
-    /// <returns><c>true</c> if the new watch runs; otherwise the next check tries again.</returns>
-    private bool TryRestart(DirectoryWatcherItem watcher)
-    {
-        // The new watch runs before the old one stops, so that no change falls between them; at a limit of the system, such as the
-        // number of inotify instances on Linux, the old one must stop first. A disposed watcher can be disposed again.
-        var restarted = TryCreateFileSystemWatcher(watcher.Path);
-        DisposeNativeWatcher(watcher.Watcher!);
-        restarted ??= TryCreateFileSystemWatcher(watcher.Path);
-        if (restarted == null)
-            return false;
-
-        watcher.Watcher = restarted;
-        watcher.Failed = false;
-        return true;
-    }
-
-    private FileSystemWatcher? TryCreateFileSystemWatcher(string directory)
-    {
-        try
-        {
-            return CreateFileSystemWatcher(directory);
-        }
-        catch (Exception)
-        {
-            return null;
         }
     }
 
@@ -392,7 +441,7 @@ public partial class DirectoryWatcher
         }
     }
 
-    [DebuggerDisplay("Active: {IsActive}, Path: {Path}")]
+    [DebuggerDisplay("Watched: {IsWatched}, Failed: {Failed}, Path: {Path}")]
     private sealed class DirectoryWatcherItem
     {
         public DirectoryWatcherItem(DirectoryInfo path)
@@ -415,9 +464,31 @@ public partial class DirectoryWatcher
         public FileSystemWatcher? Watcher { get; set; }
 
         /// <summary>
-        /// Whether <see cref="Watcher"/> raised an error: it may have stopped, and changes were missed.
+        /// Whether the watch could not start or <see cref="Watcher"/> raised an error: the check thread starts it again once
+        /// <see cref="RetryDelay"/> passed since <see cref="FailedAt"/>, and changes may have been missed.
         /// </summary>
         public bool Failed { get; set; }
+
+        /// <summary>
+        /// When the watch failed, as a <see cref="Stopwatch"/> timestamp.
+        /// </summary>
+        public long FailedAt { get; set; }
+
+        /// <summary>
+        /// How long the check thread waits after a failure before it starts the watch again.
+        /// </summary>
+        public TimeSpan RetryDelay { get; set; }
+
+        /// <summary>
+        /// Whether the check thread started the watch again and no check ran since: the next check raises ChangesMissed if the
+        /// watch did not fail meanwhile.
+        /// </summary>
+        public bool Restarted { get; set; }
+
+        /// <summary>
+        /// Whether the directory is watched, or waits for the check thread to start its watch again.
+        /// </summary>
+        public bool IsWatched => Watcher != null || Failed;
 
         public IEnumerable<DirectoryInfo> ListChildrenDirectories()
         {
@@ -434,14 +505,6 @@ public partial class DirectoryWatcher
                 // An exception can occur if the file is being removed
             }
             return [];
-        }
-
-        private bool IsActive
-        {
-            get
-            {
-                return Watcher != null;
-            }
         }
     }
 }

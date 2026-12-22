@@ -557,10 +557,21 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
         var instruction = builder.Insert(new GLSLFma(a.TypeId, context.Bound++, context.GetGLSL(), a.Id, b.Id, c.Id));
         return new(instruction.ResultId, instruction.ResultType);
     }
+    // exp points to the temporary of the out argument, of the type of x, but GLSL.std.450 Frexp writes an int: it goes through an int temporary.
+    // The mantissa has the sign of x. FXC and DXIL drop it from their frexp, so the code takes the frexp of abs(x) and multiplies it by sign(x).
     public override SpirvValue CompileFrexp(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, SpirvValue exp, TextLocation location = default)
     {
-        var instruction = builder.Insert(new GLSLFrexp(context.GetOrRegister(functionType.ReturnType), context.Bound++, context.GetGLSL(), x.Id, exp.Id));
-        return new(instruction.ResultId, instruction.ResultType);
+        var xType = context.ReverseTypes[x.TypeId];
+        var intExpType = ScalarType.Int.GetVectorOrScalar(xType.GetElementCount());
+        var intExp = builder.AddFunctionVariable(context.GetOrRegister(new PointerType(intExpType, Specification.StorageClass.Function)), context.Bound++);
+        var abs = builder.Insert(new GLSLFAbs(x.TypeId, context.Bound++, context.GetGLSL(), x.Id));
+        var magnitude = builder.Insert(new GLSLFrexp(x.TypeId, context.Bound++, context.GetGLSL(), abs.ResultId, intExp));
+        var sign = builder.Insert(new GLSLFSign(x.TypeId, context.Bound++, context.GetGLSL(), x.Id));
+        var mantissa = builder.Insert(new OpFMul(x.TypeId, context.Bound++, magnitude.ResultId, sign.ResultId));
+        var intExpValue = builder.Insert(new OpLoad(context.GetOrRegister(intExpType), context.Bound++, intExp, null, []));
+        var expValue = builder.Convert(context, new(intExpValue.ResultId, intExpValue.ResultType), xType);
+        builder.Insert(new OpStore(exp.Id, expValue.Id, null, []));
+        return new(mantissa.ResultId, mantissa.ResultType);
     }
     public override SpirvValue CompileIsfinite(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default)
     {
@@ -591,7 +602,7 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     public override SpirvValue CompileProcessTriTessFactorsAvg(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue RawEdgeFactors, SpirvValue InsideScale, SpirvValue RoundedEdgeFactors, SpirvValue RoundedInsideFactor, SpirvValue UnroundedInsideFactor, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileProcessTriTessFactorsMax(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue RawEdgeFactors, SpirvValue InsideScale, SpirvValue RoundedEdgeFactors, SpirvValue RoundedInsideFactor, SpirvValue UnroundedInsideFactor, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileProcessTriTessFactorsMin(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue RawEdgeFactors, SpirvValue InsideScale, SpirvValue RoundedEdgeFactors, SpirvValue RoundedInsideFactor, SpirvValue UnroundedInsideFactor, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileReversebits(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default) => throw new NotImplementedException();
+    public override SpirvValue CompileReversebits(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default) => CompileFloatUnaryCall(table, context, builder, functionType.ReturnType, Specification.Op.OpBitReverse, x);
     public override SpirvValue CompileSource_mark(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileTranspose(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default)
     {

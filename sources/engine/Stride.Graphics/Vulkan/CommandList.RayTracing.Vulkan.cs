@@ -128,7 +128,7 @@ namespace Stride.Graphics
                 queryType = VkQueryType.AccelerationStructureCompactedSizeKHR,
                 queryCount = count,
             };
-            device.CheckResult(device.NativeDeviceApi.vkCreateQueryPool(device.NativeDevice, &poolCreateInfo, null, out var queryPool));
+            device.CheckResult(device.NativeDeviceApi.vkCreateQueryPool(&poolCreateInfo, null, out var queryPool));
             OpenCommandList.TransientQueryPools.Add(queryPool);
 
             Span<VkAccelerationStructureKHR> handles = count <= 64 ? stackalloc VkAccelerationStructureKHR[(int) count] : new VkAccelerationStructureKHR[count];
@@ -152,8 +152,7 @@ namespace Stride.Graphics
 
             if (destination.Usage == GraphicsResourceUsage.Staging)
             {
-                // VkFence for host access
-                destination.CommandListFenceValue = null;
+                // Host access waits for the submission
                 destination.UpdatingCommandList = this;
                 OpenCommandList.StagingResources.Add(destination);
             }

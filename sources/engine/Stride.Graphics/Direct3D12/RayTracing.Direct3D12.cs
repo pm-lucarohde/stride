@@ -320,8 +320,7 @@ namespace Stride.Graphics
                                                postbuildInfoBuffer.NativeResource, 0, (ulong)byteLength);
             if (destination.Usage == GraphicsResourceUsage.Staging)
             {
-                // Fence for host access
-                destination.CommandListFenceValue = null;
+                // Host access waits for the submission
                 destination.UpdatingCommandList = this;
                 OpenCommandList.StagingResources.Add(destination);
             }
@@ -791,7 +790,7 @@ namespace Stride.Graphics
                         hr = GraphicsDevice.NativeCopyCommandList.Close();
                         if (hr.IsFailure)
                             hr.Throw();
-                        GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+                        GraphicsDevice.ExecuteAndWaitCopyQueueGPU(this);
                     }
                 }
                 finally

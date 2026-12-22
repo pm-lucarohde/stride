@@ -9,8 +9,8 @@ namespace Stride.CrashReport;
 /// <summary>
 /// A crash captured to disk by a headless tool (the asset compiler, the CLI), for a separate reporter
 /// process or <c>stride crash send</c> to submit later. The sender runs in a different process than the
-/// one that crashed, so everything it needs — app identity, version, environment, tags — travels in the
-/// file rather than being read from the reporter's own assembly.
+/// one that crashed, so everything it needs — app identity, version, environment, destination, tags — travels in
+/// the file rather than being read from the reporter's own assembly.
 /// </summary>
 public sealed class StoredCrash
 {
@@ -23,14 +23,23 @@ public sealed class StoredCrash
     /// <summary>The crashing app's informational version (the release string).</summary>
     public string Version { get; set; }
 
-    /// <summary>Sentry environment (release / local / ci).</summary>
+    /// <summary>Sentry environment (release / nightly / local / unofficial / ci).</summary>
     public string Environment { get; set; }
+
+    /// <summary>The Distribution of the fork whose build crashed; empty or null for Stride's own builds.</summary>
+    public string Distribution { get; set; }
+
+    /// <summary>The Sentry DSN of the crashing app's build, so a sender from another build reports it to the same project.</summary>
+    public string Dsn { get; set; }
 
     /// <summary>When the crash was first captured, round-trip-safe UTC ("o" format).</summary>
     public string TimestampUtc { get; set; }
 
     /// <summary>Dedup key (exception type + top frame + step kind). Identical crashes share it.</summary>
     public string Signature { get; set; }
+
+    /// <summary>True for an error the application caught and recovered from (<see cref="NonFatalErrorReporting"/>), false for a crash.</summary>
+    public bool NonFatal { get; set; }
 
     /// <summary>How many times this signature occurred; bumped on write when a repeat is stored.</summary>
     public int Count { get; set; } = 1;

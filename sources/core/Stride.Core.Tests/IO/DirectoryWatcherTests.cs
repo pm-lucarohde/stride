@@ -3,6 +3,8 @@
 
 #if STRIDE_PLATFORM_DESKTOP
 
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Stride.Core.IO;
 using Xunit;
 
@@ -146,6 +148,59 @@ public class DirectoryWatcherTests : IDisposable
         // The new watch reports the changes
         File.WriteAllText(Path.Combine(testDirectory, "after.txt"), "content");
         Assert.True(created.Wait(TimeSpan.FromSeconds(10)));
+    }
+
+    [SkippableFact]
+    public void AWatchThatCannotStartStartsOnceTheSystemAllowsIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows() || OperatingSystem.IsLinux(), "The test denies the listing of a folder on Windows or Linux");
+        Skip.If(OperatingSystem.IsLinux() && Environment.UserName == "root", "root can list every folder");
+
+        using var missed = new ManualResetEventSlim();
+        watcher.ChangesMissed += (sender, e) => missed.Set();
+        using var created = new ManualResetEventSlim();
+        watcher.Modified += (sender, e) =>
+        {
+            if (e.Name == "after.txt")
+                created.Set();
+        };
+
+        // The folder can't be listed, so its watch fails, as past the inotify limits on Linux: Windows throws, .NET on Linux raises an
+        // error while the watch starts
+        SetListable(testDirectory, false);
+        try
+        {
+            watcher.Track(testDirectory);
+            Assert.Contains(testDirectory, watcher.GetTrackedDirectories(), StringComparer.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            SetListable(testDirectory, true);
+        }
+
+        // The check thread starts the watch, which then reports the changes
+        Assert.True(missed.Wait(TimeSpan.FromSeconds(10)));
+        File.WriteAllText(Path.Combine(testDirectory, "after.txt"), "content");
+        Assert.True(created.Wait(TimeSpan.FromSeconds(10)));
+    }
+
+    private static void SetListable(string directory, bool listable)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(directory);
+            var denyList = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+            var security = info.GetAccessControl();
+            if (listable)
+                security.RemoveAccessRule(denyList);
+            else
+                security.AddAccessRule(denyList);
+            info.SetAccessControl(security);
+        }
+        else
+        {
+            File.SetUnixFileMode(directory, listable ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute : UnixFileMode.None);
+        }
     }
 
     [Fact]

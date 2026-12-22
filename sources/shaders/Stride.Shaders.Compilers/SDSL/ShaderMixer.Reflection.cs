@@ -285,9 +285,6 @@ public partial class ShaderMixer
         if (options.ResourcesRegisterSeparate)
             uavSlot = GetFirstUnorderedAccessSlot(context);
 
-        // Structured buffers given Direct3D's tight layout (named in a marker at the end)
-        var tightStructuredBuffers = new List<string>();
-
         // TODO: do this once at root level and reuse for child mixin
         var samplerStates = new Dictionary<int, Graphics.SamplerStateDescription>();
         foreach (var i in context)
@@ -342,10 +339,7 @@ public partial class ShaderMixer
                     {
                         var layout = options.Direct3DStructuredBufferLayout ? SpirvBuilder.StructuredBufferLayout(tableElement.BaseType) : SpirvBuilder.AlignmentRules.StructuredBuffer;
                         if (layout == SpirvBuilder.AlignmentRules.StructuredBufferTight)
-                        {
                             UseTightLayout(context, tableElement);
-                            tightStructuredBuffers.Add(context.Names[variable.ResultId]);
-                        }
                         LayoutType(context, tableElement.BaseType, TypeModifier.None, layout);
                     }
                 }
@@ -437,10 +431,7 @@ public partial class ShaderMixer
                             var baseType = structuredBufferType.BaseType;
                             var layout = options.Direct3DStructuredBufferLayout ? SpirvBuilder.StructuredBufferLayout(baseType) : SpirvBuilder.AlignmentRules.StructuredBuffer;
                             if (layout == SpirvBuilder.AlignmentRules.StructuredBufferTight)
-                            {
                                 UseTightLayout(context, structuredBufferType);
-                                tightStructuredBuffers.Add(name);
-                            }
                             LayoutType(context, baseType, TypeModifier.None, layout);
                         }
                         // A shader resource view, as Direct3D 12 binds it; Vulkan gives it a descriptor type of its own
@@ -488,7 +479,7 @@ public partial class ShaderMixer
 
                         samplerSlot++;
                     }
-                    else if (variableType is ConstantBufferSymbol)
+                    else if (variableType is ConstantBufferSymbol constantBuffer)
                     {
                         var resolved = effectResourceBinding with
                         {
@@ -510,9 +501,6 @@ public partial class ShaderMixer
                 }
             }
         }
-
-        if (tightStructuredBuffers.Count > 0)
-            context.Add(new OpSourceExtension(SpirvTools.TightStructuredBufferMarker + string.Join(" ", tightStructuredBuffers)));
     }
 
     /// <summary>

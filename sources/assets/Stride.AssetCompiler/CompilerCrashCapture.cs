@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using Stride.Core.Assets;
 using Stride.Core.BuildEngine;
 using Stride.Core.Diagnostics;
@@ -47,10 +46,9 @@ namespace Stride.AssetCompiler
             mode = CrashPolicy.ResolveMode();
             store = new CrashStore(ApplicationName);
 
-            var informational = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            version = string.IsNullOrEmpty(informational) ? "unknown" : informational;
-            // Stride's own CI sets mode=send and wants environment=ci; otherwise use the build-baked value or local.
-            environment = mode == CrashMode.Send ? "ci" : (CrashReportSender.BuildEnvironment ?? "local");
+            version = CrashReportSender.ApplicationVersion();
+            // Stride's own CI sets mode=send and wants environment=ci; otherwise this build's.
+            environment = mode == CrashMode.Send ? "ci" : CrashReportSender.BuildEnvironment;
 
             platform = options.Platform.ToString();
             configuration = options.ProjectConfiguration ?? string.Empty;
@@ -246,14 +244,13 @@ namespace Stride.AssetCompiler
         // still collect them, and a failed send must not lose the report). Mirrors the master's end-of-build send.
         private static void SendRun(CrashRun run, ILogger logger)
         {
-            if (CrashReportSender.IsDisabled)
+            if (!CrashReportSender.HasDestination)
                 return;
-            var dsn = CrashReportSender.ResolveDsn();
             foreach (var crash in run.Read())
             {
                 try
                 {
-                    CrashReportSender.SendAsync(crash, run.ReadSendableDump(crash), dsn).GetAwaiter().GetResult();
+                    CrashReportSender.SendAsync(crash, run.ReadSendableDump(crash)).GetAwaiter().GetResult();
                 }
                 catch (Exception e)
                 {
@@ -361,8 +358,9 @@ namespace Stride.AssetCompiler
         {
             if (mode == CrashMode.Off)
                 return;
-            // Denylist is control-flow only: a cancelled build is not a crash. TaskCanceledException derives from it.
-            if (exception is OperationCanceledException)
+            // A cancelled build is not a crash (TaskCanceledException derives from OperationCanceledException), and neither
+            // is an AssetException: an asset error its compiler reported. One that wraps another exception still is.
+            if (exception is OperationCanceledException or AssetException { InnerException: null })
                 return;
 
             var stepKind = stepKindOverride ?? command?.GetType().Name ?? "UnknownCommand";
@@ -433,6 +431,8 @@ namespace Stride.AssetCompiler
             crash.Application = ApplicationName;
             crash.Version = version;
             crash.Environment = environment;
+            crash.Dsn = CrashReportSender.ResolveDsn(ApplicationName);
+            crash.Distribution = CrashReportSender.BuildDistribution;
             crash.TimestampUtc = DateTime.UtcNow.ToString("o");
             return crash;
         }

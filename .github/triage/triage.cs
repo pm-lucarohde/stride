@@ -8,6 +8,7 @@
 // It reads PRs and issues through the GitHub API, as data: it never checks out or runs PR code.
 // Claude only returns values from fixed lists (labels, missing-info keys, issue numbers it was given);
 // every comment is built here from fixed sentences, so the text of a PR or issue cannot make it post anything else.
+// The one free text, a draft of an upgrade guide section, is posted on its own PR as a code block.
 
 using System.Diagnostics;
 using System.Net;
@@ -79,6 +80,8 @@ try
 }
 finally
 {
+    if (Ai.Usage is { } usage)
+        Run.Log(usage);
     Run.Flush();
 }
 return Run.Failed ? 1 : 0;
@@ -118,6 +121,7 @@ sealed class Triage(GitHub github, Config config)
     const string ConflictLabel = "has-conflicts";
     const string IssueMarker = "<!-- stride-triage:issue -->";
     const string DigestMarker = "<!-- stride-triage:digest -->";
+    const string GuideMarker = "<!-- stride-triage:upgrade-guide -->";
     // In a review of a reviewer bot whose AI review found nothing blocking: its comments are optional, a maintainer reviews next
     const string NothingBlockingMarker = "<!-- stride-review:nothing-blocking -->";
 
@@ -175,25 +179,62 @@ sealed class Triage(GitHub github, Config config)
 
     async Task Labels(Pr pr)
     {
-        var (add, suites, _) = await PlanLabels(pr, suites: true);
+        var (add, suites, _, guideDraft) = await PlanLabels(pr, suites: true);
         await AddLabels(pr.Number, add, $"#{pr.Number} {pr.Title}");
         await AddLabels(pr.Number, suites, $"#{pr.Number} CI suites", startsWorkflows: true);
+        if (guideDraft != null)
+            await AskForGuideSection(pr, [.. add.Where(x => x is "breaking-change" or "behavioral-change")], guideDraft);
+    }
+
+    // A breaking or behavioral change has its section in the upgrade guide (or an upgrade step), written with the change:
+    // the release notes list the sections that cite the PRs of the release. One comment, with Claude's draft as code, so
+    // that its text, which the PR's own text can steer, shows only as a block to copy: no link, mention or markup.
+    async Task AskForGuideSection(Pr pr, List<string> flags, string draft)
+    {
+        if (pr.AuthorIsBot || pr.BotComments.Any(x => x.Body.Contains(GuideMarker, StringComparison.Ordinal)))
+            return;
+        var version = await github.FileText("sources/shared/SharedAssemblyInfo.cs", pr.Base) is { } info
+            && Regex.Match(info, @"const string MajorMinor = ""(\d+\.\d+)""") is { Success: true } m ? m.Groups[1].Value : null;
+        var page = version != null ? $"docs/upgrade/{version}.md" : "the page of its version in docs/upgrade/";
+        var pageLink = version != null ? $"[{page}](https://github.com/{github.Repo}/blob/{pr.Base}/{page})" : page;
+        var what = flags.Contains("breaking-change")
+            ? "existing projects may no longer build or load after this change"
+            : "existing projects may behave differently after this change";
+        var body = new StringBuilder()
+            .AppendLine($"@{pr.Author}, this PR is labeled {string.Join(" and ", flags.Select(x => $"`{x}`"))}: {what}. Such a change gets a section in the upgrade guide, in the same PR: under **Needs your review** in {pageLink}, as a `####` section under the `### <Area>` heading the draft names (add the heading when the page has none), unless an upgrade step makes the change for users (then the step's own section, under **Upgrade steps**). The section says what changed, how a developer notices it, and what to do, and its last line, `Changed by [#{pr.Number}](https://github.com/{github.Repo}/pull/{pr.Number}).`, is how the release notes find it. See [docs/README.md](https://github.com/{github.Repo}/blob/master/docs/README.md).")
+            .AppendLine()
+            .AppendLine("If the label is wrong, say so here and a maintainer removes it.");
+        // Four backticks: the draft's own code blocks can't close the block, and a longer fence in it is cut down
+        var code = Regex.Replace(Truncate(draft.Trim(), 6000), "`{4,}", "```");
+        if (code.Length > 0)
+            body.AppendLine()
+                .AppendLine("A draft to start from, written by Claude from the diff. Check it before you use it:")
+                .AppendLine()
+                .AppendLine("````markdown")
+                .AppendLine(code.Replace("#PR", $"#{pr.Number}").Replace("PR_URL", $"https://github.com/{github.Repo}/pull/{pr.Number}"))
+                .AppendLine("````");
+        body.AppendLine().AppendLine(GuideMarker)
+            .Append("<sub>Posted by the triage workflow when it labels a PR breaking or behavioral and the PR doesn't change docs/upgrade/.</sub>");
+        var text = body.ToString();
+        await Write($"#{pr.Number}: ask for the upgrade guide section\n{string.Join("\n", text.Split('\n').Select(x => "> " + x))}", () => github.Comment(pr.Number, text));
     }
 
     bool HasArea(IEnumerable<string> labels) => labels.Any(x => x.StartsWith("area-", StringComparison.Ordinal));
     bool HasPrType(IEnumerable<string> labels) => labels.Any(x => config.PrTypes.Contains(x) || x == "new-feature");
     bool HasIssueType(IEnumerable<string> labels) => labels.Any(config.IssueTypes.Contains);
 
-    // The labels to add to a PR, the CI suite labels to add when `suites`, and Claude's reason
-    async Task<(List<string> Add, List<string> Suites, string Reason)> PlanLabels(Pr pr, bool suites)
+    // The labels to add to a PR, the CI suite labels to add when `suites`, Claude's reason, and when it adds
+    // breaking-change or behavioral-change to a PR that doesn't change the upgrade guide, Claude's draft of its section
+    async Task<(List<string> Add, List<string> Suites, string Reason, string? GuideDraft)> PlanLabels(Pr pr, bool suites)
     {
         var hasArea = HasArea(pr.Labels);
         var hasType = HasPrType(pr.Labels);
         // Once someone added or removed a suite label, the suites are theirs to pick
         var pickSuites = suites && !pr.Labels.Concat(pr.LabelsRemoved).Any(config.SuiteLabels.Contains);
         if (hasArea && hasType && !pickSuites)
-            return ([], [], "already has an area and a type");
+            return ([], [], "already has an area and a type", null);
         var reason = "";
+        string? guideDraft = null;
         var suiteLabels = new List<string>();
 
         var files = await github.PullRequestFiles(pr.Number);
@@ -214,6 +255,7 @@ sealed class Triage(GitHub github, Config config)
                 .AppendLine("<pr>")
                 .AppendLine($"title: {pr.Title}")
                 .AppendLine($"author: {pr.Author}")
+                .AppendLine($"base branch: {pr.Base}")
                 .AppendLine("description:")
                 .AppendLine(Truncate(pr.Body, 8000))
                 .AppendLine("</pr>")
@@ -234,6 +276,7 @@ sealed class Triage(GitHub github, Config config)
                 ["performance"] = new JsonObject { ["type"] = "boolean" },
                 ["platforms"] = EnumArray(config.Platforms),
                 ["suites"] = EnumArray(config.SuiteLabels),
+                ["upgrade_guide_draft"] = new JsonObject { ["type"] = "string" },
                 ["reason"] = new JsonObject { ["type"] = "string" },
             });
             var aiAreas = Strings(result["areas"]).Where(config.AreaLabels.Contains).Distinct().Take(3).ToList();
@@ -248,13 +291,16 @@ sealed class Triage(GitHub github, Config config)
                 suiteLabels.AddRange(Strings(result["suites"]).Where(config.SuiteLabels.Contains).Distinct());
             reason = (string?)result["reason"] ?? "";
             Run.Log($"#{pr.Number}: Claude: {reason}{Answer(result)}");
+            if (flags.Any(x => x is "breaking-change" or "behavioral-change" && !pr.Labels.Contains(x))
+                && !files.Any(x => x.Path.StartsWith("docs/upgrade/", StringComparison.Ordinal)))
+                guideDraft = (string?)result["upgrade_guide_draft"] ?? "";
         }
 
         var add = new List<string>();
         if (!hasArea) add.AddRange(areas);
         if (!hasType && type != null) add.Add(type);
         add.AddRange(flags.Where(x => !pr.Labels.Contains(x)));
-        return ([.. add.Distinct()], suiteLabels, reason);
+        return ([.. add.Distinct()], suiteLabels, reason, guideDraft);
     }
 
     List<(string Area, double Share)> Areas(List<PrFile> files)
@@ -621,7 +667,7 @@ sealed class Triage(GitHub github, Config config)
             work.Add(("pr", pr.Number, async () =>
             {
                 // No suite labels: each would start a CI run on an old PR
-                var (add, _, reason) = await PlanLabels(pr, suites: false);
+                var (add, _, reason, _) = await PlanLabels(pr, suites: false);
                 return Planned("pr", pr.Number, pr.Title, add, reason);
             }));
         foreach (var issue in (await github.OpenIssues()).Where(x => !x.AuthorIsBot && !x.Labels.Contains("triage-digest") && !(HasArea(x.Labels) && HasIssueType(x.Labels))))
@@ -833,6 +879,42 @@ static class Ai
 
     public static string Missing => Run.NoAi ? "--no-ai" : "no ANTHROPIC_API_KEY and no --claude-cli";
 
+    // Dollars per million input and output tokens, for the estimated cost of the API calls
+    static readonly Dictionary<string, (decimal Input, decimal Output)> Prices = new()
+    {
+        ["claude-opus-5-5"] = (4m, 20m),
+        ["claude-sonnet-5-5"] = (2m, 10m),
+        ["claude-haiku-5-5"] = (0.10m, 0.50m),
+    };
+    static readonly Lock usageLock = new();
+    static int calls;
+    static long inputTokens, outputTokens;
+    static decimal cost;
+    static bool costUnknown;
+
+    // The Claude calls of this run, for the summary; null when there was none
+    public static string? Usage
+    {
+        get
+        {
+            lock (usageLock)
+                return calls == 0 ? null : FormattableString.Invariant(
+                    $"**Claude**: {calls} call(s), {inputTokens} input + {outputTokens} output tokens, {(costUnknown ? "at least" : "estimated")} ${cost:F3}");
+        }
+    }
+
+    static void AddUsage(long input, long output, decimal? callCost)
+    {
+        lock (usageLock)
+        {
+            calls++;
+            inputTokens += input;
+            outputTokens += output;
+            cost += callCost ?? 0;
+            costUnknown |= callCost == null;
+        }
+    }
+
     // One call with a structured output: the answer can only hold the values the schema allows
     public static async Task<JsonNode> Classify(Config config, string prompt, string input, JsonObject properties)
     {
@@ -862,6 +944,8 @@ static class Ai
             },
             Messages = [new() { Role = Role.User, Content = input }],
         });
+        AddUsage(response.Usage.InputTokens, response.Usage.OutputTokens,
+            Prices.TryGetValue(config.Model, out var price) ? (response.Usage.InputTokens * price.Input + response.Usage.OutputTokens * price.Output) / 1_000_000m : null);
         if (response.StopReason != "end_turn")
             throw new InvalidOperationException($"Claude stopped with `{response.StopReason}`.");
         var text = string.Concat(response.Content.Select(x => x.Value).OfType<BetaTextBlock>().Select(x => x.Text));
@@ -885,6 +969,12 @@ static class Ai
         var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         var result = JsonNode.Parse(await output is { Length: > 0 } text ? text : "{}");
+        // The CLI gives the cost of the call itself; it caches its prompts, so most input tokens are cache tokens
+        if (result?["usage"] is JsonNode usage)
+        {
+            var allInput = ((long?)usage["input_tokens"] ?? 0) + ((long?)usage["cache_creation_input_tokens"] ?? 0) + ((long?)usage["cache_read_input_tokens"] ?? 0);
+            AddUsage(allInput, (long?)usage["output_tokens"] ?? 0, (decimal?)result["total_cost_usd"]);
+        }
         if (process.ExitCode != 0 || (bool?)result?["is_error"] == true || result?["structured_output"] is not JsonNode answer)
             throw new InvalidOperationException($"claude failed ({process.ExitCode}): {(string?)result?["subtype"]} {(string?)result?["result"]} {(await error).Trim()}");
         return answer.DeepClone();
@@ -1356,6 +1446,20 @@ sealed class GitHub
         Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues/{number}/labels", new { labels }, startsWorkflows ? suiteHttp : http);
     public Task RemoveLabel(int number, string label) => Rest(HttpMethod.Delete, $"repos/{owner}/{name}/issues/{number}/labels/{Uri.EscapeDataString(label)}");
     public Task Comment(int number, string body) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues/{number}/comments", new { body });
+
+    // The text of a file of the repo on a branch, null when it isn't there
+    public async Task<string?> FileText(string path, string branch)
+    {
+        try
+        {
+            var file = await Rest(HttpMethod.Get, $"repos/{owner}/{name}/contents/{path}?ref={Uri.EscapeDataString(branch)}");
+            return (string?)file?["content"] is { } content ? Encoding.UTF8.GetString(Convert.FromBase64String(content.Replace("\n", ""))) : null;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+    }
     public Task CreateIssue(string title, string body, List<string> labels) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues", new { title, body, labels });
     public Task UpdateIssueBody(int number, string body) => Rest(HttpMethod.Patch, $"repos/{owner}/{name}/issues/{number}", new { body });
 

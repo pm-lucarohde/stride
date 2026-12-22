@@ -224,7 +224,7 @@ int PackSolution()
         exitCode = RunProcess("dotnet", $"pack \"{packTarget}\" --no-build {packProperties}", silent: true, onLine: OnPackLine);
     if (exitCode == 0)
         return 0;
-    Console.WriteLine("  Some output is missing or the restore failed; building + packing instead...");
+    Console.WriteLine("  The restore or the pack without a build failed; building + packing instead...");
     Directory.Delete(packDir, true);
     Directory.CreateDirectory(packDir);
     return RunProcess("dotnet", $"pack \"{packTarget}\" {packProperties}", silent: true, onLine: OnPackLine);
@@ -432,13 +432,15 @@ Console.WriteLine($"Mirrored {generatedStubs.Count} stub package(s) into bin/pac
 // first project on a new number does it too, since a full run is rare. The -devN suffix identifies the owner:
 // any older stamp with the same suffix belongs to this worktree, a fork's (-mystudio-devN) included; its manifest
 // lists exactly what was deployed, so delete those files (their bin/packages mirrors and extracted copies) plus the
-// stamp. Other suffixes untouched. A package in use stays on the stamp, the only list of what to prune, so the next
-// run tries it again.
+// stamp, except a file the current stamp lists too: a package versioned on its own (Stride.CrashReporter) keeps its
+// name across engine versions. Other suffixes untouched. A package in use stays on the stamp, the only list of what to
+// prune, so the next run tries it again.
 if (checkoutSuffix.Length > 0)
 {
     var suffix = checkoutSuffix;
     using (new StampLock())
     {
+        var current = Lines(stampPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var oldStamp in Directory.GetFiles(nugetDevDir, ".devpackages-*"))
         {
             var stampName = Path.GetFileName(oldStamp);
@@ -448,7 +450,7 @@ if (checkoutSuffix.Length > 0)
 
             var removed = 0;
             var inUse = new List<string>();
-            foreach (var pkgName in Lines(oldStamp))
+            foreach (var pkgName in Lines(oldStamp).Where(name => !current.Contains(name)))
             {
                 var left = false;
                 foreach (var dir in new[] { nugetDevDir, binPackagesDir })
@@ -721,19 +723,14 @@ static Dictionary<string, ProjectInfo> BuildProjectMap(string solution, string s
         var csprojPath = Path.GetFullPath(Path.Combine(slnDir, trimmed));
         if (!File.Exists(csprojPath)) continue;
 
-        var content = File.ReadAllText(csprojPath);
+        var project = XDocument.Load(csprojPath);
         var projName = Path.GetFileNameWithoutExtension(csprojPath);
         var projDir = Path.GetDirectoryName(csprojPath)!;
+        string? Property(string name) => project.Descendants().FirstOrDefault(e => e.Name.LocalName == name)?.Value.Trim() is { Length: > 0 } value ? value : null;
 
-        var pkgId = projName;
-        var m = Regex.Match(content, @"<PackageId>([^<]+)</PackageId>");
-        if (m.Success) pkgId = m.Groups[1].Value;
-
-        var asmName = projName;
-        m = Regex.Match(content, @"<AssemblyName>([^<]+)</AssemblyName>");
-        if (m.Success) asmName = m.Groups[1].Value;
-
-        var isGraphicsDependent = Regex.IsMatch(content, @"<StrideGraphicsApiDependent\s*>true</StrideGraphicsApiDependent>");
+        var pkgId = Property("PackageId") ?? projName;
+        var asmName = Property("AssemblyName") ?? projName;
+        var isGraphicsDependent = string.Equals(Property("StrideGraphicsApiDependent"), "true", StringComparison.OrdinalIgnoreCase);
 
         var info = new ProjectInfo(projDir, asmName, isGraphicsDependent, csprojPath, pkgId);
 

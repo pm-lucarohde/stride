@@ -124,7 +124,6 @@ namespace Stride.Graphics
         internal FenceHelper FrameFence;
         internal FenceHelper CommandListFence;
         internal FenceHelper CopyFence;
-        internal ulong LastGPUSyncCopyFenceToCommandFence;
 
         internal HeapPool DescriptorPools;
         internal const uint MaxDescriptorSetCount = 256;
@@ -252,10 +251,10 @@ namespace Stride.Graphics
             if (serializeImageCreation)
             {
                 lock (imageCreationLock)
-                    return NativeDeviceApi.vkCreateImage(NativeDevice, createInfo, allocator: null, out image);
+                    return NativeDeviceApi.vkCreateImage(createInfo, allocator: null, out image);
             }
 
-            return NativeDeviceApi.vkCreateImage(NativeDevice, createInfo, allocator: null, out image);
+            return NativeDeviceApi.vkCreateImage(createInfo, allocator: null, out image);
         }
 
         /// <summary>
@@ -263,6 +262,12 @@ namespace Stride.Graphics
         ///   exclusive full screen instead of leaving it to the driver (Windows only).
         /// </summary>
         internal bool HasFullScreenExclusiveSupport { get; private set; }
+
+        /// <summary>
+        ///   Whether VK_KHR_swapchain_mutable_format is enabled, which lets the swapchain images be viewed
+        ///   in the sRGB or UNORM twin of their format.
+        /// </summary>
+        internal bool HasSwapchainMutableFormatSupport { get; private set; }
 
 #if STRIDE_PLATFORM_ANDROID
         // True when VK_ANDROID_external_memory_android_hardware_buffer + dependencies were enabled.
@@ -273,44 +278,6 @@ namespace Stride.Graphics
         // True when VK_EXT_metal_objects was enabled — lets us import CVPixelBuffer IOSurfaces as VkImage.
         internal bool HasMetalObjectsSupport { get; private set; }
 #endif
-
-        /// <summary>
-        /// Whether <c>scalarBlockLayout</c> is enabled: needed by shaders whose structured buffers use Direct3D's tight layout
-        /// (the shader compiler marks them, see <see cref="TightStructuredBuffers"/>).
-        /// </summary>
-        internal bool SupportsScalarBlockLayout { get; private set; }
-
-        /// <summary>
-        /// The text of the <c>OpSourceExtension</c> the shader compiler writes in a module whose structured buffers use Direct3D's tight
-        /// layout, followed by their names (same text as <c>SpirvTools.TightStructuredBufferMarker</c>).
-        /// </summary>
-        internal const string TightStructuredBufferMarker = "Stride.TightStructuredBuffers:";
-
-        /// <summary>
-        /// The structured buffers of a SPIR-V module that use Direct3D's tight layout, or null.
-        /// </summary>
-        internal static string TightStructuredBuffers(ReadOnlySpan<byte> spirv)
-        {
-            const int opSourceExtension = 4, opFunction = 54;
-            var words = MemoryMarshal.Cast<byte, uint>(spirv);
-            for (var i = 5; i < words.Length;)
-            {
-                var op = words[i] & 0xFFFF;
-                var wordCount = (int)(words[i] >> 16);
-                if (wordCount == 0 || op == opFunction || i + wordCount > words.Length)
-                    break;
-                if (op == opSourceExtension)
-                {
-                    var text = MemoryMarshal.AsBytes(words.Slice(i + 1, wordCount - 1));
-                    var length = text.IndexOf((byte)0);
-                    var extension = System.Text.Encoding.UTF8.GetString(length >= 0 ? text[..length] : text);
-                    if (extension.StartsWith(TightStructuredBufferMarker, StringComparison.Ordinal))
-                        return extension[TightStructuredBufferMarker.Length..].Trim();
-                }
-                i += wordCount;
-            }
-            return null;
-        }
 
         /// <summary>A capability that a SPIR-V module declares but whose device feature is off, or null.</summary>
         internal string MissingShaderCapability(ReadOnlySpan<byte> spirv)
@@ -402,11 +369,13 @@ namespace Stride.Graphics
         /// </summary>
         public unsafe void End()
         {
+            ulong frameFenceValue;
             lock (QueueLock)
             {
                 // Add a dependency between command list fence and frame fence
-                var waitInfo = SemaphoreSubmit(CommandListFence.Semaphore, CommandListFence.NextFenceValue);
-                var signalInfo = SemaphoreSubmit(FrameFence.Semaphore, FrameFence.NextFenceValue++);
+                frameFenceValue = FrameFence.NextFenceValue;
+                var waitInfo = SemaphoreSubmit(CommandListFence.Semaphore, CommandListFence.LastSignaledValue);
+                var signalInfo = SemaphoreSubmit(FrameFence.Semaphore, frameFenceValue);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
@@ -417,12 +386,13 @@ namespace Stride.Graphics
                 };
 
                 CheckResult(NativeDeviceApi.vkQueueSubmit2(NativeCommandQueue, 1, &submitInfo, VkFence.Null));
+                FrameFence.MarkSignaled(frameFenceValue);
             }
 
             // Throttle CPU ahead of GPU so the deferred-release queue stays bounded.
-            if (FrameFence.NextFenceValue > (ulong)MaxFramesInFlight)
+            if (frameFenceValue >= (ulong)MaxFramesInFlight)
             {
-                FrameFence.WaitForFenceCPUInternal(FrameFence.NextFenceValue - (ulong)MaxFramesInFlight);
+                FrameFence.WaitForFenceCPUInternal(frameFenceValue + 1 - (ulong)MaxFramesInFlight);
                 nativeResourceCollector.Release();
                 graphicsResourceLinkCollector.Release();
                 ReleaseRemovedBindlessIndices(FrameFence.LastCompletedFence);
@@ -487,47 +457,36 @@ namespace Stride.Graphics
             var commandBufferInfos = stackalloc VkCommandBufferSubmitInfo[count * 2];
             var commandBufferCount = 0;
 
-            ulong nextCommandListFenceValue;
+            ulong commandListFenceValue;
             lock (QueueLock)
             {
-                var commandListFenceValue = CommandListFence.NextFenceValue++;
-                nextCommandListFenceValue = commandListFenceValue + 1;
+                // No GPU wait on the command list or copy semaphores: the copies go to this same queue (ExecuteAndWaitCopyQueueGPU),
+                // and pipeline barriers order the commands of a queue across its submissions, so the barriers that end the copies
+                // and those of the command lists cover what earlier submissions wrote. A wait on a value this queue signals drains the GPU.
+                commandListFenceValue = CommandListFence.NextFenceValue;
 
                 for (int i = 0; i < count; i++)
                 {
-                    if (CorrectAssumedLayouts(commandLists[i].RecordedTransitions, nextCommandListFenceValue) is { } correction)
+                    if (CorrectAssumedLayouts(commandLists[i].RecordedTransitions, commandListFenceValue) is { } correction)
                         commandBufferInfos[commandBufferCount++] = CommandBufferSubmit(correction);
                     commandBufferInfos[commandBufferCount++] = CommandBufferSubmit(commandLists[i].NativeCommandBuffer);
                 }
 
-                // Make sure all copies are done as well
-                var copyFenceValue = CopyFence.NextFenceValue;
-
-                var waitInfos = stackalloc VkSemaphoreSubmitInfo[]
-                {
-                    SemaphoreSubmit(CommandListFence.Semaphore, commandListFenceValue),
-                    SemaphoreSubmit(CopyFence.Semaphore, copyFenceValue),
-                };
-
-                // Do we need to wait for CopyFence?
-                var waitSemaphoreCount = copyFenceValue > LastGPUSyncCopyFenceToCommandFence ? 2 : 1;
-                // Remember that we waited
-                LastGPUSyncCopyFenceToCommandFence = copyFenceValue;
-
                 // Submit commands
-                var signalInfo = SemaphoreSubmit(CommandListFence.Semaphore, nextCommandListFenceValue);
+                var signalInfo = SemaphoreSubmit(CommandListFence.Semaphore, commandListFenceValue);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
                     commandBufferInfoCount = (uint)commandBufferCount,
                     pCommandBufferInfos = commandBufferInfos,
-                    waitSemaphoreInfoCount = (uint)waitSemaphoreCount,
-                    pWaitSemaphoreInfos = &waitInfos[0],
                     signalSemaphoreInfoCount = 1,
                     pSignalSemaphoreInfos = &signalInfo,
                 };
 
                 CheckResult(NativeDeviceApi.vkQueueSubmit2(NativeCommandQueue, 1, &submitInfo, VkFence.Null));
+                var syncPoint = CommandListFence.MarkSignaled(commandListFenceValue);
+                for (int i = 0; i < count; i++)
+                    SetWriteSyncPoints(commandLists[i], syncPoint);
 
                 if (IsDebugMode)
                 {
@@ -539,7 +498,7 @@ namespace Stride.Graphics
             // Collect resources
             for (int i = 0; i < count; i++)
             {
-                RecycleCommandListResources(commandLists[i], nextCommandListFenceValue);
+                RecycleCommandListResources(commandLists[i], commandListFenceValue);
             }
 
             nativeResourceCollector.Release();
@@ -562,6 +521,22 @@ namespace Stride.Graphics
                 throw new OutOfMemoryException($"Vulkan call {call} returned {vkResult}");
 
             throw new InvalidOperationException($"Vulkan call {call} returned {vkResult}");
+        }
+
+        /// <summary>
+        ///   Finds the first memory type allowed by <paramref name="memoryTypeBits"/> that has all the <paramref name="properties"/>.
+        /// </summary>
+        /// <exception cref="NotSupportedException">No memory type of the device matches.</exception>
+        internal uint FindMemoryTypeIndex(uint memoryTypeBits, VkMemoryPropertyFlags properties)
+        {
+            NativeInstanceApi.vkGetPhysicalDeviceMemoryProperties(NativePhysicalDevice, out var memoryProperties);
+            for (int i = 0; i < memoryProperties.memoryTypeCount; i++)
+            {
+                if ((memoryTypeBits & (1u << i)) != 0 && (memoryProperties.memoryTypes[i].propertyFlags & properties) == properties)
+                    return (uint)i;
+            }
+
+            throw new NotSupportedException($"No Vulkan memory type of the device has the properties {properties} (allowed types: 0x{memoryTypeBits:X}).");
         }
 
         /// <summary>
@@ -604,6 +579,8 @@ namespace Stride.Graphics
 
             if (PipelineBarriers.UseLegacyBarriers)
                 Log.Info("Vulkan: Android emulator driver (gfxstream), barriers are recorded with vkCmdPipelineBarrier (its vkCmdPipelineBarrier2 leaves emulated ETC2 / ASTC textures compressed)");
+            if (VulkanDriver.IsGfxstream)
+                Log.Info("Vulkan: Android emulator driver (gfxstream), no GPU markers or resource names (its vkSetDebugUtilsObjectNameEXT crashes)");
 
             NativeInstanceApi.vkGetPhysicalDeviceProperties(NativePhysicalDevice, out var physicalDeviceProperties);
             ConstantBufferDataPlacementAlignment = (int)physicalDeviceProperties.limits.minUniformBufferOffsetAlignment;
@@ -685,6 +662,8 @@ namespace Stride.Graphics
                 VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
                 // Exclusive full screen controlled by the swapchain (Windows)
                 VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME,
+                // Views of the swapchain images in their sRGB or UNORM twin format
+                VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME,
 #if STRIDE_PLATFORM_IOS || STRIDE_PLATFORM_MACOS
                 // IOSurface-backed VkImage import (zero-copy CVPixelBuffer upload on Apple platforms).
                 VK_EXT_METAL_OBJECTS_EXTENSION_NAME,
@@ -764,10 +743,17 @@ namespace Stride.Graphics
             if (HasFullScreenExclusiveSupport)
                 desiredExtensionProperties.Add(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
 
+            HasSwapchainMutableFormatSupport = availableExtensionProperties.Contains(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME);
+            if (HasSwapchainMutableFormatSupport)
+                desiredExtensionProperties.Add(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME);
+
             // Profiling labels travel through VK_EXT_debug_utils (instance-level, enabled at factory init).
             // Replaces the deprecated VK_EXT_debug_marker which required a separate device extension and
             // a VK_EXT_debug_report dependency to satisfy validation.
-            IsProfilingSupported = IsDebugMode && GraphicsAdapterFactory.GetInstance(IsDebugMode).HasDebugUtilsSupport;
+            IsProfilingSupported = (IsDebugMode || deviceCreationFlags.HasFlag(DeviceCreationFlags.GpuMarkers))
+                && GraphicsAdapterFactory.GetInstance(IsDebugMode).HasDebugUtilsSupport
+                // gfxstream (Android emulator) advertises VK_EXT_debug_utils, but its vkSetDebugUtilsObjectNameEXT crashes
+                && !VulkanDriver.IsGfxstream;
 
             // Bindless tables are created on first use; the features they need are enabled wherever the GPU has them all
             GpuBindless = GraphicsDeviceFeatures.GetVulkanBindlessSupport(GraphicsDeviceFeatures.QueryDescriptorIndexingSupport(NativeInstanceApi, NativePhysicalDevice));
@@ -838,8 +824,8 @@ namespace Stride.Graphics
                 uniformBufferStandardLayout = VkBool32.True,
                 // FP16 in shaders (SPIR-V Float16 capability) — required by some HLSL→SPIR-V output.
                 shaderFloat16 = supportedVulkan12Features.shaderFloat16,
-                // Structured buffers in Direct3D's tight layout (float3 elements...): see SupportsScalarBlockLayout
-                scalarBlockLayout = supportedVulkan12Features.scalarBlockLayout,
+                // Buffers in Direct3D's layout: HLSL packing in cbuffers, the tight layout in structured buffers (GraphicsAdapter checks it)
+                scalarBlockLayout = VkBool32.True,
                 bufferDeviceAddress = HasAccelerationStructures,
                 runtimeDescriptorArray = enableBindless,
                 descriptorBindingPartiallyBound = enableBindless,
@@ -850,7 +836,6 @@ namespace Stride.Graphics
                 shaderSampledImageArrayNonUniformIndexing = enableNonUniformIndexing,
                 shaderStorageBufferArrayNonUniformIndexing = enableNonUniformIndexing,
             };
-            SupportsScalarBlockLayout = supportedVulkan12Features.scalarBlockLayout;
             var enabledVulkan11Features = new VkPhysicalDeviceVulkan11Features
             {
                 sType = VkStructureType.PhysicalDeviceVulkan11Features,
@@ -935,7 +920,9 @@ namespace Stride.Graphics
                 pEnabledFeatures = &enabledFeature,
             };
 
-            CheckResult(NativeInstanceApi.vkCreateDevice(NativePhysicalDevice, in deviceCreateInfo, null, out nativeDevice));
+            CheckResult(GraphicsAdapterFactory.GetInstance(IsDebugMode).CreationHook is { } creationHook
+                ? creationHook.CreateDevice(NativeInstance, NativePhysicalDevice, &deviceCreateInfo, out nativeDevice)
+                : NativeInstanceApi.vkCreateDevice(NativePhysicalDevice, in deviceCreateInfo, null, out nativeDevice));
             EnabledFeatures = enabledFeature;
 
             // A barrier may not name the stage of a feature that is not enabled
@@ -950,9 +937,9 @@ namespace Stride.Graphics
             nativeDeviceApi = new VkDeviceApi(NativeInstanceApi, in nativeDevice);
 
             var pipelineCacheCreateInfo = new VkPipelineCacheCreateInfo { sType = VkStructureType.PipelineCacheCreateInfo };
-            CheckResult(NativeDeviceApi.vkCreatePipelineCache(nativeDevice, &pipelineCacheCreateInfo, null, out NativePipelineCache));
+            CheckResult(NativeDeviceApi.vkCreatePipelineCache(&pipelineCacheCreateInfo, null, out NativePipelineCache));
 
-            NativeDeviceApi.vkGetDeviceQueue(nativeDevice, 0, 0, out NativeCommandQueue);
+            NativeDeviceApi.vkGetDeviceQueue(0, 0, out NativeCommandQueue);
 
             NativeCopyCommandPools = new(() => new CommandBufferPool(this, false), true);
             layoutCorrectionCommandBuffers = new CommandBufferPool(this, false);
@@ -963,7 +950,6 @@ namespace Stride.Graphics
             FrameFence = new(this);
             CopyFence = new(this);
             CommandListFence = new(this);
-            CommandListFence.NextFenceValue = 0; // start at 0 for command list (we wait for previous command list signal and 0 is already set by default)
 
             nativeResourceCollector = new NativeResourceCollector(this);
             graphicsResourceLinkCollector = new GraphicsResourceLinkCollector(this);
@@ -1048,11 +1034,8 @@ namespace Stride.Graphics
                         flags = VkBufferCreateFlags.None,
                         usage = VkBufferUsageFlags.TransferSrc,
                     };
-                    CheckResult(NativeDeviceApi.vkCreateBuffer(NativeDevice, &bufferCreateInfo, null, out nativeUploadBuffer));
-                    AllocateMemory(VkMemoryPropertyFlags.HostVisible | VkMemoryPropertyFlags.HostCoherent);
-
-                    fixed (IntPtr* nativeUploadBufferStartPtr = &nativeUploadBufferStart)
-                        NativeDeviceApi.vkMapMemory(NativeDevice, nativeUploadBufferMemory, 0, (ulong)nativeUploadBufferSize, VkMemoryMapFlags.None, (void**)nativeUploadBufferStartPtr);
+                    CheckResult(NativeDeviceApi.vkCreateBuffer(&bufferCreateInfo, null, out nativeUploadBuffer));
+                    AllocateAndMapUploadBufferMemory();
                     nativeUploadBufferOffset = 0;
                     nativeUploadBufferLease = new UploadBufferLease { Buffer = nativeUploadBuffer, Memory = nativeUploadBufferMemory };
                 }
@@ -1095,20 +1078,34 @@ namespace Stride.Graphics
 
         private unsafe void CollectUploadBuffer(UploadBufferLease lease)
         {
-            NativeDeviceApi.vkUnmapMemory(NativeDevice, lease.Memory);
+            NativeDeviceApi.vkUnmapMemory(lease.Memory);
             Collect(lease.Buffer);
             Collect(lease.Memory);
         }
 
-        internal unsafe ulong ExecuteAndWaitCopyQueueGPU(VkCommandBuffer commandBuffer)
+        /// <summary>
+        ///   Ends the copy command buffer that writes a Graphics Resource, submits it, and signals the copy semaphore after it.
+        /// </summary>
+        /// <param name="commandBuffer">The copy command buffer, still recording.</param>
+        /// <param name="resource">The Graphics Resource the copy writes. Its CPU access waits for the copy.</param>
+        /// <returns>The sync point of the copy.</returns>
+        /// <remarks>
+        ///   The command buffer ends with a barrier that makes its writes, layout transitions included, visible to every
+        ///   later command of the queue: the submissions don't wait for the copies.
+        /// </remarks>
+        internal unsafe GpuSyncPoint ExecuteAndWaitCopyQueueGPU(VkCommandBuffer commandBuffer, GraphicsResource resource)
         {
+            PipelineBarriers.Record(NativeDeviceApi, commandBuffer, memoryBarriers: [
+                PipelineBarriers.MemoryBarrier(VkPipelineStageFlags.AllCommands, VkAccessFlags.MemoryWrite,
+                                               VkPipelineStageFlags.AllCommands, VkAccessFlags.MemoryRead | VkAccessFlags.MemoryWrite)]);
+            CheckResult(NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
+
             lock (QueueLock)
             {
-                var copyFenceValue = CopyFence.NextFenceValue++;
-                var nextCopyFenceValue = copyFenceValue + 1;
+                var copyFenceValue = CopyFence.NextFenceValue;
 
                 var commandBufferInfo = CommandBufferSubmit(commandBuffer);
-                var signalInfo = SemaphoreSubmit(CopyFence.Semaphore, nextCopyFenceValue);
+                var signalInfo = SemaphoreSubmit(CopyFence.Semaphore, copyFenceValue);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
@@ -1119,53 +1116,41 @@ namespace Stride.Graphics
                 };
 
                 CheckResult(NativeDeviceApi.vkQueueSubmit2(NativeCommandQueue, 1, &submitInfo, VkFence.Null));
-
-                return nextCopyFenceValue;
+                var syncPoint = CopyFence.MarkSignaled(copyFenceValue);
+                resource.WriteSyncPoint = syncPoint;
+                return syncPoint;
             }
         }
 
-        protected unsafe void AllocateMemory(VkMemoryPropertyFlags memoryProperties)
+        private unsafe void AllocateAndMapUploadBufferMemory()
         {
-            NativeDeviceApi.vkGetBufferMemoryRequirements(nativeDevice, nativeUploadBuffer, out var memoryRequirements);
-
-            if (memoryRequirements.size == 0)
-                return;
+            NativeDeviceApi.vkGetBufferMemoryRequirements(nativeUploadBuffer, out var memoryRequirements);
 
             var allocateInfo = new VkMemoryAllocateInfo
             {
                 sType = VkStructureType.MemoryAllocateInfo,
                 allocationSize = memoryRequirements.size,
+                // Vulkan guarantees that a buffer can take host-visible, coherent memory
+                memoryTypeIndex = FindMemoryTypeIndex(memoryRequirements.memoryTypeBits, VkMemoryPropertyFlags.HostVisible | VkMemoryPropertyFlags.HostCoherent),
             };
 
-            NativeInstanceApi.vkGetPhysicalDeviceMemoryProperties(NativePhysicalDevice, out var physicalDeviceMemoryProperties);
-            var typeBits = memoryRequirements.memoryTypeBits;
-            for (uint i = 0; i < physicalDeviceMemoryProperties.memoryTypeCount; i++)
-            {
-                if ((typeBits & 1) == 1)
-                {
-                    // Type is available, does it match user properties?
-                    var memoryType = *(&physicalDeviceMemoryProperties.memoryTypes[0] + i);
-                    if ((memoryType.propertyFlags & memoryProperties) == memoryProperties)
-                    {
-                        allocateInfo.memoryTypeIndex = i;
-                        break;
-                    }
-                }
-                typeBits >>= 1;
-            }
-
-            var result = NativeDeviceApi.vkAllocateMemory(NativeDevice, &allocateInfo, null, out nativeUploadBufferMemory);
+            var result = NativeDeviceApi.vkAllocateMemory(&allocateInfo, null, out nativeUploadBufferMemory);
             if (result == VkResult.Success)
             {
-                result = NativeDeviceApi.vkBindBufferMemory(NativeDevice, nativeUploadBuffer, nativeUploadBufferMemory, 0);
+                result = NativeDeviceApi.vkBindBufferMemory(nativeUploadBuffer, nativeUploadBufferMemory, 0);
+                if (result == VkResult.Success)
+                {
+                    fixed (IntPtr* nativeUploadBufferStartPtr = &nativeUploadBufferStart)
+                        result = NativeDeviceApi.vkMapMemory(nativeUploadBufferMemory, 0, (ulong)nativeUploadBufferSize, VkMemoryMapFlags.None, (void**)nativeUploadBufferStartPtr);
+                }
                 if (result != VkResult.Success)
-                    NativeDeviceApi.vkFreeMemory(NativeDevice, nativeUploadBufferMemory, null);
+                    NativeDeviceApi.vkFreeMemory(nativeUploadBufferMemory, null);
             }
 
             if (result != VkResult.Success)
             {
                 // The next upload creates a new buffer
-                NativeDeviceApi.vkDestroyBuffer(NativeDevice, nativeUploadBuffer, null);
+                NativeDeviceApi.vkDestroyBuffer(nativeUploadBuffer, null);
                 nativeUploadBuffer = VkBuffer.Null;
                 nativeUploadBufferMemory = VkDeviceMemory.Null;
                 nativeUploadBufferLease = null;
@@ -1238,7 +1223,7 @@ namespace Stride.Graphics
         /// </summary>
         internal void WaitIdle()
         {
-            var result = NativeDeviceApi.vkDeviceWaitIdle(nativeDevice);
+            var result = NativeDeviceApi.vkDeviceWaitIdle();
             if (result == VkResult.ErrorDeviceLost)
                 deviceLost = true;
             else
@@ -1266,7 +1251,7 @@ namespace Stride.Graphics
             // Mark upload buffer for destruction
             if (nativeUploadBuffer != VkBuffer.Null)
             {
-                NativeDeviceApi.vkUnmapMemory(NativeDevice, nativeUploadBufferMemory);
+                NativeDeviceApi.vkUnmapMemory(nativeUploadBufferMemory);
                 nativeResourceCollector.Add(FrameFence.LastCompletedFence, nativeUploadBuffer);
                 nativeResourceCollector.Add(FrameFence.LastCompletedFence, nativeUploadBufferMemory);
 
@@ -1293,11 +1278,11 @@ namespace Stride.Graphics
 
             if (NativePipelineCache != VkPipelineCache.Null)
             {
-                NativeDeviceApi.vkDestroyPipelineCache(nativeDevice, NativePipelineCache, null);
+                NativeDeviceApi.vkDestroyPipelineCache(NativePipelineCache, null);
                 NativePipelineCache = VkPipelineCache.Null;
             }
 
-            NativeDeviceApi.vkDestroyDevice(nativeDevice, null);
+            NativeDeviceApi.vkDestroyDevice(null);
         }
 
         partial void MergePipelineCachePlatform(ReadOnlySpan<byte> driverData, ref bool merged)
@@ -1321,12 +1306,12 @@ namespace Stride.Graphics
                         initialDataSize = (nuint)driverData.Length,
                         pInitialData = dataPointer,
                     };
-                    if (NativeDeviceApi.vkCreatePipelineCache(NativeDevice, &createInfo, null, out var earlierRun) != VkResult.Success)
+                    if (NativeDeviceApi.vkCreatePipelineCache(&createInfo, null, out var earlierRun) != VkResult.Success)
                         return;
 
                     // The caller holds the lock pipelines are built under, which vkMergePipelineCaches requires of dstCache
-                    merged = NativeDeviceApi.vkMergePipelineCaches(NativeDevice, NativePipelineCache, 1, &earlierRun) == VkResult.Success;
-                    NativeDeviceApi.vkDestroyPipelineCache(NativeDevice, earlierRun, null);
+                    merged = NativeDeviceApi.vkMergePipelineCaches(NativePipelineCache, 1, &earlierRun) == VkResult.Success;
+                    NativeDeviceApi.vkDestroyPipelineCache(earlierRun, null);
                 }
             }
         }
@@ -1354,24 +1339,28 @@ namespace Stride.Graphics
             unsafe
             {
                 // The caller holds the lock pipelines are built under, so the size holds between the two calls
-                ulong size = 0;
-                if (NativeDeviceApi.vkGetPipelineCacheData(NativeDevice, NativePipelineCache, &size, null) != VkResult.Success || size == 0)
+                nuint size = 0;
+                if (NativeDeviceApi.vkGetPipelineCacheData(NativePipelineCache, &size, null) != VkResult.Success || size == 0)
                     return;
 
                 var data = new byte[size];
                 fixed (byte* dataPointer = data)
                 {
-                    if (NativeDeviceApi.vkGetPipelineCacheData(NativeDevice, NativePipelineCache, &size, dataPointer) != VkResult.Success)
+                    if (NativeDeviceApi.vkGetPipelineCacheData(NativePipelineCache, &size, dataPointer) != VkResult.Success)
                         return;
                 }
 
-                if (size < (ulong)data.Length)
+                if (size < (nuint)data.Length)
                     Array.Resize(ref data, (int)size);
                 driverData = data;
             }
         }
 
-        internal unsafe ulong ExecuteCommandListInternal(CompiledCommandList commandList)
+        /// <summary>
+        ///   Executes a Compiled Command List.
+        /// </summary>
+        /// <returns>The sync point of the execution of the Command List.</returns>
+        internal unsafe GpuSyncPoint ExecuteCommandListInternal(CompiledCommandList commandList)
         {
             //if (nativeUploadBuffer != VkBuffer.Null)
             //{
@@ -1382,53 +1371,59 @@ namespace Stride.Graphics
             //    nativeUploadBufferMemory = VkDeviceMemory.Null;
             //}
 
-            ulong nextCommandListFenceValue;
+            ulong commandListFenceValue;
+            GpuSyncPoint syncPoint;
             lock (QueueLock)
             {
-                var commandListFenceValue = CommandListFence.NextFenceValue++;
-                nextCommandListFenceValue = commandListFenceValue + 1;
-                // Make sure all copies are done as well
-                var copyFenceValue = CopyFence.NextFenceValue;
-
-                var waitInfos = stackalloc VkSemaphoreSubmitInfo[]
-                {
-                    SemaphoreSubmit(CommandListFence.Semaphore, commandListFenceValue),
-                    SemaphoreSubmit(CopyFence.Semaphore, copyFenceValue),
-                };
-
-                // Do we need to wait for CopyFence?
-                var waitSemaphoreCount = copyFenceValue > LastGPUSyncCopyFenceToCommandFence ? 2 : 1;
-                // Remember that we waited
-                LastGPUSyncCopyFenceToCommandFence = copyFenceValue;
+                // No GPU wait on our own semaphores, as in ExecuteCommandLists
+                commandListFenceValue = CommandListFence.NextFenceValue;
 
                 // Submit commands, after the barriers that bring what it assumed into place
                 var commandBufferInfos = stackalloc VkCommandBufferSubmitInfo[2];
                 var commandBufferCount = 0;
-                if (CorrectAssumedLayouts(commandList.RecordedTransitions, nextCommandListFenceValue) is { } correction)
+                if (CorrectAssumedLayouts(commandList.RecordedTransitions, commandListFenceValue) is { } correction)
                     commandBufferInfos[commandBufferCount++] = CommandBufferSubmit(correction);
                 commandBufferInfos[commandBufferCount++] = CommandBufferSubmit(commandList.NativeCommandBuffer);
-                var signalInfo = SemaphoreSubmit(CommandListFence.Semaphore, nextCommandListFenceValue);
+                var signalInfo = SemaphoreSubmit(CommandListFence.Semaphore, commandListFenceValue);
                 var submitInfo = new VkSubmitInfo2
                 {
                     sType = VkStructureType.SubmitInfo2,
                     commandBufferInfoCount = (uint)commandBufferCount,
                     pCommandBufferInfos = commandBufferInfos,
-                    waitSemaphoreInfoCount = (uint)waitSemaphoreCount,
-                    pWaitSemaphoreInfos = &waitInfos[0],
                     signalSemaphoreInfoCount = 1,
                     pSignalSemaphoreInfos = &signalInfo,
                 };
 
                 CheckResult(NativeDeviceApi.vkQueueSubmit2(NativeCommandQueue, 1, &submitInfo, VkFence.Null));
+                syncPoint = CommandListFence.MarkSignaled(commandListFenceValue);
+                SetWriteSyncPoints(commandList, syncPoint);
 
                 if (IsDebugMode)
                     DebugAggregateLocalCounters(commandList.Builder.DebugScopeExtractLocalCounters());
             }
 
             // Collect resources
-            RecycleCommandListResources(commandList, nextCommandListFenceValue);
+            RecycleCommandListResources(commandList, commandListFenceValue);
 
-            return nextCommandListFenceValue;
+            return syncPoint;
+        }
+
+        /// <summary>
+        ///   Gives the staging Graphics Resources and the Query Pools a Command List writes the sync point of its submission.
+        ///   Called under <see cref="QueueLock"/>, so they always keep the sync point of their last submitted write.
+        /// </summary>
+        private static void SetWriteSyncPoints(CompiledCommandList commandList, GpuSyncPoint syncPoint)
+        {
+            foreach (var stagingResource in commandList.StagingResources)
+            {
+                stagingResource.WriteSyncPoint = syncPoint;
+            }
+
+            foreach (var queryPool in commandList.QueryPools)
+            {
+                queryPool.WriteSyncPoint = syncPoint;
+                queryPool.UpdatingCommandList = null;
+            }
         }
 
         /// <summary>
@@ -1462,21 +1457,9 @@ namespace Stride.Graphics
 
         private void RecycleCommandListResources(CompiledCommandList commandList, ulong commandListFenceValue)
         {
-            // Set fence on staging textures
-            foreach (var stagingResource in commandList.StagingResources)
-            {
-                stagingResource.CommandListFenceValue = commandListFenceValue;
-            }
-
             StagingResourceLists.Release(commandList.StagingResources);
             commandList.StagingResources.Clear();
 
-            // Query pools can be read back once this submission has run
-            foreach (var queryPool in commandList.QueryPools)
-            {
-                queryPool.CommandListFenceValue = commandListFenceValue;
-                queryPool.UpdatingCommandList = null;
-            }
             commandList.QueryPools.Clear();
             QueryPoolLists.Release(commandList.QueryPools);
 
@@ -1549,25 +1532,65 @@ namespace Stride.Graphics
             }
         }
 
-        internal unsafe struct FenceHelper : IDisposable
+        /// <summary>
+        ///   A timeline semaphore whose values are signaled in order, each by one queue submission.
+        /// </summary>
+        /// <remarks>
+        ///   A submission signals <see cref="NextFenceValue"/>, then calls <see cref="MarkSignaled"/>, under <see cref="QueueLock"/>.
+        /// </remarks>
+        internal sealed unsafe class FenceHelper : IDisposable
         {
-            private GraphicsDevice graphicsDevice;
-            public VkSemaphore Semaphore;
-            public ulong NextFenceValue = 1;
-            public ulong LastCompletedFence;
+            private readonly GraphicsDevice graphicsDevice;
+            public readonly VkSemaphore Semaphore;
+
+            private ulong nextFenceValue = 1;
+            private ulong lastSignaledValue;
+            private ulong lastCompletedFence;
 
             public FenceHelper(GraphicsDevice graphicsDevice)
             {
                 this.graphicsDevice = graphicsDevice;
                 var timelineInfo = new VkSemaphoreTypeCreateInfo { sType = VkStructureType.SemaphoreTypeCreateInfo, semaphoreType = VkSemaphoreType.Timeline };
                 var createInfo = new VkSemaphoreCreateInfo { sType = VkStructureType.SemaphoreCreateInfo, pNext = &timelineInfo };
-                graphicsDevice.CheckResult(graphicsDevice.NativeDeviceApi.vkCreateSemaphore(graphicsDevice.NativeDevice, &createInfo, null, out Semaphore));
+                graphicsDevice.CheckResult(graphicsDevice.NativeDeviceApi.vkCreateSemaphore(&createInfo, null, out Semaphore));
+            }
+
+            /// <summary>
+            ///   Gets the value the next submission signals.
+            /// </summary>
+            public ulong NextFenceValue => Volatile.Read(ref nextFenceValue);
+
+            /// <summary>
+            ///   Gets the last value a submission signals, or 0 if none does.
+            /// </summary>
+            public ulong LastSignaledValue => Volatile.Read(ref lastSignaledValue);
+
+            /// <summary>
+            ///   Gets the last value known to be completed by the GPU.
+            /// </summary>
+            public ulong LastCompletedFence => Volatile.Read(ref lastCompletedFence);
+
+            /// <summary>
+            ///   Gets the sync point of the last signal: once it is completed, all the work signaled on this semaphore is.
+            /// </summary>
+            public GpuSyncPoint LastSignaled => new(this, LastSignaledValue);
+
+            /// <summary>
+            ///   Records that a submission signals <paramref name="fenceValue"/>, which must be <see cref="NextFenceValue"/>.
+            /// </summary>
+            /// <returns>The sync point of the signaled value.</returns>
+            internal GpuSyncPoint MarkSignaled(ulong fenceValue)
+            {
+                Debug.Assert(fenceValue == nextFenceValue);
+                Volatile.Write(ref lastSignaledValue, fenceValue);
+                Volatile.Write(ref nextFenceValue, fenceValue + 1);
+                return new GpuSyncPoint(this, fenceValue);
             }
 
             internal ulong GetCompletedValue()
             {
                 ulong result = 0;
-                var vkResult = graphicsDevice.NativeDeviceApi.vkGetSemaphoreCounterValue(graphicsDevice.NativeDevice, Semaphore, &result);
+                var vkResult = graphicsDevice.NativeDeviceApi.vkGetSemaphoreCounterValue(Semaphore, &result);
                 return CheckLost(vkResult, result, "vkGetSemaphoreCounterValue");
             }
 
@@ -1576,7 +1599,7 @@ namespace Stride.Graphics
             ///   complete, and its pending command buffers would be reused (the driver crashes on the next submit).
             /// </summary>
             /// <returns>The completed value; <c>UINT64_MAX</c> once the loss was reported, so teardown can release everything.</returns>
-            private readonly ulong CheckLost(VkResult vkResult, ulong completedValue, string call)
+            private ulong CheckLost(VkResult vkResult, ulong completedValue, string call)
             {
                 if (vkResult != VkResult.ErrorDeviceLost && completedValue != ulong.MaxValue)
                 {
@@ -1593,39 +1616,65 @@ namespace Stride.Graphics
             internal bool IsFenceCompleteInternal(ulong fenceValue)
             {
                 // Try to avoid checking the fence if possible
-                if (fenceValue > LastCompletedFence)
-                    LastCompletedFence = Math.Max(LastCompletedFence, GetCompletedValue()); // Protect against race conditions
+                if (fenceValue <= LastCompletedFence)
+                    return true;
 
-                return fenceValue <= LastCompletedFence;
+                return fenceValue <= UpdateLastCompletedFence(GetCompletedValue());
             }
 
+            /// <exception cref="InvalidOperationException"><paramref name="fenceValue"/> is not signaled yet, so the wait would never end.</exception>
             internal void WaitForFenceCPUInternal(ulong fenceValue)
             {
-                if (IsFenceCompleteInternal(fenceValue))
-                    return;
+                WaitForFenceCPUInternal(fenceValue, Timeout.Infinite);
+            }
 
-                // TODO D3D12 in case of concurrency, this lock could end up blocking too long a second thread with lower fenceValue then first one
-                //lock (Fence)
+            /// <returns><see langword="true"/> if the value was reached; <see langword="false"/> if the wait timed out.</returns>
+            /// <exception cref="InvalidOperationException"><paramref name="fenceValue"/> is not signaled yet, so the wait would never end.</exception>
+            internal bool WaitForFenceCPUInternal(ulong fenceValue, int millisecondsTimeout)
+            {
+                if (IsFenceCompleteInternal(fenceValue))
+                    return true;
+
+                // Nothing will ever signal a value above the last signaled one
+                var lastSignaled = LastSignaledValue;
+                if (fenceValue > lastSignaled)
+                    throw new InvalidOperationException($"Waiting on fence value {fenceValue}, but the last value signaled is {lastSignaled}.");
+
+                var semaphore = Semaphore;
+                var waitInfo = new VkSemaphoreWaitInfo
                 {
-                    fixed (VkSemaphore* semaphore = &Semaphore)
-                    {
-                        var waitInfo = new VkSemaphoreWaitInfo
-                        {
-                            sType = VkStructureType.SemaphoreWaitInfo,
-                            semaphoreCount = 1,
-                            pSemaphores = semaphore,
-                            pValues = &fenceValue,
-                        };
-                        var vkResult = graphicsDevice.NativeDeviceApi.vkWaitSemaphores(graphicsDevice.NativeDevice, &waitInfo, ulong.MaxValue);
-                        // On a lost device the wait returns at once, and only the counter shows the loss
-                        LastCompletedFence = Math.Max(fenceValue, CheckLost(vkResult, GetCompletedValue(), "vkWaitSemaphores"));
-                    }
+                    sType = VkStructureType.SemaphoreWaitInfo,
+                    semaphoreCount = 1,
+                    pSemaphores = &semaphore,
+                    pValues = &fenceValue,
+                };
+                var timeoutInNanoseconds = millisecondsTimeout == Timeout.Infinite ? ulong.MaxValue : (ulong) millisecondsTimeout * 1_000_000;
+                var vkResult = graphicsDevice.NativeDeviceApi.vkWaitSemaphores(&waitInfo, timeoutInNanoseconds);
+                if (vkResult == VkResult.Timeout)
+                    return false;
+
+                // On a lost device the wait returns at once, and only the counter shows the loss
+                UpdateLastCompletedFence(Math.Max(fenceValue, CheckLost(vkResult, GetCompletedValue(), "vkWaitSemaphores")));
+                return true;
+            }
+
+            // Several threads update it: it only moves forward
+            private ulong UpdateLastCompletedFence(ulong completedValue)
+            {
+                var current = LastCompletedFence;
+                while (completedValue > current)
+                {
+                    var previous = Interlocked.CompareExchange(ref lastCompletedFence, completedValue, current);
+                    if (previous == current)
+                        return completedValue;
+                    current = previous;
                 }
+                return current;
             }
 
             public void Dispose()
             {
-                graphicsDevice.NativeDeviceApi.vkDestroySemaphore(graphicsDevice.NativeDevice, Semaphore);
+                graphicsDevice.NativeDeviceApi.vkDestroySemaphore(Semaphore);
             }
         }
     }
@@ -1739,7 +1788,7 @@ namespace Stride.Graphics
                 flags = VkCommandPoolCreateFlags.ResetCommandBuffer
             };
 
-            GraphicsDevice.CheckResult(graphicsDevice.NativeDeviceApi.vkCreateCommandPool(graphicsDevice.NativeDevice, &commandPoolCreateInfo, null, out commandPool));
+            GraphicsDevice.CheckResult(graphicsDevice.NativeDeviceApi.vkCreateCommandPool(&commandPoolCreateInfo, null, out commandPool));
         }
 
         protected override unsafe VkCommandBuffer CreateObject()
@@ -1754,7 +1803,7 @@ namespace Stride.Graphics
             };
 
             VkCommandBuffer commandBuffer;
-            GraphicsDevice.NativeDeviceApi.vkAllocateCommandBuffers(GraphicsDevice.NativeDevice, &commandBufferAllocationInfo, &commandBuffer);
+            GraphicsDevice.NativeDeviceApi.vkAllocateCommandBuffers(&commandBufferAllocationInfo, &commandBuffer);
             return commandBuffer;
         }
 
@@ -1767,7 +1816,7 @@ namespace Stride.Graphics
         {
             base.Destroy();
 
-            GraphicsDevice.NativeDeviceApi.vkDestroyCommandPool(GraphicsDevice.NativeDevice, commandPool, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroyCommandPool(commandPool, null);
         }
     }
 
@@ -1793,19 +1842,19 @@ namespace Stride.Graphics
                     pPoolSizes = fPoolSizes,
                     maxSets = GraphicsDevice.MaxDescriptorSetCount,
                 };
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorPool(GraphicsDevice.NativeDevice, &descriptorPoolCreateInfo, null, out var descriptorPool));
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorPool(&descriptorPoolCreateInfo, null, out var descriptorPool));
                 return descriptorPool;
             }
         }
 
         protected override void ResetObject(VkDescriptorPool obj)
         {
-            GraphicsDevice.NativeDeviceApi.vkResetDescriptorPool(GraphicsDevice.NativeDevice, obj, VkDescriptorPoolResetFlags.None);
+            GraphicsDevice.NativeDeviceApi.vkResetDescriptorPool(obj, VkDescriptorPoolResetFlags.None);
         }
 
         protected override unsafe void DestroyObject(VkDescriptorPool obj)
         {
-            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorPool(GraphicsDevice.NativeDevice, obj, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorPool(obj, null);
         }
     }
 
@@ -1898,46 +1947,46 @@ namespace Stride.Graphics
             switch (type)
             {
                 case VkDebugReportObjectTypeEXT.Buffer:
-                    device.NativeDeviceApi.vkDestroyBuffer(device.NativeDevice, *(VkBuffer*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyBuffer(*(VkBuffer*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.BufferView:
-                    device.NativeDeviceApi.vkDestroyBufferView(device.NativeDevice, *(VkBufferView*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyBufferView(*(VkBufferView*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.Image:
-                    device.NativeDeviceApi.vkDestroyImage(device.NativeDevice, *(VkImage*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyImage(*(VkImage*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.ImageView:
-                    device.NativeDeviceApi.vkDestroyImageView(device.NativeDevice, *(VkImageView*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyImageView(*(VkImageView*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.DeviceMemory:
-                    device.NativeDeviceApi.vkFreeMemory(device.NativeDevice, *(VkDeviceMemory*)&handleCopy, null);
+                    device.NativeDeviceApi.vkFreeMemory(*(VkDeviceMemory*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.Sampler:
-                    device.NativeDeviceApi.vkDestroySampler(device.NativeDevice, *(VkSampler*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroySampler(*(VkSampler*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.Semaphore:
-                    device.NativeDeviceApi.vkDestroySemaphore(device.NativeDevice, *(VkSemaphore*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroySemaphore(*(VkSemaphore*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.Fence:
-                    device.NativeDeviceApi.vkDestroyFence(device.NativeDevice, *(VkFence*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyFence(*(VkFence*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.QueryPool:
-                    device.NativeDeviceApi.vkDestroyQueryPool(device.NativeDevice, *(VkQueryPool*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyQueryPool(*(VkQueryPool*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.Pipeline:
-                    device.NativeDeviceApi.vkDestroyPipeline(device.NativeDevice, *(VkPipeline*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyPipeline(*(VkPipeline*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.PipelineLayout:
-                    device.NativeDeviceApi.vkDestroyPipelineLayout(device.NativeDevice, *(VkPipelineLayout*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyPipelineLayout(*(VkPipelineLayout*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.DescriptorSetLayout:
-                    device.NativeDeviceApi.vkDestroyDescriptorSetLayout(device.NativeDevice, *(VkDescriptorSetLayout*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyDescriptorSetLayout(*(VkDescriptorSetLayout*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.SamplerYcbcrConversion:
-                    device.NativeDeviceApi.vkDestroySamplerYcbcrConversion(device.NativeDevice, *(VkSamplerYcbcrConversion*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroySamplerYcbcrConversion(*(VkSamplerYcbcrConversion*)&handleCopy, null);
                     break;
                 case VkDebugReportObjectTypeEXT.AccelerationStructureKHR:
-                    device.NativeDeviceApi.vkDestroyAccelerationStructureKHR(device.NativeDevice, *(VkAccelerationStructureKHR*)&handleCopy, null);
+                    device.NativeDeviceApi.vkDestroyAccelerationStructureKHR(*(VkAccelerationStructureKHR*)&handleCopy, null);
                     break;
             }
         }

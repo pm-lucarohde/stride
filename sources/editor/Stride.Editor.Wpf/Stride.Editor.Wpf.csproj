@@ -21,7 +21,10 @@
     </Compile>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\assets\Stride.AssetCompiler\Stride.AssetCompiler.csproj" />
+    <!-- Build order only: a Game Studio run from the source tree builds games with the compiler built here. No compile
+         reference: the serializer factory would then load Stride.AssetCompiler at start-up, and its package has no lib/.
+         The stride CLI installs the compiler package with each Stride version (StrideVersionManager.Install). -->
+    <ProjectReference Include="..\..\assets\Stride.AssetCompiler\Stride.AssetCompiler.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\..\presentation\Stride.Core.Presentation.Quantum\Stride.Core.Presentation.Quantum.csproj" />
     <ProjectReference Include="..\..\engine\Stride.Assets\Stride.Assets.csproj" />
     <ProjectReference Include="..\..\engine\Stride.Assets.Models\Stride.Assets.Models.csproj" />

@@ -22,9 +22,9 @@ namespace Stride.Graphics
         internal CommandList UpdatingCommandList;
 
         /// <summary>
-        ///   The fence value of the last submitted Command List that writes queries of this pool.
+        ///   The sync point of the last submitted Command List that writes queries of this pool.
         /// </summary>
-        internal ulong? CommandListFenceValue;
+        internal GpuSyncPoint WriteSyncPoint;
 
         /// <summary>
         ///   Attempts to retrieve the data of all the queries in the pool. Every query must have been written.
@@ -40,13 +40,13 @@ namespace Stride.Graphics
             // previous use
             if (UpdatingCommandList is not null)
                 return false;
-            if (CommandListFenceValue is ulong fenceValue && !GraphicsDevice.CommandListFence.IsFenceCompleteInternal(fenceValue))
+            if (!WriteSyncPoint.IsCompleted)
                 return false;
 
             fixed (long* dataPointer = &dataArray[0])
             {
                 // Read back all results
-                var result = GraphicsDevice.NativeDeviceApi.vkGetQueryPoolResults(GraphicsDevice.NativeDevice, NativeQueryPool, 0, (uint)QueryCount, (uint)QueryCount * 8, dataPointer, 8, VkQueryResultFlags.Bit64);
+                var result = GraphicsDevice.NativeDeviceApi.vkGetQueryPoolResults(NativeQueryPool, 0, (uint)QueryCount, (uint)QueryCount * 8, dataPointer, 8, VkQueryResultFlags.Bit64);
 
                 // Some queries are not ready yet
                 if (result == VkResult.NotReady)
@@ -82,11 +82,11 @@ namespace Stride.Graphics
                     throw new NotImplementedException();
             }
 
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateQueryPool(GraphicsDevice.NativeDevice, &createInfo, null, out NativeQueryPool));
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateQueryPool(&createInfo, null, out NativeQueryPool));
 
             NeedsReset = true;
             UpdatingCommandList = null;
-            CommandListFenceValue = null;
+            WriteSyncPoint = default;
         }
 
         /// <inheritdoc/>

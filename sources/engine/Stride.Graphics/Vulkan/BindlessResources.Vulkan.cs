@@ -36,7 +36,7 @@ public sealed unsafe partial class BindlessResources
                 poolSizeCount = 2,
                 pPoolSizes = poolSizes,
             };
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorPool(GraphicsDevice.NativeDevice, &poolCreateInfo, null, out nativePool));
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorPool(&poolCreateInfo, null, out nativePool));
 
             NativeTextureLayout = CreateLayout(VkDescriptorType.SampledImage, TextureCapacity);
             NativeBufferLayout = CreateLayout(VkDescriptorType.StorageBuffer, BufferCapacity);
@@ -76,7 +76,7 @@ public sealed unsafe partial class BindlessResources
             bindingCount = 1,
             pBindings = &binding,
         };
-        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorSetLayout(GraphicsDevice.NativeDevice, &createInfo, null, out var layout));
+        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateDescriptorSetLayout(&createInfo, null, out var layout));
         return layout;
     }
 
@@ -98,7 +98,7 @@ public sealed unsafe partial class BindlessResources
             pSetLayouts = &layout,
         };
         VkDescriptorSet set;
-        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkAllocateDescriptorSets(GraphicsDevice.NativeDevice, &allocateInfo, &set));
+        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkAllocateDescriptorSets(&allocateInfo, &set));
         return set;
     }
 
@@ -115,7 +115,7 @@ public sealed unsafe partial class BindlessResources
             descriptorType = VkDescriptorType.SampledImage,
             pImageInfo = &imageInfo,
         };
-        GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 1, &write, 0, null);
+        GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(1, &write, 0, null);
     }
 
     partial void CheckBufferSize(Buffer buffer)
@@ -137,10 +137,10 @@ public sealed unsafe partial class BindlessResources
             descriptorType = VkDescriptorType.StorageBuffer,
             pBufferInfo = &bufferInfo,
         };
-        GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 1, &write, 0, null);
+        GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(1, &write, 0, null);
     }
 
-    private partial ulong GetNextFrameFenceImpl() => Volatile.Read(ref GraphicsDevice.FrameFence.NextFenceValue);
+    private partial ulong GetNextFrameFenceImpl() => GraphicsDevice.FrameFence.NextFenceValue;
 
     private partial void DestroyImpl()
     {
@@ -148,17 +148,17 @@ public sealed unsafe partial class BindlessResources
         NativeBufferSet = VkDescriptorSet.Null;
         if (nativePool != VkDescriptorPool.Null)
         {
-            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorPool(GraphicsDevice.NativeDevice, nativePool, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorPool(nativePool, null);
             nativePool = VkDescriptorPool.Null;
         }
         if (NativeTextureLayout != VkDescriptorSetLayout.Null)
         {
-            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorSetLayout(GraphicsDevice.NativeDevice, NativeTextureLayout, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorSetLayout(NativeTextureLayout, null);
             NativeTextureLayout = VkDescriptorSetLayout.Null;
         }
         if (NativeBufferLayout != VkDescriptorSetLayout.Null)
         {
-            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorSetLayout(GraphicsDevice.NativeDevice, NativeBufferLayout, null);
+            GraphicsDevice.NativeDeviceApi.vkDestroyDescriptorSetLayout(NativeBufferLayout, null);
             NativeBufferLayout = VkDescriptorSetLayout.Null;
         }
     }

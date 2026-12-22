@@ -27,11 +27,11 @@ namespace Stride.Graphics
                     size = (ulong) SizeInBytes,
                     usage = VkBufferUsageFlags.AccelerationStructureStorageKHR | VkBufferUsageFlags.ShaderDeviceAddress,
                 };
-                device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out nativeBuffer));
+                device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(&bufferCreateInfo, null, out nativeBuffer));
 
-                device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, nativeBuffer, out var memoryRequirements);
+                device.NativeDeviceApi.vkGetBufferMemoryRequirements(nativeBuffer, out var memoryRequirements);
                 AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memoryRequirements, deviceAddress: true);
-                device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, nativeBuffer, NativeMemory, 0));
+                device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(nativeBuffer, NativeMemory, 0));
 
                 var createInfo = new VkAccelerationStructureCreateInfoKHR
                 {
@@ -41,7 +41,7 @@ namespace Stride.Graphics
                     type = ToNative(Level),
                 };
                 VkAccelerationStructureKHR structure;
-                device.CheckResult(device.NativeDeviceApi.vkCreateAccelerationStructureKHR(device.NativeDevice, &createInfo, &structure));
+                device.CheckResult(device.NativeDeviceApi.vkCreateAccelerationStructureKHR(&createInfo, &structure));
                 NativeAccelerationStructure = structure;
                 SetDebugName();
 
@@ -53,7 +53,7 @@ namespace Stride.Graphics
                     sType = VkStructureType.AccelerationStructureDeviceAddressInfoKHR,
                     accelerationStructure = structure,
                 };
-                return device.NativeDeviceApi.vkGetAccelerationStructureDeviceAddressKHR(device.NativeDevice, &addressInfo);
+                return device.NativeDeviceApi.vkGetAccelerationStructureDeviceAddressKHR(&addressInfo);
             }
             catch
             {
@@ -212,7 +212,7 @@ namespace Stride.Graphics
                     pGeometries = geometriesPointer,
                 };
                 var sizes = new VkAccelerationStructureBuildSizesInfoKHR { sType = VkStructureType.AccelerationStructureBuildSizesInfoKHR };
-                NativeDeviceApi.vkGetAccelerationStructureBuildSizesKHR(NativeDevice, VkAccelerationStructureBuildTypeKHR.Device, &buildInfo, primitiveCountsPointer, &sizes);
+                NativeDeviceApi.vkGetAccelerationStructureBuildSizesKHR(VkAccelerationStructureBuildTypeKHR.Device, &buildInfo, primitiveCountsPointer, &sizes);
 
                 return new AccelerationStructureBuildSizes
                 {

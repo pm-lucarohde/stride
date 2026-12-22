@@ -331,10 +331,8 @@ namespace Stride.Graphics
         {
             rendererName = Adapter.Description;
 
-            // Profiling is supported through PIX markers
-            IsProfilingSupported = true;
-
-            creationFlags = (CreateDeviceFlag) deviceCreationFlags;
+            // GpuMarkers is not a Direct3D 11 flag: CreateDevice would reject it
+            creationFlags = (CreateDeviceFlag) (deviceCreationFlags & ~DeviceCreationFlags.GpuMarkers);
 
             var d3d11 = D3D11.GetApi(window: null);
 
@@ -368,6 +366,16 @@ namespace Stride.Graphics
                 HResult result = d3d11.CreateDevice(adapter, D3DDriverType.Unknown, Software: 0, (uint) creationFlags,
                                                     in featureLevel, FeatureLevels: 1, D3D11.SdkVersion,
                                                     ref device, ref usedFeatureLevel, ref deviceContext);
+
+                // Without Windows' "Graphics Tools" feature there is no debug layer: go on without it, as the other APIs do
+                if (result.Value == ErrorSdkComponentMissing && creationFlags.HasFlag(CreateDeviceFlag.Debug))
+                {
+                    Log.Warning("[D3D11] The debug layer is not installed (Windows optional feature \"Graphics Tools\"): creating the device without it");
+                    creationFlags &= ~CreateDeviceFlag.Debug;
+                    IsDebugMode = false;
+                    index--;
+                    continue;
+                }
                 if (result.IsFailure)
                 {
                     if (index == graphicsProfiles.Length - 1)
@@ -393,6 +401,8 @@ namespace Stride.Graphics
                 RequestedProfile = graphicsProfile;
                 break;
             }
+
+            IsProfilingSupported = IsDebugMode || deviceCreationFlags.HasFlag(DeviceCreationFlags.GpuMarkers);
 
             if (IsDebugMode)
             {

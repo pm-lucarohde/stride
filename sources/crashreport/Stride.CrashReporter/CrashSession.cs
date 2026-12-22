@@ -7,23 +7,22 @@ using Stride.CrashReport;
 namespace Stride.CrashReporter;
 
 /// <summary>
-/// A run to report: the pending crash groups, the store they came from, and the destination to send to.
-/// The reporter is a separate process from the tool that crashed, so identity and the dump travel in the
-/// files; only the DSN (a public client key, not a secret) comes from this reporter's own build.
+/// A run to report: the pending crash groups and the store they came from. The reporter is a separate process
+/// from the tool that crashed, so identity, destination and the dump travel in the files.
 /// </summary>
 internal sealed class CrashSession
 {
     private readonly CrashStore store;
     private CrashRun run;
-    private readonly string dsn;
+    private readonly string? dsnOverride;
     private readonly bool sessionScoped;
     private readonly int? hostProcessId;
 
-    private CrashSession(CrashStore store, CrashRun run, string dsn, bool sessionScoped, int? hostProcessId, IntPtr ownerWindow, IReadOnlyList<StoredCrash> groups)
+    private CrashSession(CrashStore store, CrashRun run, string? dsnOverride, bool sessionScoped, int? hostProcessId, IntPtr ownerWindow, IReadOnlyList<StoredCrash> groups)
     {
         this.store = store;
         this.run = run;
-        this.dsn = dsn;
+        this.dsnOverride = dsnOverride;
         this.sessionScoped = sessionScoped;
         this.hostProcessId = hostProcessId;
         OwnerWindow = ownerWindow;
@@ -40,14 +39,18 @@ internal sealed class CrashSession
     /// <summary>The run directory on disk (for a "reveal in file manager" that also keeps the files).</summary>
     public string RunDirectory => run.Directory;
 
-    /// <summary>Crash sending was turned off at build time (StrideSentryDsn=false); offer no Send.</summary>
-    public bool IsDisabled => CrashReportSender.IsDisabled;
+    /// <summary>
+    /// Whether the crashes have somewhere to go: false when sending was turned off at build time (StrideSentryDsn=false),
+    /// or in a fork's build without a DSN of its own, unless <c>--dsn</c> gives one.
+    /// </summary>
+    public bool HasDestination => Groups.All(crash => CrashReportSender.ResolveDsn(crash, dsnOverride) != null);
 
     /// <summary>
     /// Loads a run directory. The store layout is <c>&lt;base&gt;/&lt;app&gt;/run-*</c>, so the app id and base
-    /// are the run's parent and grandparent — enough to also reach the app's suppression list.
+    /// are the run's parent and grandparent — enough to also reach the app's suppression list. A run the user
+    /// <paramref name="requested"/> keeps the crashes they chose not to see again.
     /// </summary>
-    public static CrashSession Load(string runDirectory, string? dsnOverride, bool sessionScoped, int? hostProcessId = null, IntPtr ownerWindow = default)
+    public static CrashSession Load(string runDirectory, string? dsnOverride, bool sessionScoped, int? hostProcessId = null, IntPtr ownerWindow = default, bool requested = false)
     {
         var full = Path.GetFullPath(runDirectory);
         var appDir = Directory.GetParent(full) ?? throw new ArgumentException($"'{runDirectory}' has no parent app directory.");
@@ -55,11 +58,10 @@ internal sealed class CrashSession
 
         var store = new CrashStore(appDir.Name, baseDir.FullName);
         var run = CrashStore.OpenRun(full);
-        var dsn = CrashReportSender.ResolveDsn(dsnOverride);
 
         // Defensive: capture already skips suppressed signatures, but never re-surface one that slipped through.
-        var groups = run.Read().Where(crash => !store.IsSuppressed(crash.Signature, crash.Version)).ToList();
-        return new CrashSession(store, run, dsn, sessionScoped, hostProcessId, ownerWindow, groups);
+        var groups = run.Read().Where(crash => requested || !store.IsSuppressed(crash.Signature, crash.Version)).ToList();
+        return new CrashSession(store, run, dsnOverride, sessionScoped, hostProcessId, ownerWindow, groups);
     }
 
     /// <summary>True when a full-memory dump of the crashed host can be written on demand: the host itself crashed
@@ -98,7 +100,7 @@ internal sealed class CrashSession
     {
         var dump = includeDump ? run.ReadSendableDump(crash) : null;
         var attachments = includeAssetDefinition ? BuildAssetDefinitionAttachment(crash) : null;
-        return CrashReportSender.SendAsync(crash, dump, dsn, attachments, feedbackName, feedbackEmail, feedbackMessage);
+        return CrashReportSender.SendAsync(crash, dump, dsnOverride, attachments, feedbackName, feedbackEmail, feedbackMessage);
     }
 
     // The failing asset's definition file, read from disk and scrubbed of the user name/path (its YAML can

@@ -120,7 +120,7 @@ namespace Stride.Graphics
             if (this is Texture { ParentTexture: not null })
                 return;
 
-            if (IsDebugMode && NativeDeviceChild.IsNotNull())
+            if (GraphicsDevice is { IsProfilingSupported: true } && NativeDeviceChild.IsNotNull())
                 NativeDeviceChild.SetDebugName($"{Name} ({(nint) NativeDeviceChild.Handle:X16})");
         }
 
@@ -171,8 +171,7 @@ namespace Stride.Graphics
                     // NOTE: This is a huge perf-hit in realtime, so it should be only used in rare cases
                     //       (i.e., Back-Buffer resize or application exit).
                     //       Also, we currently do that one by one but we might want to batch them if it proves too slow.
-                    var commandListFenceValue = GraphicsDevice.CommandListFence.NextFenceValue;
-                    GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(commandListFenceValue);
+                    GraphicsDevice.CommandListFence.LastSignaled.Wait();
 
                     nativeDeviceChild->Release();
                 }

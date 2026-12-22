@@ -26,6 +26,7 @@ using Stride.Core.MostRecentlyUsedFiles;
 using Stride.Core.Presentation.Collections;
 using Stride.Core.Presentation.Commands;
 using Stride.Core.Presentation.Services;
+using Stride.Core.Presentation.ViewModel;
 using Stride.Core.Presentation.ViewModels;
 using Stride.Core.Presentation.Windows;
 using Stride.Core.Translation;
@@ -70,23 +71,23 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
     public MainViewModel(IViewModelServiceProvider serviceProvider)
         : base(serviceProvider)
     {
-        AboutCommand = new AnonymousTaskCommand(serviceProvider, OnAbout, () => DialogService.HasMainWindow);
+        AboutCommand = new AnonymousTaskCommand(serviceProvider, OnAbout, () => HasMainWindow);
         CloseCommand = new AnonymousTaskCommand(serviceProvider, OnClose);
 #if DEBUG
         CrashCommand = new AnonymousCommand(serviceProvider, () => throw new Exception("Boom!"));
 #else
         CrashCommand = DisabledCommand.Instance;
 #endif
-        ExitCommand = new AnonymousCommand(serviceProvider, OnExit, () => DialogService.HasMainWindow);
+        ExitCommand = new AnonymousCommand(serviceProvider, OnExit, () => HasMainWindow);
         OpenCommand = new AnonymousTaskCommand<UFile?>(serviceProvider, OnOpen);
-        NewSessionCommand = new AnonymousTaskCommand(serviceProvider, OnNewSession, () => DialogService.HasMainWindow);
-        SelectProjectCommand = new AnonymousTaskCommand(serviceProvider, () => SelectProjectAsync(exitOnCancel: false), () => DialogService.HasMainWindow);
-        SelectInitialProjectCommand = new AnonymousTaskCommand(serviceProvider, () => SelectProjectAsync(exitOnCancel: true), () => DialogService.HasMainWindow);
+        NewSessionCommand = new AnonymousTaskCommand(serviceProvider, OnNewSession, () => HasMainWindow);
+        SelectProjectCommand = new AnonymousTaskCommand(serviceProvider, () => SelectProjectAsync(exitOnCancel: false), () => HasMainWindow);
+        SelectInitialProjectCommand = new AnonymousTaskCommand(serviceProvider, () => SelectProjectAsync(exitOnCancel: true), () => HasMainWindow);
         OpenInitialSessionCommand = new AnonymousTaskCommand<UFile?>(serviceProvider, OnOpenInitialSession);
         ClearRecentFilesCommand = new AnonymousCommand(serviceProvider, ClearRecentFiles);
-        OpenDebugWindowCommand = new AnonymousTaskCommand(serviceProvider, OnOpenDebugWindow, () => DialogService.HasMainWindow);
-        OpenSettingsWindowCommand = new AnonymousTaskCommand(serviceProvider, OnOpenSettingsWindow, () => DialogService.HasMainWindow);
-        OpenKeyboardShortcutsCommand = new AnonymousTaskCommand(serviceProvider, () => DialogService.ShowSettingsWindowAsync(showShortcuts: true), () => DialogService.HasMainWindow);
+        OpenDebugWindowCommand = new AnonymousTaskCommand(serviceProvider, OnOpenDebugWindow, () => HasMainWindow);
+        OpenSettingsWindowCommand = new AnonymousTaskCommand(serviceProvider, OnOpenSettingsWindow, () => HasMainWindow);
+        OpenKeyboardShortcutsCommand = new AnonymousTaskCommand(serviceProvider, () => DialogService.ShowSettingsWindowAsync(showShortcuts: true), () => HasMainWindow);
         OpenWebPageCommand = new AnonymousTaskCommand<string>(serviceProvider, OnOpenWebPage);
         CommandPaletteCommand = new AnonymousCommand(serviceProvider, () => ShowCommandPalette?.Invoke(null));
         ReloadCommand = new AnonymousTaskCommand(serviceProvider, OnReload);
@@ -103,6 +104,11 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
         CodeReload = new GameCodeReloadViewModel(serviceProvider, Build, ReloadSessionAsync);
         Notifications = serviceProvider.TryGet<INotificationService>();
         Build.PropertyChanged += BuildPropertyChanged;
+        // The warnings and errors of the editor since it started (Program starts the buffer), in the Output
+        EditorLog = new LoggerViewModel(serviceProvider);
+        var editorLogger = new LoggerResult("Editor");
+        EditorLog.AddLogger(editorLogger);
+        GlobalLogBuffer.Instance.ForwardTo(editorLogger);
 
         // The panels of the main window: the editor's and the plugins' (the plugin host owns the registry, and removes the
         // panels of a plugin that leaves); their layouts are kept per session
@@ -170,6 +176,11 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
     /// Builds the current project of the session and starts its game (the Project menu, the toolbar and the Output pane).
     /// </summary>
     public BuildAndRunViewModel Build { get; }
+
+    /// <summary>
+    /// The warnings and errors of the editor, in the Editor tab of the Output.
+    /// </summary>
+    public LoggerViewModel EditorLog { get; }
 
     /// <summary>
     /// The router of the Edit commands of the main view (Undo, Copy, Paste...), which act on the control that last had the
@@ -315,6 +326,9 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
 
     private EditorDialogService DialogService => ServiceProvider.Get<EditorDialogService>();
 
+    // Whether the commands that show a window can run: a host without the editor's dialogs (a test) has no main window
+    private bool HasMainWindow => ServiceProvider.TryGet<EditorDialogService>()?.HasMainWindow == true;
+
     /// <summary>
     /// Starts the editor in a new process; <c>null</c> when the host cannot (the editor then restarts in this process).
     /// </summary>
@@ -397,7 +411,7 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
             }
         }
 
-        // The session needs MSBuild to load the projects of the solution: the one of the SDK that dotnet uses there, as CheckHost decided
+        // The session needs MSBuild to load the projects of the solution: the one of the SDK this process's major loads there, as CheckHost expected
         if (!await EnsureMSBuildAsync(Path.GetDirectoryName(Path.GetFullPath(filePath.ToOSPath()))!))
             return false;
 
@@ -603,7 +617,7 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
         registry.UnregisterOwner(BuiltInPanelsOwner);
         foreach (var descriptor in BuiltInPanels.CreateSessionPanels())
             registry.Register(descriptor, BuiltInPanelsOwner);
-        registry.Register(BuiltInPanels.CreateOutputPanel(Build), BuiltInPanelsOwner);
+        registry.Register(BuiltInPanels.CreateOutputPanel(Build, EditorLog), BuiltInPanelsOwner);
         // The preview service exists once the plugins have initialized the session, before the panels are created
         registry.Register(BuiltInPanels.CreatePreviewPanel(context => new AssetPreviewPanelViewModel(context, Preview ?? throw new InvalidOperationException("The session has no preview."))), BuiltInPanelsOwner);
         // The plugins of the session, switched under the file it was opened from; "Restart to apply" opens it again
@@ -650,7 +664,7 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
     ];
 
     /// <summary>
-    /// Locates MSBuild once, from the .NET SDK that dotnet uses in <paramref name="workingDirectory"/>; a missing one is reported
+    /// Locates MSBuild once, from the .NET SDK for <paramref name="workingDirectory"/> that this process's major loads; a missing one is reported
     /// and stops the session from opening.
     /// </summary>
     private async Task<bool> EnsureMSBuildAsync(string workingDirectory)
@@ -868,6 +882,7 @@ internal sealed class MainViewModel : ViewModelBase, IMainViewModel, IEditorRest
         panelCommands?.Dispose();
         SafeModeBanner?.Dispose();
         UpgradeReportBanner.Dispose();
+        EditorLog.Destroy();
         base.Destroy();
     }
 

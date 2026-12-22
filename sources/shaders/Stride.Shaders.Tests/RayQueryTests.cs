@@ -145,7 +145,7 @@ public class RayQueryTests : IDisposable
 
         var (ok, log) = TryMix("RayQueryFlags");
         Assert.False(ok);
-        Assert.Contains("SDSL0326", log);
+        Assert.Contains("SDSL0329", log);
     }
 
     [Theory]
@@ -157,7 +157,7 @@ public class RayQueryTests : IDisposable
     [InlineData("struct Holder { RayQuery<RAY_FLAG_NONE> Query; }; Holder BadHolder;")]
     [InlineData("static RayQuery<RAY_FLAG_CULL_NON_OPAQUE> BadStaticArray[2];")]
     [InlineData("struct StaticHolder { RayQuery<RAY_FLAG_NONE> Query; }; static StaticHolder BadStaticHolder;")]
-    public void RayQueryOutsideLocalsAndStaticsReportsSDSL0329(string declaration)
+    public void RayQueryOutsideLocalsAndStaticsReportsSDSL0332(string declaration)
     {
         File.WriteAllText(Path.Combine(sourceDir.FullName, "RayQueryMember.sdsl"), $$"""
             shader RayQueryMember
@@ -170,7 +170,7 @@ public class RayQueryTests : IDisposable
 
         var (ok, log) = TryMix("RayQueryMember");
         Assert.False(ok);
-        Assert.Contains("SDSL0329", log);
+        Assert.Contains("SDSL0332", log);
     }
 
     [Fact]

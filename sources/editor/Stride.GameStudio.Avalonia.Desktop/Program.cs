@@ -24,7 +24,7 @@ namespace Stride.GameStudio.Avalonia.Desktop;
 
 internal sealed class Program
 {
-    private const int MaxLogMessageCount = 10;
+    private const int MaxLogMessageCount = 50;
     private static readonly ConcurrentQueue<string> logRingbuffer = new();
     private static int terminating;
     private static bool resetGraphicsApiPreference;
@@ -66,9 +66,13 @@ internal sealed class Program
             // The managed handlers can't see a native access violation (native interop, GPU drivers): it kills the process
             // first. The native handler captures such a crash for the reporter (Windows only; a no-op elsewhere).
             NativeCrashReporting.Install("GameStudio");
+            // The errors Game Studio recovers from are offered to the reporter too; it marks those the code of the project threw
+            NonFatalErrorReporting.Initialize("GameStudio", StrideVersion.NuGetVersion, Stride.Core.Reflection.AssemblyContainer.IsLoadedByContainer);
 
             // Listen to logger for crash report
             GlobalLogger.GlobalMessageLogged += OnGlobalMessageLogged;
+            // The warnings and errors from startup, for the Editor tab of the Output
+            GlobalLogBuffer.Instance.Start();
 
             if (GraphicsApiPreferenceInitializer.OverriddenPreference is { } overriddenApi)
                 GlobalLogger.GetLogger("GameStudio").Warning($"The graphics API '{overriddenApi}' of the Game Studio settings is not used: the Avalonia Game Studio renders with {GraphicsApiSelector.HostPreference} for now.");
@@ -243,7 +247,7 @@ internal sealed class Program
 
     private static void OnGlobalMessageLogged(ILogMessage logMessage)
     {
-        if (logMessage.Type <= LogMessageType.Warning) return;
+        if (logMessage.Type < LogMessageType.Warning) return;
 
         logRingbuffer.Enqueue(logMessage.ToString()!);
         while (logRingbuffer.Count > MaxLogMessageCount)

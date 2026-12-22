@@ -13,15 +13,16 @@ namespace Stride.Graphics
     public abstract partial class GraphicsResource
     {
         /// <summary>
-        /// Fence value used with <see cref="GraphicsDevice.CopyFence"/> during resource initialization. Need to be waited on for CPU access.
+        ///   The sync point of the last submitted GPU write to the resource (its initial data, or a <see cref="CommandList.Copy(GraphicsResource, GraphicsResource)"/>
+        ///   to a staging resource). CPU access waits for it.
         /// </summary>
-        internal ulong? CopyFenceValue;
+        /// <remarks>
+        ///   The copies and the command lists run on the same queue, so the last submitted write completes after the others.
+        ///   It is set under <see cref="GraphicsDevice.QueueLock"/>, in submission order.
+        /// </remarks>
+        internal GpuSyncPoint WriteSyncPoint;
         /// <summary>
-        /// Fence value used with <see cref="GraphicsDevice.CommandListFence"/> when resource is being written by a command list (i.e. <see cref="CommandList.Copy(GraphicsResource, GraphicsResource)"/>). Need to be waited on for CPU access.
-        /// </summary>
-        internal ulong? CommandListFenceValue;
-        /// <summary>
-        /// Command list which updated the resource (i.e. <see cref="CommandList.Copy(GraphicsResource, GraphicsResource)"/>) before it has been submitted. Will become <see cref="CommandListFenceValue"/> when command list is submitted.
+        /// Command list which updated the resource (i.e. <see cref="CommandList.Copy(GraphicsResource, GraphicsResource)"/>) before it has been submitted. Its submission sets <see cref="WriteSyncPoint"/>.
         /// </summary>
         internal CommandList UpdatingCommandList;
 
@@ -112,26 +113,10 @@ namespace Stride.Graphics
                 sType = VkStructureType.MemoryAllocateInfo,
                 pNext = deviceAddress ? &allocateFlagsInfo : null,
                 allocationSize = memoryRequirements.size,
+                memoryTypeIndex = GraphicsDevice.FindMemoryTypeIndex(memoryRequirements.memoryTypeBits, memoryProperties),
             };
 
-            GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceMemoryProperties(GraphicsDevice.NativePhysicalDevice, out var physicalDeviceMemoryProperties);
-            var typeBits = memoryRequirements.memoryTypeBits;
-            for (uint i = 0; i < physicalDeviceMemoryProperties.memoryTypeCount; i++)
-            {
-                if ((typeBits & 1) == 1)
-                {
-                    // Type is available, does it match user properties?
-                    var memoryType = *(&physicalDeviceMemoryProperties.memoryTypes[0] + i);
-                    if ((memoryType.propertyFlags & memoryProperties) == memoryProperties)
-                    {
-                        allocateInfo.memoryTypeIndex = i;
-                        break;
-                    }
-                }
-                typeBits >>= 1;
-            }
-
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkAllocateMemory(GraphicsDevice.NativeDevice, &allocateInfo, null, out NativeMemory));
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkAllocateMemory(&allocateInfo, null, out NativeMemory));
         }
 
         /// <inheritdoc/>
@@ -141,8 +126,7 @@ namespace Stride.Graphics
 
             base.SwapInternal(other);
 
-            (CopyFenceValue, otherResource.CopyFenceValue)                     = (otherResource.CopyFenceValue, CopyFenceValue);
-            (CommandListFenceValue, otherResource.CommandListFenceValue)       = (otherResource.CommandListFenceValue, CommandListFenceValue);
+            (WriteSyncPoint, otherResource.WriteSyncPoint)                     = (otherResource.WriteSyncPoint, WriteSyncPoint);
             (UpdatingCommandList, otherResource.UpdatingCommandList)           = (otherResource.UpdatingCommandList, UpdatingCommandList);
             (NativeMemory, otherResource.NativeMemory)                         = (otherResource.NativeMemory, NativeMemory);
             (NativePipelineStageMask, otherResource.NativePipelineStageMask)   = (otherResource.NativePipelineStageMask, NativePipelineStageMask);

@@ -257,7 +257,7 @@ Stride.Build.Sdk/Sdk/Sdk.targets (top)
 
 | Property | Purpose | Set by |
 |----------|---------|--------|
-| `StridePlatform` | Platform the project builds for (Windows, Linux, macOS, Android, iOS, UWP); empty for a portable build. In order: the OS the framework names (`net10.0-windows`, `-android`, `-ios`, `-macos`), else the value the project sets, else the OS of `RuntimeIdentifier` (`win-*`, `linux-*`, `osx-*`). Only known after the project body: don't read it in props files or in a csproj body | `Stride.Core.Platform.targets` (in the Stride.Core package; the SDK imports it from the checkout) |
+| `StridePlatform` | Platform the project builds for (Windows, Linux, macOS, Android, iOS); empty for a portable build. In order: the OS the framework names (`net10.0-windows`, `-android`, `-ios`, `-macos`), else the value the project sets, else the OS of `RuntimeIdentifier` (`win-*`, `linux-*`, `osx-*`). Only known after the project body: don't read it in props files or in a csproj body | `Stride.Core.Platform.targets` (in the Stride.Core package; the SDK imports it from the checkout) |
 | `StridePlatformPortable` | `true` when the build names no platform (`net10.0` with no `StridePlatform` and no `RuntimeIdentifier`): it runs on every desktop OS, with Vulkan and the native libraries of each. A portable executable must set `StrideGraphicsApi` to `Vulkan`, else its build fails (`Stride.Graphics.targets`) | `Stride.Core.Platform.targets` |
 | `StridePlatformFullName` | Platform name + optional `StrideBuildDirExtension` suffix | Stride.Platform.props |
 | `StridePlatforms` | Semicolon-separated list of target platforms | `StrideHostPlatform` when not set |
@@ -278,7 +278,7 @@ Stride.Build.Sdk/Sdk/Sdk.targets (top)
 | Platform | Minimum | Why |
 |----------|---------|-----|
 | Android | API 33 | The Vulkan backend requires Vulkan 1.3, which the system Vulkan loader exposes only from Android 13 (API 33). Stride.Native is built for API 33 (`Stride.Native.targets`). The manifest of Stride.Graphics (`Platforms/Android/AndroidManifest.xml`), which the Android build merges into the game's, holds both: `minSdkVersion` 33, so a game with a lower minimum fails to build, and `android.hardware.vulkan.version` `0x403000`, so Google Play hides the game on devices whose driver has an older Vulkan. |
-| iOS | 18.0 | MoltenVK and Stride.Native are built for iOS 18.0 (`dep-moltenvk.xcconfig`, `Stride.Native.targets`). The iOS template also requires an A12 GPU (`iphone-ipad-minimum-performance-a12` in its Info.plist), for the iPads that iPadOS 18 still runs on. |
+| iOS | 18.0 | MoltenVK and Stride.Native are built for iOS 18.0 (`dep-moltenvk.xcconfig` of stride3d/stride-deps, `Stride.Native.targets`). The iOS template also requires an A12 GPU (`iphone-ipad-minimum-performance-a12` in its Info.plist), for the iPads that iPadOS 18 still runs on. |
 
 ### Graphics API
 
@@ -298,7 +298,6 @@ Stride.Build.Sdk/Sdk/Sdk.targets (top)
 | `net10.0`, `net10.0-windows`, built on and for Windows | Direct3D11, Direct3D12, Vulkan, Null | Direct3D11 | Direct3D11, Direct3D12, Vulkan |
 | `net10.0` built on Linux or macOS, or for Linux or macOS (a `linux-*`/`osx-*` RID) | Vulkan, Null | Vulkan | Vulkan |
 | Android, iOS, `net10.0-macos` | Vulkan | Vulkan | Vulkan |
-| UWP | Direct3D11 | Direct3D11 | Direct3D11 |
 
 Null is built only when the list names it.
 
@@ -343,7 +342,7 @@ Null is built only when the list names it.
 | `StrideUI` | Semicolon-separated UI frameworks: SDL, WINFORMS, WPF |
 | `StrideUIList` | Item group generated from `$(StrideUI)` |
 
-SDL is included for all non-UWP platforms. WINFORMS and WPF are added on Windows when using Direct3D11, Direct3D12, or Vulkan.
+SDL is included on all platforms. WINFORMS and WPF are added on Windows when using Direct3D11, Direct3D12, or Vulkan.
 
 Defines: `STRIDE_UI_SDL`, `STRIDE_UI_WINFORMS`, `STRIDE_UI_WPF`.
 
@@ -371,7 +370,7 @@ One task, `StrideSelectGraphicsApiFiles` (called from `Stride.GraphicsApiSpecifi
 - An output for one API (a game, a per-API test) gets them flat. A multi-API host (Game Studio, the asset compiler, the Windows game tests, `StrideMultiGraphicsApiHost`) gets each API's files in its `<Api>/` subfolder.
 - A package assembly built per API comes from the `lib/<tfm>/<Api>/` folder of the package.
 - An API-specific package (`StrideGraphicsApiSpecificPackage`, such as `Silk.NET.Direct3D12`, `Vortice.Vulkan` or `Stride.Dependencies.SpirvToDxil`) is dropped when the output holds none of its APIs, unless the project asks for it with its own `PackageReference`. A multi-API host keeps the natives of every such package, in its root.
-- A native that a Stride library ships for every API but only some APIs load (`StrideGraphicsApiSpecificNative`, by file name: `WinPixEventRuntime` for Direct3D12, the VR loaders `openvr_api` and `openxr_loader` for Direct3D11) is left out of the outputs for one other API, from packages and project references alike. A multi-API host keeps it, in its root.
+- A native that a Stride library ships for every API but only some APIs load (`StrideGraphicsApiSpecificNative`, by file name: `WinPixEventRuntime` for Direct3D12, the VR loaders `openvr_api` for Direct3D11 and `openxr_loader` for Direct3D11, Direct3D12 and Vulkan) is left out of the outputs for one other API, from packages and project references alike. A multi-API host keeps it, in its root.
 
 **Note:** This is non-standard MSBuild. IDEs may default IntelliSense to the first API.
 

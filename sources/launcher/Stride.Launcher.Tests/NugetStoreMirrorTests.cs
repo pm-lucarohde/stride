@@ -83,19 +83,64 @@ public sealed class NugetStoreMirrorTests : IDisposable
         Assert.Equal("first", ReadContent());
     }
 
+    [Fact]
+    public async Task NewerCopyOfTheInstalledNupkgIsTheSamePackage()
+    {
+        var nupkg = WritePackage("content");
+        await Mirror(nupkg);
+        var hashPath = resolver.GetHashPath(identity.Id, identity.Version);
+        File.SetLastWriteTimeUtc(hashPath, DateTime.UtcNow.AddHours(-1));
+        var hashTime = File.GetLastWriteTimeUtc(hashPath);
+
+        await Mirror(nupkg);
+
+        Assert.Equal(hashTime, File.GetLastWriteTimeUtc(hashPath));
+    }
+
+    [Fact]
+    public async Task OlderBuildInUseKeepsItsCompleteCopy()
+    {
+        await Mirror(WritePackage("old"));
+        File.SetLastWriteTimeUtc(resolver.GetHashPath(identity.Id, identity.Version), DateTime.UtcNow.AddHours(-1));
+        var nupkg = WritePackage("new");
+
+        // A program runs from the package
+        using (new FileStream(Path.Combine(resolver.GetInstallPath(identity.Id, identity.Version), "content", "file.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            await Mirror(nupkg);
+
+        Assert.True(File.Exists(resolver.GetNupkgMetadataPath(identity.Id, identity.Version)));
+        Assert.Equal("old", ReadContent());
+        await Mirror(nupkg);
+        Assert.Equal("new", ReadContent());
+    }
+
+    [Fact]
+    public async Task NupkgOfAnotherPackageWithTheSameFileNameIsNotExtracted()
+    {
+        await Mirror(WritePackage("Stride.MirrorTest"));
+        // Stride.MirrorTest.1.0.0.nupkg is also the name of Stride.MirrorTest.1 0.0
+        var nupkg = WritePackage("Stride.MirrorTest.1", new PackageIdentity("Stride.MirrorTest.1", NuGetVersion.Parse("0.0")));
+        File.SetLastWriteTimeUtc(nupkg, DateTime.UtcNow.AddHours(1));
+
+        await Mirror(nupkg);
+
+        Assert.Equal("Stride.MirrorTest", ReadContent());
+    }
+
     private Task Mirror(string nupkg)
         => NugetStore.MirrorLocalPackageAsync(source, identity, nupkg, packages, ClientPolicyContext.GetClientPolicy(NullSettings.Instance, NullLogger.Instance), NullLogger.Instance, CancellationToken.None);
 
     private string ReadContent() => File.ReadAllText(Path.Combine(resolver.GetInstallPath(identity.Id, identity.Version), "content", "file.txt"));
 
-    private string WritePackage(string content)
+    private string WritePackage(string content, PackageIdentity? packageIdentity = null)
     {
+        packageIdentity ??= identity;
         var contentFile = Path.Combine(root, "file.txt");
         File.WriteAllText(contentFile, content);
-        var builder = new PackageBuilder { Id = identity.Id, Version = identity.Version, Description = "Test package" };
+        var builder = new PackageBuilder { Id = packageIdentity.Id, Version = packageIdentity.Version, Description = "Test package" };
         builder.Authors.Add("Stride");
         builder.Files.Add(new PhysicalPackageFile { SourcePath = contentFile, TargetPath = "content/file.txt" });
-        var nupkg = Path.Combine(source, $"{identity.Id}.{identity.Version}.nupkg");
+        var nupkg = Path.Combine(source, $"{packageIdentity.Id}.{packageIdentity.Version}.nupkg");
         using (var stream = File.Create(nupkg))
             builder.Save(stream);
         return nupkg;

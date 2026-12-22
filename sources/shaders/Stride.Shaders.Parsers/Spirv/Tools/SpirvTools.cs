@@ -8,47 +8,13 @@ namespace Stride.Shaders.Spirv.Tools;
 /// Hand-rolled P/Invoke surface for the SPIRV-Tools validator and optimizer,
 /// backed by the Stride.Dependencies.SPIRVTools native payload.
 /// <para>
-/// Validator bindings are the stable C API from <c>spirv-tools/libspirv.h</c>. Optimizer
-/// bindings target the <c>stride_spv*</c> C shim that wraps <c>spvtools::Optimizer</c>
-/// — upstream's <c>optimizer.hpp</c> is C++ only. Both live in the single combined
-/// <c>stride_spirv_tools</c> library; see <c>deps/spirv-tools/</c>.
+/// The bindings are the stable C API from <c>spirv-tools/libspirv.h</c>, in the
+/// <c>stride_spirv_tools</c> library; see <c>spirv-tools/</c> in stride3d/stride-deps.
 /// </para>
 /// </summary>
 public static unsafe class SpirvTools
 {
     const string Lib = "stride_spirv_tools";
-
-    /// <summary>
-    /// The text of the <c>OpSourceExtension</c> that marks a module whose structured buffers use Direct3D's tight layout
-    /// (followed by their names): validators then allow scalar block layout, and Vulkan needs the <c>scalarBlockLayout</c>
-    /// feature to run it. The Vulkan backend has the same text (<c>GraphicsDevice.TightStructuredBufferMarker</c>).
-    /// </summary>
-    public const string TightStructuredBufferMarker = "Stride.TightStructuredBuffers:";
-
-    /// <summary>
-    /// The structured buffers of a module that use Direct3D's tight layout (<see cref="TightStructuredBufferMarker"/>), or null.
-    /// </summary>
-    public static string? TightStructuredBuffers(ReadOnlySpan<uint> words)
-    {
-        const int opSourceExtension = 4, opFunction = 54;
-        for (var i = 5; i < words.Length;)
-        {
-            var op = words[i] & 0xFFFF;
-            var wordCount = (int)(words[i] >> 16);
-            if (wordCount == 0 || op == opFunction)
-                break;
-            if (op == opSourceExtension)
-            {
-                var text = MemoryMarshal.AsBytes(words.Slice(i + 1, wordCount - 1));
-                var length = text.IndexOf((byte)0);
-                var extension = Encoding.UTF8.GetString(length >= 0 ? text[..length] : text);
-                if (extension.StartsWith(TightStructuredBufferMarker, StringComparison.Ordinal))
-                    return extension[TightStructuredBufferMarker.Length..].Trim();
-            }
-            i += wordCount;
-        }
-        return null;
-    }
 
     static SpirvTools()
     {
@@ -127,7 +93,7 @@ public static unsafe class SpirvTools
     static extern Result ValidateBinary(IntPtr context, uint* code, nuint wordCount, Diagnostic** diagnostic);
 
     [DllImport(Lib, EntryPoint = "spvValidateWithOptions")]
-    static extern Result ValidateWithOptions(IntPtr context, IntPtr options, ConstBinary* binary, Diagnostic** diagnostic);
+    static extern Result ValidateWithOptions(IntPtr context, IntPtr options, Binary* binary, Diagnostic** diagnostic);
 
     [DllImport(Lib, EntryPoint = "spvDiagnosticDestroy")]
     static extern void DiagnosticDestroy(Diagnostic* diagnostic);
@@ -147,8 +113,9 @@ public static unsafe class SpirvTools
     [DllImport(Lib, EntryPoint = "spvValidatorOptionsSetScalarBlockLayout")]
     static extern void ValidatorOptionsSetScalarBlockLayout(IntPtr options, byte val);
 
+    // spv_binary and spv_const_binary
     [StructLayout(LayoutKind.Sequential)]
-    struct ConstBinary { public uint* Code; public nuint WordCount; }
+    struct Binary { public uint* Code; public nuint WordCount; }
 
     /// <summary>
     /// Validates a SPIR-V binary. Returns null on success; otherwise a diagnostic message.
@@ -160,18 +127,7 @@ public static unsafe class SpirvTools
             throw new InvalidOperationException("spvContextCreate failed");
         try
         {
-            IntPtr opts = IntPtr.Zero;
-            if (options != ValidatorOptions.None)
-            {
-                opts = ValidatorOptionsCreate();
-                if ((options & ValidatorOptions.RelaxBlockLayout) != 0)
-                    ValidatorOptionsSetRelaxBlockLayout(opts, 1);
-                if ((options & ValidatorOptions.UniformBufferStandardLayout) != 0)
-                    ValidatorOptionsSetUniformBufferStandardLayout(opts, 1);
-                if ((options & ValidatorOptions.ScalarBlockLayout) != 0)
-                    ValidatorOptionsSetScalarBlockLayout(opts, 1);
-            }
-
+            IntPtr opts = options != ValidatorOptions.None ? CreateValidatorOptions(options) : IntPtr.Zero;
             try
             {
                 Diagnostic* diag = null;
@@ -184,7 +140,7 @@ public static unsafe class SpirvTools
                     }
                     else
                     {
-                        var bin = new ConstBinary { Code = code, WordCount = (nuint)words.Length };
+                        var bin = new Binary { Code = code, WordCount = (nuint)words.Length };
                         r = ValidateWithOptions(ctx, opts, &bin, &diag);
                     }
                     if (r == Result.Success)
@@ -218,6 +174,24 @@ public static unsafe class SpirvTools
             ContextDestroy(ctx);
         }
     }
+
+    static IntPtr CreateValidatorOptions(ValidatorOptions options)
+    {
+        var opts = ValidatorOptionsCreate();
+        if ((options & ValidatorOptions.RelaxBlockLayout) != 0)
+            ValidatorOptionsSetRelaxBlockLayout(opts, 1);
+        if ((options & ValidatorOptions.UniformBufferStandardLayout) != 0)
+            ValidatorOptionsSetUniformBufferStandardLayout(opts, 1);
+        if ((options & ValidatorOptions.ScalarBlockLayout) != 0)
+            ValidatorOptionsSetScalarBlockLayout(opts, 1);
+        return opts;
+    }
+
+    /// <summary>
+    /// The buffer layout rules the Vulkan backend enables: buffers use Direct3D's layout (HLSL packing in cbuffers, the tight layout in
+    /// structured buffers), which needs scalar block layout.
+    /// </summary>
+    public const ValidatorOptions BufferLayoutOptions = ValidatorOptions.RelaxBlockLayout | ValidatorOptions.UniformBufferStandardLayout | ValidatorOptions.ScalarBlockLayout;
 
     /// <inheritdoc cref="Validate(ReadOnlySpan{uint}, TargetEnv, ValidatorOptions)"/>
     public static string? Validate(ReadOnlySpan<byte> bytes, TargetEnv env = TargetEnv.Vulkan_1_3, ValidatorOptions options = ValidatorOptions.None)
@@ -281,33 +255,24 @@ public static unsafe class SpirvTools
         return $"{file}:{lastLine}:{lastColumn}";
     }
 
-    // ---- Optimizer (C shim over spvtools::Optimizer) ----------------------
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerCreate")]
+    // ---- Optimizer (spirv-tools/libspirv.h) -------------------------------
+    [DllImport(Lib, EntryPoint = "spvOptimizerCreate")]
     static extern IntPtr OptimizerCreate(TargetEnv env);
 
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerDestroy")]
+    [DllImport(Lib, EntryPoint = "spvOptimizerDestroy")]
     static extern void OptimizerDestroy(IntPtr optimizer);
 
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerRegisterPerformancePasses")]
+    [DllImport(Lib, EntryPoint = "spvOptimizerRegisterPerformancePasses")]
     static extern void OptimizerRegisterPerformancePasses(IntPtr optimizer);
 
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerRegisterPassFromFlag")]
-    static extern int OptimizerRegisterPassFromFlag(IntPtr optimizer, byte* flag, int preserveInterface);
+    [DllImport(Lib, EntryPoint = "spvOptimizerRegisterPassesFromFlags")]
+    static extern byte OptimizerRegisterPassesFromFlags(IntPtr optimizer, byte** flags, nuint flagCount);
 
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerRun")]
-    static extern Result OptimizerRun(
-        IntPtr optimizer,
-        uint* inputBinary,
-        nuint inputWordCount,
-        uint** outputBinary,
-        nuint* outputWordCount);
+    [DllImport(Lib, EntryPoint = "spvOptimizerRegisterPassesFromFlagsWhilePreservingTheInterface")]
+    static extern byte OptimizerRegisterPassesFromFlagsWhilePreservingTheInterface(IntPtr optimizer, byte** flags, nuint flagCount);
 
-    [DllImport(Lib, EntryPoint = "stride_spvOptimizerFreeBinary")]
-    static extern void OptimizerFreeBinary(uint* binary);
-
-    // Upstream C API: spv_optimizer_t is the spvtools::Optimizer the shim creates, and it is the only run that takes options
     [DllImport(Lib, EntryPoint = "spvOptimizerRun")]
-    static extern Result OptimizerRunWithOptions(IntPtr optimizer, uint* binary, nuint wordCount, ConstBinary** optimizedBinary, IntPtr options);
+    static extern Result OptimizerRun(IntPtr optimizer, uint* binary, nuint wordCount, Binary** optimizedBinary, IntPtr options);
 
     [DllImport(Lib, EntryPoint = "spvOptimizerOptionsCreate")]
     static extern IntPtr OptimizerOptionsCreate();
@@ -319,7 +284,7 @@ public static unsafe class SpirvTools
     static extern void OptimizerOptionsSetValidatorOptions(IntPtr options, IntPtr validatorOptions);
 
     [DllImport(Lib, EntryPoint = "spvBinaryDestroy")]
-    static extern void BinaryDestroy(ConstBinary* binary);
+    static extern void BinaryDestroy(Binary* binary);
 
     // Mirrors upstream Optimizer::RegisterLegalizationPasses(preserve_interface=true)
     // with three differences:
@@ -440,64 +405,39 @@ public static unsafe class SpirvTools
 
     static uint[] RunAndCopy(IntPtr opt, ReadOnlySpan<uint> words, TargetEnv env)
     {
-        // Direct3D's structured buffer layout validates only with scalar block layout, which the shim's run doesn't enable
-        if (TightStructuredBuffers(words) != null)
-            return RunScalarBlockLayoutAndCopy(opt, words, env);
-
-        uint* outPtr = null;
-        nuint outCount = 0;
-        fixed (uint* inPtr = words)
-        {
-            var r = OptimizerRun(opt, inPtr, (nuint)words.Length, &outPtr, &outCount);
-            if (r != Result.Success)
-            {
-                // spirv-opt refuses to load a module that does not validate, and says only
-                // "InternalError" about it. The validator knows exactly what is wrong and where,
-                // so ask it rather than leaving the caller with a bare error code.
-                var validation = Validate(words, env);
-                throw new InvalidOperationException(validation is null
-                    ? $"spvOptimizerRun failed: {r} (the module validates, so this is an optimizer failure)"
-                    : $"spvOptimizerRun failed: {r}, because the module does not validate:{Environment.NewLine}{validation}");
-            }
-        }
-        try
-        {
-            var result = new uint[(int)outCount];
-            new ReadOnlySpan<uint>(outPtr, (int)outCount).CopyTo(result);
-            return result;
-        }
-        finally
-        {
-            if (outPtr != null) OptimizerFreeBinary(outPtr);
-        }
-    }
-
-    static uint[] RunScalarBlockLayoutAndCopy(IntPtr opt, ReadOnlySpan<uint> words, TargetEnv env)
-    {
-        var validatorOptions = ValidatorOptionsCreate();
+        // spirv-opt validates the module first: with the layout rules of the Vulkan backend, not the default ones of the target
+        // environment (the extended layout of uniform buffers), so that a cbuffer packed as in HLSL loads
+        var validatorOptions = CreateValidatorOptions(BufferLayoutOptions);
         var optimizerOptions = OptimizerOptionsCreate();
-        ConstBinary* output = null;
         try
         {
-            ValidatorOptionsSetScalarBlockLayout(validatorOptions, 1);
             OptimizerOptionsSetValidatorOptions(optimizerOptions, validatorOptions);
+            Binary* binary = null;
             fixed (uint* inPtr = words)
             {
-                var r = OptimizerRunWithOptions(opt, inPtr, (nuint)words.Length, &output, optimizerOptions);
+                var r = OptimizerRun(opt, inPtr, (nuint)words.Length, &binary, optimizerOptions);
                 if (r != Result.Success)
                 {
-                    var validation = Validate(words, env, ValidatorOptions.ScalarBlockLayout);
+                    // spirv-opt refuses to load a module that does not validate, and says only
+                    // "InternalError" about it. The validator knows exactly what is wrong and where,
+                    // so ask it rather than leaving the caller with a bare error code.
+                    var validation = Validate(words, env, BufferLayoutOptions);
                     throw new InvalidOperationException(validation is null
                         ? $"spvOptimizerRun failed: {r} (the module validates, so this is an optimizer failure)"
                         : $"spvOptimizerRun failed: {r}, because the module does not validate:{Environment.NewLine}{validation}");
                 }
             }
-            return new ReadOnlySpan<uint>(output->Code, (int)output->WordCount).ToArray();
+            try
+            {
+                return new ReadOnlySpan<uint>(binary->Code, (int)binary->WordCount).ToArray();
+            }
+            finally
+            {
+                BinaryDestroy(binary);
+            }
         }
         finally
         {
-            if (output != null)
-                BinaryDestroy(output);
             OptimizerOptionsDestroy(optimizerOptions);
             ValidatorOptionsDestroy(validatorOptions);
         }
@@ -508,7 +448,11 @@ public static unsafe class SpirvTools
         var buf = stackalloc byte[Encoding.ASCII.GetMaxByteCount(flag.Length) + 1];
         int n = Encoding.ASCII.GetBytes(flag, new Span<byte>(buf, flag.Length * 2));
         buf[n] = 0;
-        if (OptimizerRegisterPassFromFlag(opt, buf, preserveInterface ? 1 : 0) == 0)
-            throw new InvalidOperationException($"spvOptimizerRegisterPassFromFlag rejected '{flag}'");
+        var flags = &buf;
+        var registered = preserveInterface
+            ? OptimizerRegisterPassesFromFlagsWhilePreservingTheInterface(opt, flags, 1)
+            : OptimizerRegisterPassesFromFlags(opt, flags, 1);
+        if (registered == 0)
+            throw new InvalidOperationException($"spvOptimizerRegisterPassesFromFlags rejected '{flag}'");
     }
 }

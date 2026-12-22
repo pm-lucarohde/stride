@@ -226,7 +226,7 @@ public class BindlessTests : IDisposable
 
         var (ok, log, _, _) = MixCore("BindlessInvalid");
         Assert.False(ok);
-        Assert.Contains("SDSL0327", log);
+        Assert.Contains("SDSL0330", log);
     }
 
     [Fact]
@@ -248,7 +248,7 @@ public class BindlessTests : IDisposable
         var (ok, log, _, _) = MixCore("BindlessFloatIndex");
         Assert.False(ok);
         Assert.Contains("SDSL0324", log);
-        Assert.DoesNotContain("SDSL0327", log);
+        Assert.DoesNotContain("SDSL0330", log);
     }
 
     private static List<string> VariablesInSet(string disassembly, int set)

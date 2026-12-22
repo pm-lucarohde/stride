@@ -121,17 +121,6 @@ namespace Stride.Graphics
         /// </summary>
         internal D3DFeatureLevel CurrentFeatureLevel;
 
-        private ID3D12CommandQueue* nativeCopyCommandQueue;
-
-        /// <summary>
-        ///   Gets the internal Direct3D 12 Command Queue used for copy commands.
-        /// </summary>
-        /// <remarks>
-        ///   If the reference is going to be kept, use <c>AddRef()</c> on the COM pointer to increment the internal
-        ///   reference count, and <see cref="ComPtr{T}.Dispose()"/> when no longer needed to release the object.
-        /// </remarks>
-        internal ComPtr<ID3D12CommandQueue> NativeCopyCommandQueue => ToComPtr(nativeCopyCommandQueue);
-
         // The Command Allocator of CommandAllocators the copy Command List records into; under NativeCopyCommandListLock
         private ComPtr<ID3D12CommandAllocator> copyCommandAllocator;
 
@@ -397,13 +386,14 @@ namespace Stride.Graphics
         /// </summary>
         public void End()
         {
-            FrameFence.Signal(nativeCommandQueue, FrameFence.NextFenceValue);
-            FrameFence.NextFenceValue++;
+            ulong frameFenceValue;
+            lock (QueueLock)
+                frameFenceValue = FrameFence.Signal(nativeCommandQueue).Value;
 
             // Throttle CPU ahead of GPU so the deferred-release queue stays bounded.
-            if (FrameFence.NextFenceValue > (ulong)MaxFramesInFlight)
+            if (frameFenceValue >= (ulong)MaxFramesInFlight)
             {
-                FrameFence.WaitForFenceCPUInternal(FrameFence.NextFenceValue - (ulong)MaxFramesInFlight);
+                FrameFence.WaitForFenceCPUInternal(frameFenceValue + 1 - (ulong)MaxFramesInFlight);
                 FrameTemporaryResources.ReleaseCompleted(FrameFence);
                 ReleaseRemovedBindlessIndices(FrameFence.Fence.GetCompletedValue());
             }
@@ -445,21 +435,20 @@ namespace Stride.Graphics
 
             var commandListToExecute = stackalloc ID3D12CommandList*[count];
 
-            ulong signaledFenceValue;
+            ulong commandListFenceValue;
             lock (QueueLock)
             {
                 // No GPU wait on the Command List or copy fences: the copies go to this same queue
                 // (ExecuteAndWaitCopyQueueGPU), and a queue runs its ExecuteCommandLists calls in order.
                 // Waiting here on a value this queue signals drained the GPU before each submission.
-                var commandListFenceValue = CommandListFence.NextFenceValue++;
-                signaledFenceValue = commandListFenceValue + 1;
+                commandListFenceValue = CommandListFence.NextFenceValue;
 
                 // A Command List whose assumed layouts need barriers runs after them, and after the ones before it
                 int pendingCount = 0;
                 for (int index = 0; index < count; index++)
                 {
                     var commandList = commandLists[index];
-                    if (RecordLayoutCorrections(commandList.RecordedTransitions, signaledFenceValue))
+                    if (RecordLayoutCorrections(commandList.RecordedTransitions, commandListFenceValue))
                     {
                         if (pendingCount > 0)
                             nativeCommandQueue->ExecuteCommandLists((uint) pendingCount, commandListToExecute);
@@ -473,12 +462,13 @@ namespace Stride.Graphics
                 if (pendingCount > 0)
                     nativeCommandQueue->ExecuteCommandLists((uint) pendingCount, commandListToExecute);
 
-                CommandListFence.Signal(NativeCommandQueue, signaledFenceValue);
+                var syncPoint = CommandListFence.Signal(NativeCommandQueue);
+                for (int index = 0; index < count; index++)
+                    SetStagingWriteSyncPoints(commandLists[index], syncPoint);
             }
 
-            // Recycle only after Signal so waiters on shared SRV slices never block on an unsignaled fence
             for (int index = 0; index < count; index++)
-                RecycleCommandListResources(commandLists[index], signaledFenceValue);
+                RecycleCommandListResources(commandLists[index], commandListFenceValue);
 
             if (IsDebugMode)
                 FlushDebugMessages();
@@ -577,8 +567,8 @@ namespace Stride.Graphics
 
             rendererName = Adapter.Description;
 
-            // Profiling is supported through PIX markers
-            IsProfilingSupported = true;
+            // Through PIX events
+            IsProfilingSupported = IsDebugMode || deviceCreationFlags.HasFlag(DeviceCreationFlags.GpuMarkers);
 
             // Command lists are thread-safe and execute deferred
             IsDeferred = true;
@@ -645,15 +635,6 @@ namespace Stride.Graphics
                 result.Throw();
 
             nativeCommandQueue = commandQueue;
-
-            // Describe and create the copy command queue
-            queueDesc.Type = CommandListType.Copy;
-            result = nativeDevice->CreateCommandQueue(in queueDesc, out ComPtr<ID3D12CommandQueue> copyQueue);
-
-            if (result.IsFailure)
-                result.Throw();
-
-            nativeCopyCommandQueue = copyQueue;
 
             // Get the tick frequency of the timestamp queries
             ulong timestampFreq = default;
@@ -782,8 +763,6 @@ namespace Stride.Graphics
             FrameFence = new FenceHelper(this);
             CommandListFence = new FenceHelper(this);
 
-            // Start at 0 for Command List (we wait for previous Command List signal and 0 is already set by default)
-            CommandListFence.NextFenceValue = 0;
             CopyFence = new FenceHelper(this);
 
             //
@@ -797,10 +776,11 @@ namespace Stride.Graphics
                 {
                     debugInterface.EnableDebugLayer();
 
-                    // GPU-based validation instruments every shader — extremely slow on software renderers.
-                    // Only enable on real hardware.
-                    bool isSoftwareRenderer = Environment.GetEnvironmentVariable("STRIDE_GRAPHICS_SOFTWARE_RENDERING") == "1";
-                    if (!isSoftwareRenderer)
+                    // GPU-based validation instruments every shader, which makes rendering several times slower:
+                    // STRIDE_D3D12_GPU_VALIDATION=1 turns it on, on a GPU only (a software renderer gets far too slow)
+                    bool enableGpuValidation = Environment.GetEnvironmentVariable("STRIDE_D3D12_GPU_VALIDATION") == "1"
+                        && Environment.GetEnvironmentVariable("STRIDE_GRAPHICS_SOFTWARE_RENDERING") != "1";
+                    if (enableGpuValidation)
                     {
                         result = debugInterface.QueryInterface<ID3D12Debug1>(out var debug1);
                         if (result.IsSuccess && debug1.IsNotNull())
@@ -1017,34 +997,27 @@ namespace Stride.Graphics
                 nativeCommandQueue->ExecuteCommandLists(NumCommandLists: 1, in commandList);
 
                 // The pool reuses a Command Allocator once the Command List fence reaches its value
-                var commandListFenceValue = CommandListFence.NextFenceValue++;
-                CommandListFence.Signal(NativeCommandQueue, commandListFenceValue + 1);
+                var commandListFenceValue = CommandListFence.Signal(NativeCommandQueue).Value;
 
-                CommandAllocators.RecycleObject(commandListFenceValue + 1, copyCommandAllocator);
+                CommandAllocators.RecycleObject(commandListFenceValue, copyCommandAllocator);
                 copyCommandAllocator = default;
             }
         }
 
         /// <summary>
-        ///   Waits for the Command Queue for copy commands to complete execution of the current Command List.
+        ///   Submits the copy Command List that writes a Graphics Resource, and signals the copy fence after it.
         /// </summary>
-        /// <remarks>
-        ///   This method ensures that all commands submitted to the copy queue are fully executed
-        ///   before proceeding. It signals the associated fence and waits for its completion,
-        ///   throwing an exception if the operation fails.
-        /// </remarks>
-        internal ulong ExecuteAndWaitCopyQueueGPU()
+        /// <param name="resource">The Graphics Resource the copy writes. Its CPU access waits for the copy.</param>
+        /// <returns>The sync point of the copy.</returns>
+        internal GpuSyncPoint ExecuteAndWaitCopyQueueGPU(GraphicsResource resource)
         {
             lock (QueueLock)
             {
-                var copyFenceValue = CopyFence.NextFenceValue++;
-                var nextCopyFenceValue = copyFenceValue + 1;
-
                 ExecuteCopyCommandList();
 
-                CopyFence.Signal(NativeCommandQueue, nextCopyFenceValue);
-
-                return nextCopyFenceValue;
+                var syncPoint = CopyFence.Signal(NativeCommandQueue);
+                resource.WriteSyncPoint = syncPoint;
+                return syncPoint;
             }
         }
 
@@ -1083,8 +1056,10 @@ namespace Stride.Graphics
             if (nativeDevice is null || nativeDevice->GetDeviceRemovedReason() < 0)
                 return;
 
-            FrameFence.Signal(NativeCommandQueue, FrameFence.NextFenceValue);
-            if (!FrameFence.WaitForFenceCPUInternal(FrameFence.NextFenceValue, GpuIdleTimeoutMs))
+            ulong frameFenceValue;
+            lock (QueueLock)
+                frameFenceValue = FrameFence.Signal(NativeCommandQueue).Value;
+            if (!FrameFence.WaitForFenceCPUInternal(frameFenceValue, GpuIdleTimeoutMs))
                 Log.Error($"[D3D12] GPU queue did not drain within {GpuIdleTimeoutMs / 1000}s; continuing teardown. A pending Present whose window was already destroyed can never complete.");
         }
 
@@ -1122,7 +1097,6 @@ namespace Stride.Graphics
             // Release command queue
             SafeRelease(ref nativeCommandQueue);
 
-            SafeRelease(ref nativeCopyCommandQueue);
             SafeRelease(ref nativeCopyCommandList);
             SafeRelease(ref layoutCorrectionCommandList);
 
@@ -1423,19 +1397,17 @@ namespace Stride.Graphics
         /// <param name="commandList">
         ///   The Compiled Command List to execute.
         /// </param>
-        /// <returns>
-        ///   The fence value associated with the execution of the Command List.
-        ///   This value can be used to track its completion.
-        /// </returns>
-        internal ulong ExecuteCommandListInternal(CompiledCommandList commandList)
+        /// <returns>The sync point of the execution of the Command List.</returns>
+        internal GpuSyncPoint ExecuteCommandListInternal(CompiledCommandList commandList)
         {
             ulong commandListFenceValue;
+            GpuSyncPoint syncPoint;
             lock (QueueLock)
             {
                 // No GPU wait on our own fences, as in ExecuteCommandLists
-                commandListFenceValue = CommandListFence.NextFenceValue++;
+                commandListFenceValue = CommandListFence.NextFenceValue;
 
-                if (RecordLayoutCorrections(commandList.RecordedTransitions, commandListFenceValue + 1))
+                if (RecordLayoutCorrections(commandList.RecordedTransitions, commandListFenceValue))
                 {
                     var correction = (ID3D12CommandList*) layoutCorrectionCommandList;
                     nativeCommandQueue->ExecuteCommandLists(NumCommandLists: 1, in correction);
@@ -1444,7 +1416,8 @@ namespace Stride.Graphics
                 var nativeCommandList = commandList.NativeCommandList.AsComPtr<ID3D12GraphicsCommandList7, ID3D12CommandList>();
                 nativeCommandQueue->ExecuteCommandLists(NumCommandLists: 1, ref nativeCommandList);
 
-                CommandListFence.Signal(NativeCommandQueue, commandListFenceValue + 1);
+                syncPoint = CommandListFence.Signal(NativeCommandQueue);
+                SetStagingWriteSyncPoints(commandList, syncPoint);
 
                 if (IsDebugMode)
                 {
@@ -1456,9 +1429,21 @@ namespace Stride.Graphics
                 }
             }
 
-            RecycleCommandListResources(commandList, commandListFenceValue + 1);
+            RecycleCommandListResources(commandList, commandListFenceValue);
 
-            return commandListFenceValue + 1;
+            return syncPoint;
+        }
+
+        /// <summary>
+        ///   Gives the staging Graphics Resources a Command List writes the sync point of its submission.
+        ///   Called under <see cref="QueueLock"/>, so a resource always keeps the sync point of its last submitted write.
+        /// </summary>
+        private static void SetStagingWriteSyncPoints(CompiledCommandList commandList, GpuSyncPoint syncPoint)
+        {
+            foreach (var stagingResource in commandList.StagingResources)
+            {
+                stagingResource.WriteSyncPoint = syncPoint;
+            }
         }
 
         /// <summary>
@@ -1536,12 +1521,6 @@ namespace Stride.Graphics
         /// </remarks>
         private void RecycleCommandListResources(CompiledCommandList commandList, ulong fenceValue)
         {
-            // Set fence on staging textures
-            foreach (var stagingResource in commandList.StagingResources)
-            {
-                stagingResource.CommandListFenceValue = fenceValue;
-            }
-
             StagingResourceLists.Release(commandList.StagingResources);
             commandList.StagingResources.Clear();
 

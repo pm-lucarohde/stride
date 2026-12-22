@@ -20,7 +20,6 @@ using Stride.Core;
 using Stride.Core.Diagnostics;
 using Stride.Core.Extensions;
 using Stride.Core.IO;
-using Stride.GameStudio.Logs;
 using Stride.GameStudio.Debugging;
 using Stride.GameStudio.Deployment;
 using Stride.GameStudio.Helpers;
@@ -390,6 +389,22 @@ namespace Stride.GameStudio.ViewModels
             // A build clears the build log: what the flips logged is shown again after each one
             var loadabilityLog = new LoggerResult();
             Build.BuildLog.AddLogger(loadabilityLog);
+
+            // Keeps the changes not applied yet pending: the next change asks again
+            void KeepPending(IEnumerable<KeyValuePair<PackageViewModel, ModifiedAssembly>> loadabilities)
+            {
+                foreach (var (package, change) in loadabilities)
+                    modifiedLoadabilities[package] = change;
+                foreach (var (loadedAssembly, change) in modifiedAssembliesCopy)
+                    modifiedAssemblies[loadedAssembly] = change;
+                askOnNextChange = true;
+                UpdateCommands();
+                trackAssemblyChanges = true;
+                // The steps applied before still change the types the property grid shows
+                if (loadabilityChanged)
+                    Session.AssetViewProperties.RefreshSelectedPropertiesAsync().Forget();
+            }
+
             foreach (var modifiedLoadability in modifiedLoadabilitiesCopy)
             {
                 var package = modifiedLoadability.Key;
@@ -401,6 +416,9 @@ namespace Stride.GameStudio.ViewModels
                     if (package.Package.Container is not SolutionProject solutionProject)
                         continue;
                     var result = await BuildProject(solutionProject.FullPath);
+                    // The editor closed while the project built: the session and its services are gone
+                    if (cleanedUp)
+                        return;
                     Build.BuildLog.EnsureLoggerWithPast(loadabilityLog);
                     if (!result.IsSuccessful)
                     {
@@ -410,9 +428,9 @@ namespace Stride.GameStudio.ViewModels
                     }
                     using (var transaction = Session.UndoRedoService.CreateTransaction())
                     {
-                        package.Package.UpdateAssemblyReferences(loadabilityLog);
                         // Reload with no assembly swap: re-deserializes IUnloadable instances so the newly loaded types resurrect.
-                        GameStudioAssemblyReloader.Reload(Session, loadabilityLog, async () =>
+                        // The project loads once the assets are read: a read that stops leaves it unloaded.
+                        if (!GameStudioAssemblyReloader.Reload(Session, loadabilityLog, async () =>
                         {
                             if (change.Project != null)
                                 await entityComponentsSorter.AnalyzeProject(Session, change.Project, assemblyTrackingCancellation.Token);
@@ -420,7 +438,19 @@ namespace Stride.GameStudio.ViewModels
                         }, () =>
                         {
                             modifiedLoadabilities[package] = change;
-                        }, new Dictionary<PackageLoadedAssembly, string>(), package.Package.LoadedAssemblies.Select(x => x.Assembly).NotNull().ToHashSet());
+                        }, new Dictionary<PackageLoadedAssembly, string>(), () =>
+                        {
+                            package.Package.UpdateAssemblyReferences(loadabilityLog);
+                            return package.Package.LoadedAssemblies.Select(x => x.Assembly).NotNull().ToHashSet();
+                        }))
+                        {
+                            // A change undone after the load keeps the project loaded: its builds are watched, and the next try
+                            // only restores its objects
+                            projectWatcher.RefreshLoadedAssembly(package);
+                            // The next try would stop on the same getter or asset
+                            KeepPending(modifiedLoadabilitiesCopy.SkipWhile(x => x.Key != package));
+                            return;
+                        }
                         Session.AllAssets.ForEach(x => x.PropertyGraph?.RefreshBase());
                         Session.AllAssets.ForEach(x => x.PropertyGraph?.ReconcileWithBase());
                         Session.UndoRedoService.SetName(transaction, "Load game assemblies");
@@ -432,10 +462,14 @@ namespace Stride.GameStudio.ViewModels
                     // (preserving their Yaml), then the assembly is unloaded and unregistered.
                     using (var transaction = Session.UndoRedoService.CreateTransaction())
                     {
-                        GameStudioAssemblyReloader.Unload(Session, loadabilityLog, UpdateCommands, () =>
+                        if (!GameStudioAssemblyReloader.Unload(Session, loadabilityLog, UpdateCommands, () =>
                         {
                             modifiedLoadabilities[package] = change;
-                        }, package.Package, change.LoadedAssembly);
+                        }, package.Package, change.LoadedAssembly))
+                        {
+                            KeepPending(modifiedLoadabilitiesCopy.SkipWhile(x => x.Key != package));
+                            return;
+                        }
                         Session.AllAssets.ForEach(x => x.PropertyGraph?.RefreshBase());
                         Session.AllAssets.ForEach(x => x.PropertyGraph?.ReconcileWithBase());
                         Session.UndoRedoService.SetName(transaction, "Unload game assemblies");
@@ -450,16 +484,14 @@ namespace Stride.GameStudio.ViewModels
             // A dependency of a rebuilt project moving to another version (a PackageReference edit) loads its new version
             // with the rest: the project builds against it
             var versionChanges = await FindDependencyVersionChanges(modifiedAssembliesCopy.Values);
+            if (cleanedUp)
+                return;
             var blockedChanges = versionChanges.Where(x => x.Blocker != null).ToList();
             if (blockedChanges.Count > 0)
             {
                 foreach (var blockedChange in blockedChanges)
                     ReloadLog.Error($"[{blockedChange}] can't replace the loaded version in this session ({blockedChange.Blocker}): reload the session to use it. No assembly was reloaded.");
-                foreach (var pending in modifiedAssembliesCopy)
-                    modifiedAssemblies[pending.Key] = pending.Value;
-                askOnNextChange = true;
-                UpdateCommands();
-                trackAssemblyChanges = true;
+                KeepPending([]);
                 return;
             }
             foreach (var versionChange in versionChanges)
@@ -493,6 +525,8 @@ namespace Stride.GameStudio.ViewModels
                 {
                     // If source code has changed, rebuild
                     var result = await BuildProject(loadedAssembly.ProjectReference.Location);
+                    if (cleanedUp)
+                        return;
                     if (!result.IsSuccessful)
                     {
                         var projectName = loadedAssembly.ProjectReference.Location.GetFileNameWithoutExtension();
@@ -537,15 +571,12 @@ namespace Stride.GameStudio.ViewModels
             // If any assemblies are built successfully, reload them
             if (assembliesToReload.Count > 0 || versionChanges.Count > 0)
             {
-                foreach (var versionChange in versionChanges)
-                    ReloadLog.Info($"[{versionChange}] loads the new version.");
-
                 var assemblyToAnalyze = assembliesToReload.Where(x => x.LoadedAssembly?.Assembly != null && x.Project != null).ToDictionary(x => x.Project, x => x.LoadedAssembly.Assembly.FullName);
                 var logResult = new LoggerResult();
                 Build.BuildLog.AddLogger(logResult);
                 // The assemblies that the undo made pending again, which the redo takes back
                 var pendingAfterUndo = new List<PackageLoadedAssembly>();
-                GameCodeReloader.Apply(Session, logResult, assembliesToReload.ToDictionary(x => x.LoadedAssembly, x => x.LoadedAssemblyPath), versionChanges, async () =>
+                var reloaded = GameCodeReloader.Apply(Session, logResult, assembliesToReload.ToDictionary(x => x.LoadedAssembly, x => x.LoadedAssemblyPath), versionChanges, async () =>
                 {
                     foreach (var assemblyToReload in assemblyToAnalyze)
                     {
@@ -575,6 +606,13 @@ namespace Stride.GameStudio.ViewModels
                     pendingAfterUndo.Clear();
                     UpdateCommands();
                 });
+                if (!reloaded)
+                {
+                    KeepPending([]);
+                    return;
+                }
+                foreach (var versionChange in versionChanges)
+                    ReloadLog.Info($"[{versionChange}] loads the new version.");
             }
             else if (loadabilityChanged)
             {

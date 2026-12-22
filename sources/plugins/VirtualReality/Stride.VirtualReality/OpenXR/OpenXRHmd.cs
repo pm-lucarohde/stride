@@ -16,6 +16,8 @@ using Stride.Graphics;
 
 #if STRIDE_GRAPHICS_API_DIRECT3D11
 using Silk.NET.Direct3D11;
+#elif STRIDE_GRAPHICS_API_VULKAN
+using Vortice.Vulkan;
 #endif
 
 namespace Stride.VirtualReality
@@ -29,19 +31,26 @@ namespace Stride.VirtualReality
         /// Creates a VR device using OpenXR.
         /// </summary>
         /// <param name="requestPassthrough">Whether or not the XR_FB_passthrough extension should be enabled (if available).</param>
-        internal static OpenXRHmd? New(bool requestPassthrough)
+        /// <param name="startedRuntime">The runtime started before the graphics device, which the device takes, or <see langword="null"/>.</param>
+        /// <returns>
+        /// The device, or <see langword="null"/> when OpenXR has no runtime or no headset, or on Vulkan when OpenXR did not
+        /// start before the graphics device.
+        /// </returns>
+        internal static OpenXRHmd? New(bool requestPassthrough, OpenXRRuntime? startedRuntime)
         {
-            // Create our API object for OpenXR.
-            var xr = XR.GetApi();
-            if (xr is null)
-            {
-                Logger.Debug("Failed to load OpenXR API");
-                return null;
-            }
+            if (startedRuntime is not null)
+                return new OpenXRHmd(startedRuntime, passthroughRequested: true);
 
-            // Takes ownership on API object
-            return new OpenXRHmd(xr, requestPassthrough);
+#if STRIDE_GRAPHICS_API_VULKAN
+            Logger.Info("No OpenXR on Vulkan: it needs the VR runtime started before the graphics device (Startup in the Virtual reality settings of the game), and it was not");
+            return null;
+#else
+            var runtime = OpenXRRuntime.Create(requestPassthrough);
+            return runtime is null ? null : new OpenXRHmd(runtime, requestPassthrough);
+#endif
         }
+
+        private readonly OpenXRRuntime runtime;
 
         // API Objects for accessing OpenXR
         public readonly XR Xr;
@@ -58,6 +67,10 @@ namespace Stride.VirtualReality
 #if STRIDE_GRAPHICS_API_DIRECT3D11
         public SwapchainImageD3D11KHR[]? images;
         public ID3D11RenderTargetView*[]? render_targets;
+#elif STRIDE_GRAPHICS_API_DIRECT3D12
+        private SwapchainImageD3D12KHR[]? images;
+#elif STRIDE_GRAPHICS_API_VULKAN
+        private SwapchainImageVulkan2KHR[]? images;
 #endif
         public ActionSet globalActionSet;
         public InteractionProfileState handProfileState;
@@ -73,16 +86,22 @@ namespace Stride.VirtualReality
         private OpenXRExt_FB_Passthrough? passthroughExt;
         private bool passthroughRequested;
 
+        // Created with the session, when the runtime has XR_FB_display_refresh_rate
+        private OpenXRDisplayRefreshRate? displayRefreshRate;
+        private int? preferredRefreshRate;
+
         private GraphicsDevice? baseDevice;
+
+        // Held around the calls in which the runtime may use the graphics queue: on Vulkan, the lock of the queue, as the
+        // loader threads submit to it too
+        private object queueLock = new();
+
+        // The swapchain images may be typeless: the views of Direct3D 11 use this format
+        private const PixelFormat SwapchainFormat = PixelFormat.R8G8B8A8_UNorm_SRgb;
 
         private Size2 renderSize;
 
-#if STRIDE_GRAPHICS_API_DIRECT3D11
-        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        private unsafe delegate Result pfnGetD3D11GraphicsRequirementsKHR(Instance instance, ulong sys_id, GraphicsRequirementsD3D11KHR* req);
-#endif
-
-        private bool begunFrame, swapImageCollected;
+        private bool frameWaited, begunFrame, swapImageCollected;
         private uint swapchainPointer;
 
         // array of view_count containers for submitting swapchains with rendered VR frames
@@ -116,17 +135,7 @@ namespace Stride.VirtualReality
         private OpenXrTouchController? rightHand;
         public override TouchController? RightHand => rightHand;
 
-        public override bool CanInitialize
-        {
-            get
-            {
-#if STRIDE_GRAPHICS_API_DIRECT3D11
-                return SystemId != 0;
-#else
-                return false;
-#endif
-            }
-        }
+        public override bool CanInitialize => SystemId != 0 && runtime.IsUsable;
 
         public override bool CanMirrorTexture => false;
 
@@ -142,19 +151,27 @@ namespace Stride.VirtualReality
 
         public override TrackedItem[]? TrackedItems => null;
 
-        private OpenXRHmd(XR xr, bool requestPassthrough)
+        /// <inheritdoc/>
+        public override IReadOnlyList<float> SupportedRefreshRates => displayRefreshRate?.SupportedRates ?? [];
+
+        /// <inheritdoc/>
+        public override float? RefreshRate => displayRefreshRate?.Current;
+
+        internal override void RequestRefreshRate(int? preferredRate)
         {
-            Xr = xr;
+            preferredRefreshRate = preferredRate;
+            displayRefreshRate?.Request(preferredRate);
+        }
+
+        private OpenXRHmd(OpenXRRuntime runtime, bool passthroughRequested)
+        {
+            this.runtime = runtime;
+            Xr = runtime.Xr;
+            Instance = runtime.Instance;
+            SystemId = runtime.SystemId;
             VRApi = VRApi.OpenXR;
-            passthroughRequested = requestPassthrough;
-
-            var requestedExtensions = new List<string>(extensions);
-            if (requestPassthrough)
-                requestedExtensions.Add(OpenXRUtils.XR_FB_PASSTHROUGH_EXTENSION_NAME);
-
-            Instance = OpenXRUtils.CreateRuntime(xr, requestedExtensions, Logger);
-            SystemId = Instance.Handle != 0 ? OpenXRUtils.GetSystem(xr, Instance, Logger) : default;
-            SupportsPassthrough = requestPassthrough && Xr.IsInstanceExtensionPresent(null, OpenXRUtils.XR_FB_PASSTHROUGH_EXTENSION_NAME);
+            this.passthroughRequested = passthroughRequested;
+            SupportsPassthrough = runtime.PassthroughEnabled;
         }
 
         public override unsafe void Enable(GraphicsDevice device, GraphicsDeviceManager graphicsDeviceManager, bool requireMirror, int mirrorWidth, int mirrorHeight)
@@ -209,39 +226,65 @@ namespace Stride.VirtualReality
             SessionCreateInfo session_create_info;
 
 #if STRIDE_GRAPHICS_API_DIRECT3D11
-            Logger.Debug("Initializing DX11 graphics device: ");
-            var dx11 = new GraphicsRequirementsD3D11KHR { Type = StructureType.GraphicsRequirementsD3D11Khr };
+            var requirements = new GraphicsRequirementsD3D11KHR { Type = StructureType.GraphicsRequirementsD3D11Khr };
+            GetGraphicsRequirements("xrGetD3D11GraphicsRequirementsKHR", &requirements);
+            Logger.Debug($"Direct3D 11 adapter LUID: {requirements.AdapterLuid}, minimum feature level: {requirements.MinFeatureLevel}");
 
-            var xrGetD3D11GraphicsRequirementsKHR = new PfnVoidFunction();
-            Xr.GetInstanceProcAddr(Instance, "xrGetD3D11GraphicsRequirementsKHR", ref xrGetD3D11GraphicsRequirementsKHR).CheckResult();
-            // this function pointer was loaded with xrGetInstanceProcAddr
-            Delegate dx11_req = Marshal.GetDelegateForFunctionPointer((IntPtr)xrGetD3D11GraphicsRequirementsKHR.Handle, typeof(pfnGetD3D11GraphicsRequirementsKHR));
-            dx11_req.DynamicInvoke(Instance, SystemId, new IntPtr(&dx11));
-            Logger.Debug("Initializing dx11 graphics device");
-            Logger.Debug(
-                "DX11 device luid: " + dx11.AdapterLuid
-                + " min feature level: " + dx11.MinFeatureLevel
-            );
-
-            var graphics_binding_dx11 = new GraphicsBindingD3D11KHR()
+            var graphicsBinding = new GraphicsBindingD3D11KHR
             {
                 Type = StructureType.GraphicsBindingD3D11Khr,
                 Device = baseDevice.NativeDevice,
-                Next = null
             };
-            session_create_info = new SessionCreateInfo()
+#elif STRIDE_GRAPHICS_API_DIRECT3D12
+            var requirements = new GraphicsRequirementsD3D12KHR { Type = StructureType.GraphicsRequirementsD3D12Khr };
+            GetGraphicsRequirements("xrGetD3D12GraphicsRequirementsKHR", &requirements);
+            Logger.Debug($"Direct3D 12 adapter LUID: {requirements.AdapterLuid}, minimum feature level: {requirements.MinFeatureLevel}");
+
+            // The runtime waits on this queue for the copies to the swapchain images
+            var graphicsBinding = new GraphicsBindingD3D12KHR
+            {
+                Type = StructureType.GraphicsBindingD3D12Khr,
+                Device = baseDevice.NativeDevice.Handle,
+                Queue = baseDevice.NativeCommandQueue.Handle,
+            };
+#elif STRIDE_GRAPHICS_API_VULKAN
+            // The *VulkanKhr structure types, as Silk.NET's *Vulkan2Khr values are wrong (see OpenXRRuntime.PrepareGraphicsAdapter)
+            var requirements = new GraphicsRequirementsVulkan2KHR { Type = StructureType.GraphicsRequirementsVulkanKhr };
+            GetGraphicsRequirements("xrGetVulkanGraphicsRequirements2KHR", &requirements);
+
+            // The runtime submits to this queue for the copies to the swapchain images: the one queue of the device
+            queueLock = baseDevice.QueueLock;
+            var graphicsBinding = new GraphicsBindingVulkan2KHR
+            {
+                Type = StructureType.GraphicsBindingVulkanKhr,
+                Instance = new VkHandle(baseDevice.NativeInstance.Handle),
+                PhysicalDevice = new VkHandle(baseDevice.NativePhysicalDevice.Handle),
+                Device = new VkHandle(baseDevice.NativeDevice.Handle),
+                QueueFamilyIndex = 0,
+                QueueIndex = 0,
+            };
+#endif
+#if STRIDE_GRAPHICS_API_DIRECT3D11 || STRIDE_GRAPHICS_API_DIRECT3D12 || STRIDE_GRAPHICS_API_VULKAN
+            session_create_info = new SessionCreateInfo
             {
                 Type = StructureType.SessionCreateInfo,
-                Next = &graphics_binding_dx11,
+                Next = &graphicsBinding,
                 SystemId = SystemId
             };
 #else
-            throw new Exception("OpenXR is only compatible with DirectX11");
+            throw new NotSupportedException("OpenXR needs Direct3D 11, Direct3D 12 or Vulkan");
 #endif
 
             Session session;
             Xr.CreateSession(Instance, &session_create_info, &session).CheckResult();
             globalSession = session;
+
+            if (runtime.DisplayRefreshRateEnabled)
+            {
+                displayRefreshRate = new OpenXRDisplayRefreshRate(runtime, session);
+                if (preferredRefreshRate is not null)
+                    displayRefreshRate.Request(preferredRefreshRate);
+            }
 
             // --- Create swapchain for main VR rendering
             Swapchain swapchain = new Swapchain();
@@ -253,8 +296,10 @@ namespace Stride.VirtualReality
                              SwapchainUsageFlags.SampledBit |
                              SwapchainUsageFlags.ColorAttachmentBit,
                 CreateFlags = 0,
-#if STRIDE_GRAPHICS_API_DIRECT3D11
-                Format = (long)PixelFormat.R8G8B8A8_UNorm_SRgb,
+#if STRIDE_GRAPHICS_API_DIRECT3D11 || STRIDE_GRAPHICS_API_DIRECT3D12
+                Format = (long)SwapchainFormat,
+#elif STRIDE_GRAPHICS_API_VULKAN
+                Format = (long)VkFormat.R8G8B8A8Srgb,
 #endif
                 SampleCount = viewconfig_views[0].RecommendedSwapchainSampleCount,
                 Width = (uint)renderSize.Width,
@@ -295,7 +340,7 @@ namespace Stride.VirtualReality
                 var target_desc = new RenderTargetViewDesc
                 {
                     ViewDimension = RtvDimension.Texture2D,
-                    Format = Silk.NET.DXGI.Format.FormatR8G8B8A8UnormSrgb
+                    Format = (Silk.NET.DXGI.Format)SwapchainFormat
                 };
 
                 ID3D11RenderTargetView* rtv;
@@ -306,6 +351,20 @@ namespace Stride.VirtualReality
 
                 render_targets[i] = rtv;
             }
+#elif STRIDE_GRAPHICS_API_DIRECT3D12
+            images = new SwapchainImageD3D12KHR[img_count];
+            for (int i = 0; i < img_count; i++)
+                images[i].Type = StructureType.SwapchainImageD3D12Khr;
+
+            fixed (void* imagesPointer = &images[0])
+                Xr.EnumerateSwapchainImages(swapchain, img_count, ref img_count, (SwapchainImageBaseHeader*)imagesPointer).CheckResult();
+#elif STRIDE_GRAPHICS_API_VULKAN
+            images = new SwapchainImageVulkan2KHR[img_count];
+            for (int i = 0; i < img_count; i++)
+                images[i].Type = StructureType.SwapchainImageVulkanKhr; // Not SwapchainImageVulkan2Khr, a wrong value in Silk.NET
+
+            fixed (void* imagesPointer = &images[0])
+                Xr.EnumerateSwapchainImages(swapchain, img_count, ref img_count, (SwapchainImageBaseHeader*)imagesPointer).CheckResult();
 #endif
 
             // Do not allocate these every frame to save some resources
@@ -410,31 +469,38 @@ namespace Stride.VirtualReality
                 Layers = null,
                 Next = null
             };
-            Xr.EndFrame(globalSession, frame_end_info).CheckResult();
+            lock (queueLock)
+                Xr.EndFrame(globalSession, frame_end_info).CheckResult();
         }
 
-        public override unsafe void Draw(GameTime gameTime)
+        private void WaitFrame()
         {
-            if (!runFramecycle || !sessionRunning)
-            {
-                begunFrame = false;
-                return;
-            }
-
-            // wait get poses (headPos etc.)
             // --- Wait for our turn to do head-pose dependent computation and render a frame
             FrameWaitInfo frame_wait_info = new FrameWaitInfo()
             {
                 Type = StructureType.FrameWaitInfo
             };
 
-            //Logger.Warning("WaitFrame");
             globalFrameState = new FrameState()
             {
                 Type = StructureType.FrameState,
                 Next = null
             };
             Xr.WaitFrame(globalSession, in frame_wait_info, ref globalFrameState).CheckResult();
+            frameWaited = true;
+
+            UpdateViews();
+        }
+
+        public override unsafe void Draw(GameTime gameTime)
+        {
+            var waited = frameWaited;
+            frameWaited = false;
+            if (!waited || !runFramecycle || !sessionRunning)
+            {
+                begunFrame = false;
+                return;
+            }
 
             FrameBeginInfo frame_begin_info = new FrameBeginInfo()
             {
@@ -443,12 +509,12 @@ namespace Stride.VirtualReality
             };
 
             //Logger.Warning("BeginFrame");
-            Xr.BeginFrame(globalSession, frame_begin_info).CheckResult();
+            lock (queueLock)
+                Xr.BeginFrame(globalSession, frame_begin_info).CheckResult();
 
             if ((Bool32)globalFrameState.ShouldRender)
             {
                 swapchainPointer = GetSwapchainImage();
-                UpdateViews();
                 begunFrame = true;
             }
             else
@@ -498,7 +564,6 @@ namespace Stride.VirtualReality
             headPos.Z = views[0].Pose.Position.Z;
         }
 
-#if STRIDE_GRAPHICS_API_DIRECT3D11
         public unsafe uint GetSwapchainImage()
         {
             // Logger.Warning("AcquireSwapchainImage");
@@ -509,7 +574,8 @@ namespace Stride.VirtualReality
                 Type = StructureType.SwapchainImageAcquireInfo,
                 Next = null
             };
-            Xr.AcquireSwapchainImage(globalSwapchain, in acquireInfo, ref swapchainIndex).CheckResult();
+            lock (queueLock)
+                Xr.AcquireSwapchainImage(globalSwapchain, in acquireInfo, ref swapchainIndex).CheckResult();
 
             // Logger.Warning("WaitSwapchainImage");
             var waitInfo = new SwapchainImageWaitInfo(timeout: long.MaxValue)
@@ -526,17 +592,14 @@ namespace Stride.VirtualReality
                     Type = StructureType.SwapchainImageReleaseInfo,
                     Next = null,
                 };
-                Xr.ReleaseSwapchainImage(globalSwapchain, in releaseInfo).CheckResult();
+                lock (queueLock)
+                    Xr.ReleaseSwapchainImage(globalSwapchain, in releaseInfo).CheckResult();
             }
 
             return swapchainIndex;
         }
-#else
-        public unsafe uint GetSwapchainImage()
-        {
-            throw new InvalidOperationException($"OpenXR error! Current implementation doesn't support directX 11");
-        }
-#endif
+
+        private void GetGraphicsRequirements(string functionName, void* requirements) => runtime.GetGraphicsRequirements(functionName, requirements);
 
 #if STRIDE_GRAPHICS_API_DIRECT3D11
         /// <summary>
@@ -545,6 +608,30 @@ namespace Stride.VirtualReality
         internal static void CopyToSwapchainImage(CommandList commandList, Texture renderFrame, ID3D11Resource* swapchainImage)
         {
             commandList.NativeDeviceContext.CopyResource(swapchainImage, renderFrame.NativeResource.Handle);
+        }
+#elif STRIDE_GRAPHICS_API_DIRECT3D12
+        /// <summary>
+        /// Copies the rendered frame into the swapchain image that OpenXR shows in the headset, and submits the copy.
+        /// </summary>
+        internal static void CopyToSwapchainImage(CommandList commandList, Texture renderFrame, Silk.NET.Direct3D12.ID3D12Resource* swapchainImage)
+        {
+            // OpenXR hands out the image in the render target state and takes it back in that state
+            commandList.CopyToExternalResource(renderFrame, swapchainImage, Silk.NET.Direct3D12.ResourceStates.RenderTarget);
+
+            // OpenXR reads the image once the work submitted to its queue before xrReleaseSwapchainImage is done
+            commandList.FlushInternal(wait: false);
+        }
+#elif STRIDE_GRAPHICS_API_VULKAN
+        /// <summary>
+        /// Copies the rendered frame into the swapchain image that OpenXR shows in the headset, and submits the copy.
+        /// </summary>
+        internal static void CopyToSwapchainImage(CommandList commandList, Texture renderFrame, VkImage swapchainImage)
+        {
+            // OpenXR hands out a color attachment image in that layout and takes it back in that layout
+            commandList.CopyToExternalImage(renderFrame, swapchainImage, VkImageLayout.ColorAttachmentOptimal);
+
+            // OpenXR reads the image once the work submitted to its queue before xrReleaseSwapchainImage is done
+            commandList.FlushInternal(wait: false);
         }
 #endif
 
@@ -555,6 +642,9 @@ namespace Stride.VirtualReality
 
 #if STRIDE_GRAPHICS_API_DIRECT3D11
             if (render_targets is null)
+                return;
+#elif STRIDE_GRAPHICS_API_DIRECT3D12 || STRIDE_GRAPHICS_API_VULKAN
+            if (images is null)
                 return;
 #endif
 
@@ -574,6 +664,10 @@ namespace Stride.VirtualReality
 
                 CopyToSwapchainImage(commandList, renderFrame, swapChainRenderTargetResource);
                 swapChainRenderTargetResource->Release();
+#elif STRIDE_GRAPHICS_API_DIRECT3D12
+                CopyToSwapchainImage(commandList, renderFrame, (Silk.NET.Direct3D12.ID3D12Resource*)images[swapchainPointer].Texture);
+#elif STRIDE_GRAPHICS_API_VULKAN
+                CopyToSwapchainImage(commandList, renderFrame, new VkImage(images[swapchainPointer].Image));
 #endif
 
                 // Release the swapchain image
@@ -583,7 +677,8 @@ namespace Stride.VirtualReality
                     Type = StructureType.SwapchainImageReleaseInfo,
                     Next = null,
                 };
-                Xr.ReleaseSwapchainImage(globalSwapchain, in releaseInfo).CheckResult();
+                lock (queueLock)
+                    Xr.ReleaseSwapchainImage(globalSwapchain, in releaseInfo).CheckResult();
 
                 for (var eye = 0; eye < 2; eye++)
                 {
@@ -625,7 +720,8 @@ namespace Stride.VirtualReality
                             };
 
                             //Logger.Warning("EndFrame");
-                            Xr.EndFrame(globalSession, in frameEndInfo).CheckResult();
+                            lock (queueLock)
+                                Xr.EndFrame(globalSession, in frameEndInfo).CheckResult();
                         }
                     }
                 }
@@ -870,6 +966,14 @@ namespace Stride.VirtualReality
                             );
                             break;
                         }
+                    case StructureType.EventDataDisplayRefreshRateChangedFB:
+                        {
+                            var rate_event = Unsafe.As<EventDataBuffer, EventDataDisplayRefreshRateChangedFB>(ref runtime_event);
+                            Logger.Info($"The display refresh rate of the headset changed from {rate_event.FromDisplayRefreshRate} to {rate_event.ToDisplayRefreshRate} Hz");
+                            if (displayRefreshRate is not null)
+                                displayRefreshRate.Current = rate_event.ToDisplayRefreshRate;
+                            break;
+                        }
                     default:
                         {
                             Logger.Debug("EVENT: other type: " + runtime_event.Type);
@@ -879,6 +983,10 @@ namespace Stride.VirtualReality
                 runtime_event.Type = StructureType.EventDataBuffer;
             }
 
+            // The frame is waited for before the game updates, so that the hands, the head and the frame drawn after it
+            // all use its display time. A second update before the draw keeps the frame it waited for.
+            if (runFramecycle && sessionRunning && !frameWaited)
+                WaitFrame();
 
             if (state != SessionState.Focused)
             {
@@ -929,10 +1037,7 @@ namespace Stride.VirtualReality
             if (globalSession.Handle != 0)
                 Xr.DestroySession(globalSession).CheckResult();
 
-            if (Instance.Handle != 0)
-                Xr.DestroyInstance(Instance).CheckResult();
-
-            Xr.Dispose();
+            runtime.Dispose();
         }
     }
 }

@@ -60,6 +60,42 @@ public class ShaderCorpusCaptureTests
     }
 
     [Fact]
+    public void ThePermutationTakesTheSourceOfEveryCompilerThatCompilesIt()
+    {
+        const string code = "shader CorpusSourceFill { RWBuffer<float> Output; [numthreads(1, 1, 1)] void CSMain() { Output[0] = 1.0f; } };";
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            ShaderCorpusCapture.Enable(temp.FullName);
+            // One compiler per application, as a host that runs several applications in one process sets them up
+            Compile("AppA", "SharedEffect");
+            Compile("AppB", "SharedEffect");
+            Compile("AppB", "OwnEffect");
+            Compile("AppA", "SharedEffect");
+
+            Assert.Equal(3, Directory.EnumerateFiles(temp.FullName, "*.json").Count());
+            var sources = ShaderCorpusEntry.Read(temp.FullName).ToDictionary(entry => entry.EffectName, entry => entry.Sources.ToArray());
+            Assert.Equal(["AppA", "AppB"], sources["SharedEffect"]);
+            Assert.Equal(["AppB"], sources["OwnEffect"]);
+        }
+        finally
+        {
+            ShaderCorpusCapture.Disable();
+            temp.Delete(recursive: true);
+        }
+
+        static void Compile(string source, string effectName)
+        {
+            var compiler = new EffectCompiler(null!);
+            compiler.GetFileShaderLoader().SourceManager.AddShaderSource("CorpusSourceFill", code, "CorpusSourceFill.sdsl");
+            using var chain = new EffectCompilerChain(compiler) { ShaderCorpusSource = source };
+            var parameters = new CompilerParameters();
+            parameters.EffectParameters.Platform = GraphicsPlatform.Vulkan;
+            chain.Compile(new ShaderMixinSource { Name = effectName, Mixins = { new ShaderClassSource("CorpusSourceFill") } }, parameters);
+        }
+    }
+
+    [Fact]
     public void CaptureKeepsTheCodeOfClassesRegisteredInMemory()
     {
         const string baseCode = "shader CorpusMemoryBase { RWBuffer<float> Output; float Value() { return 1.0f; } };";

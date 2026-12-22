@@ -214,7 +214,7 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
 
             res = cross.CompilerCompile(compiler, &translated);
             if (res != Result.Success)
-                throw new Exception($"{res} : could not compile code");
+                throw new Exception($"{res} : could not compile code: {cross.ContextGetLastErrorStringS(context)}");
 
             translatedCode = SilkMarshal.PtrToString((nint)translated);
             return translatedCode ?? throw new Exception("Could not translate code");

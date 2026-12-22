@@ -56,7 +56,7 @@ public sealed unsafe partial class BindlessResources
         GraphicsDevice.NativeDevice.CopyDescriptorsSimple(1, dest, buffer.NativeShaderResourceView, DescriptorHeapType.CbvSrvUav);
     }
 
-    private partial ulong GetNextFrameFenceImpl() => Volatile.Read(ref GraphicsDevice.FrameFence.NextFenceValue);
+    private partial ulong GetNextFrameFenceImpl() => GraphicsDevice.FrameFence.NextFenceValue;
 
     private partial void DestroyImpl()
     {

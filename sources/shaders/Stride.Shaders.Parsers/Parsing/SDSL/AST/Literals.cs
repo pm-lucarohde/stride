@@ -1044,7 +1044,7 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
                 table.DeclaredTypes.Add(fullTypeName, bufferType);
                 symbolType = bufferType;
             }
-            else if (Generics.Count == 1 && SymbolType.TryGetBufferType(Name, (TypeName)Generics[0], out var genericBufferType))
+            else if (Generics.Count == 1 && Generics[0] is TypeName genericType && SymbolType.TryGetBufferType(Name, genericType, out var genericBufferType))
             {
                 table.DeclaredTypes.Add(fullTypeName, genericBufferType);
                 symbolType = genericBufferType;
@@ -1116,7 +1116,7 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
     {
         if (Generics.Count != 1)
         {
-            table.AddError(new(Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+            table.AddError(new(Info, string.Format(SDSLErrorMessages.SDSL0329, GenerateTypeName())));
             return 0;
         }
 
@@ -1124,11 +1124,11 @@ public partial class TypeName(string name, TextLocation info) : Literal(info)
         foreach (var part in Generics[0] is FlagsLiteral joined ? joined.Parts : [Generics[0]])
         {
             if (part is Identifier { BuiltinConstant: null, ResolvedSymbol: null } || part is not (Identifier or NumberLiteral))
-                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0329, GenerateTypeName())));
             else if (part.TryEvaluateConstantInteger(table, context, out var value))
                 flags |= unchecked((uint)value);
             else
-                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0326, GenerateTypeName())));
+                table.AddError(new(part.Info, string.Format(SDSLErrorMessages.SDSL0329, GenerateTypeName())));
         }
 
         return flags;

@@ -55,7 +55,7 @@ public abstract class GraphicsPresenter : ComponentBase
     ///     used during a <see cref="Present"/> operation.
     ///   </para>
     ///   <para>
-    ///     This is currently only supported by the Direct3D graphics implementation.
+    ///     This is supported by the Direct3D and Vulkan graphics implementations.
     ///   </para>
     /// </remarks>
     internal static readonly PropertyKey<PresentInterval?> ForcedPresentInterval = new(name: nameof(ForcedPresentInterval), ownerType: typeof(GraphicsDevice));
@@ -151,7 +151,6 @@ public abstract class GraphicsPresenter : ComponentBase
     ///     <item><see langword="false"/> if the presentation will be in a window.</item>
     ///   </list>
     /// </value>
-    /// <remarks>This property is only valid on desktop Windows. It has no effect on UWP.</remarks>
     public abstract bool IsFullScreen { get; set; }
 
     /// <summary>
@@ -161,6 +160,10 @@ public abstract class GraphicsPresenter : ComponentBase
     ///   A value of <see cref="Graphics.PresentInterval"/> indicating how often the display should be updated.
     ///   The default value is <see cref="PresentInterval.Default"/>, which is to wait for one vertical blanking.
     /// </value>
+    /// <remarks>
+    ///   On Vulkan, a change to or from <see cref="PresentInterval.Immediate"/> rebuilds the swapchain after the next
+    ///   <see cref="Present"/>: set it when it changes, not every frame.
+    /// </remarks>
     public PresentInterval PresentInterval
     {
         get => Description.PresentationInterval;

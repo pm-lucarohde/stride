@@ -14,6 +14,7 @@ public class EffectCodeWriter : ShaderWriter
     private const string DefaultNameSpace = "Stride.Rendering";
 
     private readonly List<(string Message, TextLocation Location)> logging = new();
+    private readonly List<(string Message, TextLocation Location)> warnings = [];
     private Stack<ShaderBlockContext> contextStack = new();
     private SymbolTable table = new(new(), null!) { ResolveArraySizes = false, ResolveExternalTypes = false };
 
@@ -38,6 +39,9 @@ public class EffectCodeWriter : ShaderWriter
 
     /// <summary>The errors found while writing, also written as <c>#error</c> lines in the text.</summary>
     public IReadOnlyList<(string Message, TextLocation Location)> Errors => logging;
+
+    /// <summary>The warnings found while writing, such as a member that gets no key (SDSL0326).</summary>
+    public IReadOnlyList<(string Message, TextLocation Location)> Warnings => warnings;
 
     public bool Run(Node node)
     {
@@ -166,6 +170,14 @@ public class EffectCodeWriter : ShaderWriter
         }
 
         var csharpType = variableType ?? ToCSharpType(parameterType);
+        if (csharpType == null)
+        {
+            warnings.Add((string.Format(SDSLErrorMessages.SDSL0326, name, parameterType), name.Info));
+            WriteLine($"// No key for {name}: no C# type for {parameterType}");
+            isProcessingColor = false;
+            return;
+        }
+
         var parameterKeyTypeName = $"{parameterKeyType}ParameterKey<{csharpType}>";
 
         WriteLine($"[global::System.CodeDom.Compiler.GeneratedCode(\"{typeof(EffectCodeWriter).Assembly.GetName().Name}\", null)]");
@@ -209,17 +221,20 @@ public class EffectCodeWriter : ShaderWriter
         return names;
     }
 
-    // Maps a resolved shader type to the C# type used for its parameter key and default value.
-    private string ToCSharpType(SymbolType type) => type switch
+    // Maps a resolved shader type to the C# type used for its parameter key and default value: null when there is none,
+    // such as a matrix other than float4x4, which a Matrix key would overflow in the cbuffer.
+    private string? ToCSharpType(SymbolType type) => type switch
     {
         ScalarType s => ScalarCSharpType(s.Type),
         // half cbuffer members are unsupported (reflection rejects them); key as float so the generated C# stays valid.
         VectorType { BaseType.Type: Scalar.Float or Scalar.Half, Size: var n } => isProcessingColor && n is 3 or 4 ? $"Color{n}" : $"Vector{n}",
         VectorType { BaseType.Type: Scalar.Double, Size: var n } => $"Double{n}",
-        // A bool of a cbuffer takes 4 bytes, as an int
+        // A bool of a cbuffer takes 4 bytes, as an int. Effect.UpdateValueBindingKey creates the same key types from the reflection.
         VectorType { BaseType.Type: Scalar.Int or Scalar.UInt or Scalar.Boolean, Size: var n } => $"Int{n}",
-        MatrixType { Rows: 4, Columns: 4, BaseType.Type: Scalar.Float } => "Matrix",
-        ArrayType a => $"{ToCSharpType(a.BaseType)}[]",
+        VectorType => null,
+        MatrixType { Rows: 4, Columns: 4, BaseType.Type: Scalar.Float or Scalar.Half } => "Matrix",
+        MatrixType => null,
+        ArrayType a => ToCSharpType(a.BaseType) is { } element ? $"{element}[]" : null,
         BufferType or StructuredBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType or ByteAddressBufferType => "Buffer",
         TextureType => "Texture",
         SamplerType => "SamplerState",
@@ -239,7 +254,8 @@ public class EffectCodeWriter : ShaderWriter
         _ => scalar.ToString(),
     };
 
-    // Emits a constant default value as C#, formatting each numeric literal per its target scalar type.
+    // Emits a constant default value as C#, formatting each numeric literal per its target scalar type. Only the default of a key
+    // is written, and the type of a key has a C# type.
     private void WriteInitialValue(Expression value, SymbolType type)
     {
         switch (value)
@@ -257,12 +273,12 @@ public class EffectCodeWriter : ShaderWriter
                 Write("-").Write(FormatScalarLiteral(number, scalar.Type));
                 break;
             case VectorLiteral vector when type is VectorType { BaseType: var element }:
-                Write("new ").Write(ToCSharpType(type)).Write("(");
+                Write("new ").Write(ToCSharpType(type)!).Write("(");
                 WriteInitialValueList(vector.Values, KeyComponentType(element));
                 Write(")");
                 break;
             case MatrixLiteral matrix when type is MatrixType { BaseType: var element }:
-                Write("new ").Write(ToCSharpType(type)).Write("(");
+                Write("new ").Write(ToCSharpType(type)!).Write("(");
                 WriteInitialValueList(matrix.Values, element);
                 Write(")");
                 break;
@@ -271,7 +287,7 @@ public class EffectCodeWriter : ShaderWriter
                 var values = new List<Expression>();
                 if (FlattenLiterals(list, values) && values.Count == (type is VectorType v ? v.Size : 16))
                 {
-                    Write("new ").Write(ToCSharpType(type)).Write("(");
+                    Write("new ").Write(ToCSharpType(type)!).Write("(");
                     WriteInitialValueList(values, type is VectorType vector ? KeyComponentType(vector.BaseType) : ((MatrixType)type).BaseType);
                     Write(")");
                 }
@@ -304,8 +320,8 @@ public class EffectCodeWriter : ShaderWriter
         return true;
     }
 
-    // The key of a bool vector is an IntN, whose components are 1 or 0
-    private static ScalarType KeyComponentType(ScalarType component) => component.Type == Scalar.Boolean ? ScalarType.Int : component;
+    // The key of a bool or uint vector is an IntN: of 1 or 0, or of the same bits
+    private static ScalarType KeyComponentType(ScalarType component) => component.Type is Scalar.Boolean or Scalar.UInt ? ScalarType.Int : component;
 
     private void WriteInitialValueList(List<Expression> values, SymbolType elementType)
     {
@@ -322,7 +338,7 @@ public class EffectCodeWriter : ShaderWriter
     {
         Scalar.Half or Scalar.Float => ((float)number.DoubleValue).ToString(CultureInfo.InvariantCulture) + "f",
         Scalar.Double => number.DoubleValue.ToString(CultureInfo.InvariantCulture) + "d",
-        Scalar.Int => number.LongValue.ToString(CultureInfo.InvariantCulture),
+        Scalar.Int => unchecked((int)number.LongValue).ToString(CultureInfo.InvariantCulture),
         Scalar.UInt => number.ULongValue.ToString(CultureInfo.InvariantCulture) + "u",
         Scalar.Int64 => number.LongValue.ToString(CultureInfo.InvariantCulture) + "L",
         Scalar.UInt64 => number.ULongValue.ToString(CultureInfo.InvariantCulture) + "UL",
@@ -918,11 +934,11 @@ public class EffectCodeWriter : ShaderWriter
         public override void VisitShaderClass(ShaderClass shaderClassType)
         {
             // Check if there are any parameter keys in ShaderClassType and ConstantBuffer
-            CheckParameterKeys(shaderClassType.Elements.OfType<ShaderMember>());
+            CheckParameterKeys(shaderClassType.Elements.Where(x => x is ShaderMember or ShaderSamplerState));
             CheckParameterKeys(shaderClassType.Elements.OfType<ShaderBuffer>().SelectMany(cbuffer => cbuffer.Members));
         }
 
-        private void CheckParameterKeys(IEnumerable<ShaderMember> variables)
+        private void CheckParameterKeys(IEnumerable<ShaderElement> variables)
         {
             foreach (var variable in variables)
             {

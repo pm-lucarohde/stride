@@ -166,11 +166,11 @@ namespace Stride.Graphics
                 currentCommandList.SamplerHeaps.Clear();
             }
 
-            // Available right now (NextFenceValue - 1)
+            // Never submitted, so available right now
             // TODO: Note that it won't be available right away because CommandAllocators is currently not using a PriorityQueue but a simple Queue
             if (currentCommandList.NativeCommandAllocator.IsNotNull())
             {
-                GraphicsDevice.CommandAllocators.RecycleObject(GraphicsDevice.CommandListFence.NextFenceValue - 1, currentCommandList.NativeCommandAllocator);
+                GraphicsDevice.CommandAllocators.RecycleObject(GraphicsDevice.CommandListFence.LastSignaledValue, currentCommandList.NativeCommandAllocator);
                 currentCommandList.NativeCommandAllocator = null;
             }
 
@@ -291,6 +291,7 @@ namespace Stride.Graphics
             if (currentCommandList.Builder is null)
                 ThrowCommandListClosed();
 
+            AddDrawsToFrameCounters();
             FlushResourceBarriers();
 
             HResult result = NativeCommandList.Close();
@@ -334,7 +335,7 @@ namespace Stride.Graphics
         ///   with the same state bound. If <paramref name="wait"/> is <see langword="true"/>,
         ///   the method will block until the Command List execution is finished.
         /// </remarks>
-        private void FlushInternal(bool wait)
+        internal void FlushInternal(bool wait)
         {
             // The new native Command List starts with nothing bound: keep the state of the old one, so recording goes on as without a flush
             var pipelineState = boundPipelineState;
@@ -345,10 +346,10 @@ namespace Stride.Graphics
             var blendFactor = boundBlendFactor;
 
             var commandList = Close();
-            var commandListFenceValue = GraphicsDevice.ExecuteCommandListInternal(commandList);
+            var syncPoint = GraphicsDevice.ExecuteCommandListInternal(commandList);
 
             if (wait)
-                GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(commandListFenceValue);
+                syncPoint.Wait();
 
             Reset();
 
@@ -1308,8 +1309,7 @@ namespace Stride.Graphics
             NativeCommandList.DrawInstanced((uint) vertexCount, InstanceCount: 1,
                                                                (uint) startVertexLocation, StartInstanceLocation: 0);
 
-            GraphicsDevice.FrameTriangleCount += (uint)vertexCount;
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw(vertexCount);
         }
 
         /// <summary>
@@ -1336,8 +1336,7 @@ namespace Stride.Graphics
             NativeCommandList.DrawIndexedInstanced((uint) indexCount, InstanceCount: 1,
                                                                       (uint) startIndexLocation, baseVertexLocation,
                                                                       StartInstanceLocation: 0);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) indexCount;
+            CountDraw(indexCount);
         }
 
         /// <summary>
@@ -1356,8 +1355,7 @@ namespace Stride.Graphics
                                                                       (uint) instanceCount,
                                                                       (uint) startIndexLocation, baseVertexLocation,
                                                                       (uint) startInstanceLocation);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) (indexCountPerInstance * instanceCount);
+            CountDraw(indexCountPerInstance * instanceCount);
         }
 
         /// <summary>
@@ -1376,7 +1374,7 @@ namespace Stride.Graphics
 
             ExecuteIndirect(GraphicsDevice.DrawIndexedCommandSignature, argumentsBuffer, alignedByteOffsetForArgs);
 
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw();
         }
 
         /// <summary>
@@ -1392,8 +1390,7 @@ namespace Stride.Graphics
 
             NativeCommandList.DrawInstanced((uint) vertexCountPerInstance, (uint) instanceCount,
                                                                (uint) startVertexLocation, (uint) startInstanceLocation);
-            GraphicsDevice.FrameDrawCalls++;
-            GraphicsDevice.FrameTriangleCount += (uint) (vertexCountPerInstance * instanceCount);
+            CountDraw(vertexCountPerInstance * instanceCount);
         }
 
         /// <summary>
@@ -1412,7 +1409,7 @@ namespace Stride.Graphics
 
             ExecuteIndirect(GraphicsDevice.DrawCommandSignature, argumentsBuffer, alignedByteOffsetForArgs);
 
-            GraphicsDevice.FrameDrawCalls++;
+            CountDraw();
         }
 
         /// <summary>
@@ -1451,7 +1448,7 @@ namespace Stride.Graphics
             // Tier 2 (tree) is added when IsDebugMode is set.
             GraphicsDevice.PushDebugScope(name);
 
-            if (!IsDebugMode)
+            if (!GraphicsDevice.IsProfilingSupported)
                 return;
 
             if (WinPixNative.IsAvailable)
@@ -1479,7 +1476,7 @@ namespace Stride.Graphics
         {
             GraphicsDevice.PopDebugScope();
 
-            if (!IsDebugMode)
+            if (!GraphicsDevice.IsProfilingSupported)
                 return;
 
             if (WinPixNative.IsAvailable)
@@ -1818,8 +1815,7 @@ namespace Stride.Graphics
                         CopyTextureToStagingTexture(sourceTexture, sourceParent, destinationTexture);
                     }
 
-                    // Fence for host access
-                    destinationParent.CommandListFenceValue = null;
+                    // Host access waits for the submission
                     destinationParent.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationParent);
                 }
@@ -1834,12 +1830,8 @@ namespace Stride.Graphics
             //
             void CopyStagingTextureToStagingTexture(Texture sourceTexture, Texture destinationTexture)
             {
-                // Wait for any pending GPU copies (e.g. InitializeStagingData) before reading
-                if (sourceTexture.CopyFenceValue.HasValue)
-                {
-                    GraphicsDevice.CopyFence.WaitForFenceCPUInternal(sourceTexture.CopyFenceValue.Value);
-                    sourceTexture.CopyFenceValue = null;
-                }
+                // Wait for the pending GPU writes (e.g. InitializeStagingData) before reading
+                sourceTexture.WriteSyncPoint.Wait();
 
                 var size = destinationTexture.ComputeBufferTotalSize();
 
@@ -1943,11 +1935,65 @@ namespace Stride.Graphics
 
                 if (destinationBuffer.Usage == GraphicsResourceUsage.Staging)
                 {
-                    // Fence for host access
-                    destinationBuffer.CommandListFenceValue = null;
+                    // Host access waits for the submission
                     destinationBuffer.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationBuffer);
                 }
+            }
+        }
+
+        /// <summary>
+        ///   Copies a Texture to a Direct3D 12 resource that Stride doesn't track, such as an OpenXR swapchain image.
+        /// </summary>
+        /// <param name="source">The Texture to copy.</param>
+        /// <param name="destination">The resource to copy to, of the same size and format family as <paramref name="source"/>.</param>
+        /// <param name="destinationState">The legacy resource state <paramref name="destination"/> is in, before and after the copy.</param>
+        internal void CopyToExternalResource(Texture source, ID3D12Resource* destination, ResourceStates destinationState)
+            => CopyWithExternalResource(source, destination, destinationState, toExternal: true);
+
+        /// <summary>
+        ///   Copies a Direct3D 12 resource that Stride doesn't track, such as an OpenXR swapchain image, to a Texture.
+        /// </summary>
+        /// <param name="source">The resource to copy, of the same size and format family as <paramref name="destination"/>.</param>
+        /// <param name="sourceState">The legacy resource state <paramref name="source"/> is in, before and after the copy.</param>
+        /// <param name="destination">The Texture to copy to.</param>
+        internal void CopyFromExternalResource(ID3D12Resource* source, ResourceStates sourceState, Texture destination)
+            => CopyWithExternalResource(destination, source, sourceState, toExternal: false);
+
+        /// <summary>
+        ///   Copies between a Texture and a resource that Stride doesn't track. The Texture moves with enhanced barriers; the
+        ///   resource with legacy ones, as interop with enhanced barriers needs it in the common state, and others (OpenXR)
+        ///   keep it in another one.
+        /// </summary>
+        private void CopyWithExternalResource(Texture texture, ID3D12Resource* externalResource, ResourceStates externalState, bool toExternal)
+        {
+            RecordDebugCounter(DebugCounterKind.Copy);
+
+            var transitions = toExternal ? sourceTransferTransitions : destinationTransferTransitions;
+            BeginTransfer(texture, toExternal ? BarrierLayout.CopySource : BarrierLayout.CopyDest, transitions);
+            FlushResourceBarriers();
+
+            var copyState = toExternal ? ResourceStates.CopyDest : ResourceStates.CopySource;
+            ExternalResourceBarrier(externalResource, externalState, copyState);
+            if (toExternal)
+                NativeCommandList.CopyResource(externalResource, texture.NativeResource.Handle);
+            else
+                NativeCommandList.CopyResource(texture.NativeResource.Handle, externalResource);
+            ExternalResourceBarrier(externalResource, copyState, externalState);
+
+            RestoreAfterTransfer(texture, transitions);
+
+            void ExternalResourceBarrier(ID3D12Resource* resource, ResourceStates before, ResourceStates after)
+            {
+                if (before == after)
+                    return;
+
+                var barrier = new ResourceBarrier { Type = ResourceBarrierType.Transition };
+                barrier.Transition.PResource = resource;
+                barrier.Transition.Subresource = uint.MaxValue; // All subresources
+                barrier.Transition.StateBefore = before;
+                barrier.Transition.StateAfter = after;
+                NativeCommandList.ResourceBarrier(1, in barrier);
             }
         }
 
@@ -2150,8 +2196,7 @@ namespace Stride.Graphics
                         PlacedFootprint = footprint
                     };
 
-                    // Fence for host access
-                    destinationParent.CommandListFenceValue = null;
+                    // Host access waits for the submission
                     destinationParent.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationParent);
                 }
@@ -2407,33 +2452,36 @@ namespace Stride.Graphics
                         throw new ArgumentOutOfRangeException(nameof(texture), "The Graphics Resource is a Texture, but its dimension is not one of the supported types.");
                 }
 
-                // TODO D3D12 allocate in upload heap (placed resources?)
-                var heap = new HeapProperties
+                // The region is laid out in the upload buffer as the only subresource of a texture of its size
+                SkipInit(out PlacedSubresourceFootprint footprint);
+                uint rowCount = 0;
+                ulong rowSizeInBytes = 0;
+                ulong uploadSize = 0;
+                NativeDevice.GetCopyableFootprints(in resourceDescription, FirstSubresource: 0, NumSubresources: 1, BaseOffset: 0,
+                                                   ref footprint, ref rowCount, ref rowSizeInBytes, ref uploadSize);
+
+                var uploadMemory = GraphicsDevice.AllocateUploadBuffer((int)uploadSize, out var uploadResource, out var uploadOffset, out var uploadLease,
+                                                                       D3D12.TextureDataPlacementAlignment);
+
+                var uploadRowPitch = (int)footprint.Footprint.RowPitch;
+                for (int slice = 0; slice < footprint.Footprint.Depth; slice++)
                 {
-                    CPUPageProperty = CpuPageProperty.WriteBack,
-                    MemoryPoolPreference = MemoryPool.L0,
-                    CreationNodeMask = 1,
-                    VisibleNodeMask = 1,
-                    Type = HeapType.Custom
-                };
+                    nint destination = uploadMemory + slice * (int)rowCount * uploadRowPitch;
+                    nint source = sourceData.DataPointer + slice * sourceData.SlicePitch;
 
-                HResult result = NativeDevice.CreateCommittedResource(in heap, HeapFlags.None,
-                                                                      in resourceDescription, ResourceStates.GenericRead,
-                                                                      pOptimizedClearValue: null,
-                                                                      out ComPtr<ID3D12Resource> nativeUploadTexture);
-                if (result.IsFailure)
-                    result.Throw();
+                    for (int row = 0; row < rowCount; row++)
+                    {
+                        MemoryUtilities.CopyWithAlignmentFallback((void*)destination, (void*)source, (uint)rowSizeInBytes);
+                        destination += uploadRowPitch;
+                        source += sourceData.RowPitch;
+                    }
+                }
 
-                GraphicsDevice.FrameTemporaryResources.Enqueue(GraphicsDevice.FrameFence.NextFenceValue, nativeUploadTexture);
+                // Done writing the upload buffer: a replaced one is released only after this frame, which runs the copy below
+                GraphicsDevice.ReleaseUploadBuffer(uploadLease);
 
-                scoped ref var fullBox = ref NullRef<D3D12Box>();
+                footprint.Offset = (ulong)uploadOffset;
 
-                result = nativeUploadTexture.WriteToSubresource(DstSubresource: 0, in fullBox,
-                                                                (void*) sourceData.DataPointer, (uint) sourceData.RowPitch, (uint) sourceData.SlicePitch);
-                if (result.IsFailure)
-                    result.Throw();
-
-                // Trigger copy
                 BeginTransfer(resource, BarrierLayout.CopyDest, destinationTransferTransitions);
                 FlushResourceBarriers();
 
@@ -2445,12 +2493,12 @@ namespace Stride.Graphics
                 };
                 var srcRegion = new TextureCopyLocation
                 {
-                    PResource = nativeUploadTexture,
-                    Type = TextureCopyType.SubresourceIndex,
-                    SubresourceIndex = 0
+                    PResource = uploadResource,
+                    Type = TextureCopyType.PlacedFootprint,
+                    PlacedFootprint = footprint
                 };
                 NativeCommandList.CopyTextureRegion(in destRegion, (uint) region.Left, (uint) region.Top, (uint) region.Front,
-                                                                       in srcRegion, in fullBox);
+                                                                       in srcRegion, pSrcBox: null);
 
                 RestoreAfterTransfer(resource, destinationTransferTransitions);
             }
@@ -2649,8 +2697,8 @@ namespace Stride.Graphics
                 if (
                     // used in command list which hasn't be submitted yet? (only valid if our own, checked later)
                     resource.UpdatingCommandList is not null
-                    // updated in a previous command list which hasn't be finished yet
-                    || (resource.CommandListFenceValue is not null && !GraphicsDevice.CommandListFence.IsFenceCompleteInternal(resource.CommandListFenceValue.Value)))
+                    // written by a submission which hasn't finished yet
+                    || !resource.WriteSyncPoint.IsCompleted)
                 {
                     if (doNotWait)
                     {
@@ -2659,28 +2707,15 @@ namespace Stride.Graphics
 
                     if (resource.UpdatingCommandList == this)
                         // Need to flush? (check if part of current Command List)
-                        // resource.CommandListFenceValue should be set after
+                        // Its submission sets resource.WriteSyncPoint
                         FlushInternal(wait: false);
                     else if (resource.UpdatingCommandList is not null)
                         throw new InvalidOperationException("CommandList updating the staging resource has not been submitted");
-
-                    if (resource.CommandListFenceValue is null)
-                        throw new InvalidOperationException($"Invalid state for {resource.CommandListFenceValue}");
-
-                    GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(resource.CommandListFenceValue.Value);
-
-                    // We're now up to date, remove command list fence value (if any)
-                    resource.CommandListFenceValue = null;
                 }
             }
 
-            // Also make sure all copy queues are done
-            // (important for all cases, since it uploads initial data and also set resource barrier)
-            if (resource.CopyFenceValue.HasValue)
-            {
-                GraphicsDevice.CopyFence.WaitForFenceCPUInternal(resource.CopyFenceValue.Value);
-                resource.CopyFenceValue = null;
-            }
+            // Every CPU access waits for the GPU writes: the initial data and its layout transition too
+            resource.WriteSyncPoint.Wait();
 
             scoped ref var fullRange = ref NullRef<D3D12Range>();
 

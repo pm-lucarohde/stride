@@ -9,6 +9,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Stride.Core.Assets.Analysis;
+using Stride.Core.Assets.Diagnostics;
 using Stride.Core.Assets.Presentation.Services;
 using Stride.Core.Assets.Quantum;
 using Stride.Core.Assets.Yaml;
@@ -319,6 +320,17 @@ namespace Stride.Core.Assets.Presentation.ViewModels
                 PropertyGraph?.Initialize();
                 UndoRedoService.SetName(transaction, $"Reconcile {Url} with its archetypes");
             }
+            if (Asset.Archetype != null)
+                LogIfBaseIsMissing(log, Asset.Archetype);
+        }
+
+        /// <summary>
+        /// Logs a warning when the given base of this asset is not in the session.
+        /// </summary>
+        private protected void LogIfBaseIsMissing(ILogger log, AssetReference baseAsset)
+        {
+            if (Session.GetAssetById(baseAsset.Id) == null)
+                log.Log(new AssetLogMessage(AssetItem.Package, AssetItem.ToReference(), LogMessageType.Warning, AssetMessageCode.BaseNotFound, baseAsset.Location));
         }
 
         /// <inheritdoc/>
@@ -410,10 +422,15 @@ namespace Stride.Core.Assets.Presentation.ViewModels
             return true;
         }
 
-        protected internal virtual Task UpdateAssetFromSource(Logger logger)
+        /// <summary>
+        /// Reads the source files of the asset, and returns the change that updates the asset from them, or <c>null</c> when there is none.
+        /// </summary>
+        /// <remarks>
+        /// The reading must not change the asset: the change runs later, on the UI thread, in the undo transaction of the update.
+        /// </remarks>
+        protected internal virtual Task<Action> PrepareUpdateFromSource(Logger logger)
         {
-            // Do nothing by default
-            return Task.CompletedTask;
+            return Task.FromResult<Action>(null);
         }
 
         protected override void OnDirtyFlagSet()
@@ -792,8 +809,7 @@ namespace Stride.Core.Assets.Presentation.ViewModels
                 error = Tr._p("Message", "Unable to rename asset with an empty name");
                 return false;
             }
-            error = null;
-            return true;
+            return IsValidNewName(newName, out error);
         }
 
         private void TagsCollectionChanged(object sender, [NotNull] NotifyCollectionChangedEventArgs e)
@@ -864,15 +880,18 @@ namespace Stride.Core.Assets.Presentation.ViewModels
         {
             using (var transaction = UndoRedoService.CreateTransaction())
             {
-                // Clear the actual base
-                PropertyGraph.RootNode[nameof(Asset.Archetype)].Update(null);
-
-                // Remove all overridden properties
-                var clearedOverrides = PropertyGraph.ClearAllOverrides();
+                // Pushed first, so that its undo runs once the archetype is back and the asset linked to it again
+                var clearedOverrides = new List<AssetPropertyGraph.NodeOverride>();
                 if (!UndoRedoService.UndoRedoInProgress)
                 {
                     UndoRedoService.PushOperation(new AnonymousDirtyingOperation(Dirtiables, () => RestoreArchetype(clearedOverrides), ClearArchetype));
                 }
+
+                // Clear the actual base
+                PropertyGraph.RootNode[nameof(Asset.Archetype)].Update(null);
+
+                // Remove all overridden properties
+                clearedOverrides.AddRange(PropertyGraph.ClearAllOverrides());
 
                 UndoRedoService.SetName(transaction, "Clear archetype");
             }
@@ -883,21 +902,12 @@ namespace Stride.Core.Assets.Presentation.ViewModels
 
         private void RestoreArchetype([NotNull] List<AssetPropertyGraph.NodeOverride> clearedOverrides)
         {
-            AssetViewModel baseViewModel = null;
-            if (Asset.Archetype != null)
-            {
-                baseViewModel = Session.GetAssetById(Asset.Archetype.Id);
-                if (baseViewModel == null)
-                    throw new InvalidOperationException($"Unable to find the base [{Asset.Archetype.Location}] of asset [{Url}].");
-            }
+            var baseViewModel = Asset.Archetype != null ? Session.GetAssetById(Asset.Archetype.Id) : null;
 
             // Restore all overrides
             PropertyGraph?.RestoreOverrides(clearedOverrides, baseViewModel?.PropertyGraph);
 
-            // Refresh the base to ensure everything is clean
-            PropertyGraph?.RefreshBase();
-
-            // Reconcile with base. This should not do anything!
+            // Reconcile with base, which changed only if it was edited while the archetype was cleared
             PropertyGraph?.ReconcileWithBase();
 
             // Force refreshing the property grid

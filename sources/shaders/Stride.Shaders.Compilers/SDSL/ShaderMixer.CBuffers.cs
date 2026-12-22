@@ -377,7 +377,7 @@ namespace Stride.Shaders.Compilers.SDSL
 
         EffectTypeDescription ConvertStructType(StructType s, SpirvBuilder.AlignmentRules alignmentRules)
         {
-            var (size, offsets) = StructLayout(s, alignmentRules);
+            var (size, offsets) = SpirvBuilder.StructLayout(s, alignmentRules);
 
             var members = new EffectTypeMemberDescription[s.Members.Count];
             for (int i = 0; i < s.Members.Count; ++i)
@@ -425,6 +425,7 @@ namespace Stride.Shaders.Compilers.SDSL
 
         private void ComputeCBufferReflection(MixinGlobalContext globalContext, SpirvContext context, SpirvBuffer buffer)
         {
+            const SpirvBuilder.AlignmentRules alignmentRules = SpirvBuilder.AlignmentRules.CBuffer;
             var cbuffers = buffer
                 .Where(x => x.Op == Op.OpVariableSDSL)
                 // Note: MemberIndexOffset is simply a shift in Members index, not something like a byte offset
@@ -452,16 +453,16 @@ namespace Stride.Shaders.Compilers.SDSL
                 {
                     // Properly compute size and offset according to DirectX rules
                     var member = cb.Members[index];
-                    var memberSize = SpirvBuilder.ComputeBufferOffset(member.Type, member.TypeModifier, ref constantBufferOffset, SpirvBuilder.AlignmentRules.CBuffer).Size;
+                    var memberSize = SpirvBuilder.ComputeBufferOffset(member.Type, member.TypeModifier, ref constantBufferOffset, alignmentRules).Size;
 
-                    DecorateMember(context, structTypeId, index, constantBufferOffset, member.Type, member.TypeModifier, SpirvBuilder.AlignmentRules.CBuffer, declaredMatrixLayout: true);
-                    memberTypes[index] = LayoutType(context, member.Type, member.TypeModifier, SpirvBuilder.AlignmentRules.CBuffer);
+                    DecorateMember(context, structTypeId, index, constantBufferOffset, member.Type, member.TypeModifier, alignmentRules, declaredMatrixLayout: true);
+                    memberTypes[index] = LayoutType(context, member.Type, member.TypeModifier, alignmentRules);
 
                     var metadata = cbufferMetadata[index];
 
                     memberInfos[index] = new EffectValueDescription
                     {
-                        Type = ConvertType(member.Type, member.TypeModifier, SpirvBuilder.AlignmentRules.CBuffer),
+                        Type = ConvertType(member.Type, member.TypeModifier, alignmentRules),
                         RawName = member.Name,
                         KeyInfo = new EffectParameterKeyInfo { KeyName = metadata.Link },
                         Offset = constantBufferOffset,
@@ -479,9 +480,8 @@ namespace Stride.Shaders.Compilers.SDSL
                         memberInfos[index].Type.Class = EffectParameterClass.Color;
                     }
 
-                    // Adjust offset for next item
-                    constantBufferOffset += memberSize;
-                    SpirvBuilder.PadOffsetAfterArray(member.Type, member.TypeModifier, memberInfos[index].Offset, ref constantBufferOffset, SpirvBuilder.AlignmentRules.CBuffer);
+                    // After an array of structs on every API, so that a C# struct fills the cbuffer the same way everywhere
+                    constantBufferOffset = SpirvBuilder.CBufferMemberEnd(member.Type, constantBufferOffset, memberSize);
                 }
 
                 foreach (var i in context)
@@ -548,7 +548,7 @@ namespace Stride.Shaders.Compilers.SDSL
                     4 => (object)new Int4((int)v[0], (int)v[1], (int)v[2], (int)v[3]),
                     _ => throw new NotSupportedException($"Unsupported int vector size: {v.Length}"),
                 },
-                // The key of a bool vector is an IntN (Effect.UpdateValueBindingKey)
+                // The key of a bool or uint vector is an IntN (Effect.UpdateValueBindingKey)
                 bool => v.Length switch
                 {
                     2 => new Int2(BoolToInt(v[0]), BoolToInt(v[1])),
@@ -558,7 +558,9 @@ namespace Stride.Shaders.Compilers.SDSL
                 },
                 uint => v.Length switch
                 {
-                    4 => (object)new UInt4((uint)v[0], (uint)v[1], (uint)v[2], (uint)v[3]),
+                    2 => new Int2(UIntToInt(v[0]), UIntToInt(v[1])),
+                    3 => new Int3(UIntToInt(v[0]), UIntToInt(v[1]), UIntToInt(v[2])),
+                    4 => (object)new Int4(UIntToInt(v[0]), UIntToInt(v[1]), UIntToInt(v[2]), UIntToInt(v[3])),
                     _ => throw new NotSupportedException($"Unsupported uint vector size: {v.Length}"),
                 },
                 _ => throw new NotSupportedException($"Unsupported constant composite element type: {v[0]?.GetType()}"),
@@ -566,5 +568,7 @@ namespace Stride.Shaders.Compilers.SDSL
         }
 
         private static int BoolToInt(object value) => (bool)value ? 1 : 0;
+
+        private static int UIntToInt(object value) => unchecked((int)(uint)value);
     }
 }

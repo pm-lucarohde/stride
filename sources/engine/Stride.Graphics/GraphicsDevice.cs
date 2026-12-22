@@ -143,6 +143,7 @@ namespace Stride.Graphics
             ArgumentNullException.ThrowIfNull(graphicsProfiles); // TODO: Why different from Array.Empty?
 
             Adapter = adapter;
+            creationFlags = ApplyMarkersOverride(ApplyDebugOverride(creationFlags));
             IsDebugMode = creationFlags.HasFlag(DeviceCreationFlags.Debug);
 
             // Default fallback
@@ -169,6 +170,46 @@ namespace Stride.Graphics
 
             // Helpers
             PrimitiveQuad = new PrimitiveQuad(this);
+        }
+
+        /// <summary>
+        ///   Applies <c>STRIDE_GRAPHICS_DEBUG</c>: <c>1</c> creates a debug device and <c>0</c> a normal one, whatever the code
+        ///   asked for. A debug device validates every call, which can halve the frame rate, so the log says when it is on.
+        /// </summary>
+        private static DeviceCreationFlags ApplyDebugOverride(DeviceCreationFlags creationFlags)
+        {
+            var variable = Environment.GetEnvironmentVariable("STRIDE_GRAPHICS_DEBUG");
+            var overridden = variable switch
+            {
+                "1" => creationFlags | DeviceCreationFlags.Debug,
+                "0" => creationFlags & ~DeviceCreationFlags.Debug,
+                _ => creationFlags,
+            };
+            if (overridden.HasFlag(DeviceCreationFlags.Debug))
+            {
+                Log.Info(variable == "1"
+                    ? "Creating a graphics debug device (STRIDE_GRAPHICS_DEBUG=1)"
+                    : "Creating a graphics debug device, which validates every call and slows rendering (STRIDE_GRAPHICS_DEBUG=0 turns it off)");
+            }
+            else if (creationFlags.HasFlag(DeviceCreationFlags.Debug))
+            {
+                Log.Info("Creating a normal graphics device instead of the debug device asked for (STRIDE_GRAPHICS_DEBUG=0)");
+            }
+            return overridden;
+        }
+
+        /// <summary>
+        ///   Applies <c>STRIDE_GRAPHICS_MARKERS=1</c>, which adds <see cref="DeviceCreationFlags.GpuMarkers"/> whatever the code asked for.
+        /// </summary>
+        private static DeviceCreationFlags ApplyMarkersOverride(DeviceCreationFlags creationFlags)
+        {
+            if (Environment.GetEnvironmentVariable("STRIDE_GRAPHICS_MARKERS") == "1")
+                creationFlags |= DeviceCreationFlags.GpuMarkers;
+
+            if (creationFlags.HasFlag(DeviceCreationFlags.GpuMarkers))
+                Log.Info("Creating a graphics device with GPU markers");
+
+            return creationFlags;
         }
 
         /// <summary>
@@ -340,10 +381,11 @@ namespace Stride.Graphics
         public bool IsDeferred { get; private set; }
 
         /// <summary>
-        ///   Gets a value indicating whether the Graphics Device supports GPU markers and profiling.
+        ///   Gets a value indicating whether the Graphics Device passes the names of profile scopes to graphics debuggers, as GPU markers.
         /// </summary>
         /// <value>
-        ///   <see langword="true"/> if the Graphics Device allows profiling and creating GPU markers; otherwise, <see langword="false"/>.
+        ///   <see langword="true"/> if the Graphics Device was created with <see cref="DeviceCreationFlags.Debug"/> or
+        ///   <see cref="DeviceCreationFlags.GpuMarkers"/> and can write GPU markers; otherwise, <see langword="false"/>.
         /// </value>
         public bool IsProfilingSupported { get; private set; }
 

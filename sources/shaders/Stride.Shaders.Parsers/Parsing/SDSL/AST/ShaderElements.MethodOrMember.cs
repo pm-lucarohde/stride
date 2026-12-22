@@ -213,8 +213,11 @@ public sealed partial class ShaderMember(
             generic.ProcessSymbol(table);
         if (!TypeName.TryResolveType(table, context, out var memberType))
         {
-            if (TypeName.Name.Contains("<"))
-                throw new NotImplementedException("Can't have member variables with generic shader types");
+            if (TypeName.Generics.Count > 0)
+            {
+                table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0327, Name, TypeName.Info.Text, TypeName.Name)));
+                return;
+            }
             var classSource = new ShaderClassInstantiation(TypeName.Name, []);
             var shader = SpirvBuilder.GetOrLoadShader(table.ShaderLoader, classSource, table.CurrentMacros.AsSpan(), ResolveStep.Compile, context);
             classSource.Buffer = shader;
@@ -228,21 +231,21 @@ public sealed partial class ShaderMember(
         if (memberType is ArrayType resourceArray && CBuffer.IsResource(resourceArray)
             && (memberType.GetBindlessDescriptorSet() == null || StorageClass is StorageClass.Static or StorageClass.GroupShared || StreamKind != StreamKind.None))
         {
-            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0327, TypeName.Info.Text, Name)));
+            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0330, TypeName.Info.Text, Name)));
             return;
         }
 
         // Only a plain RayQuery member keeps its flags in derived shaders, so arrays and structs of them stay local
         if (HoldsRayQuery(memberType) && (StorageClass != StorageClass.Static || StreamKind != StreamKind.None || memberType is not RayQueryType))
         {
-            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0329, TypeName.Info.Text, Name)));
+            table.AddError(new(TypeName.Info, string.Format(SDSLErrorMessages.SDSL0332, TypeName.Info.Text, Name)));
             return;
         }
 
         var isShaderRecord = Attributes?.OfType<AnyShaderAttribute>().Any(a => a.Name == "shaderrecord") == true;
         if (isShaderRecord && (memberType is not StructType || StorageClass != StorageClass.None || StreamKind != StreamKind.None || Value != null))
         {
-            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, "[shaderrecord] applies only to a struct shader member without static, groupshared, stream or initializer.")));
+            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0331, Name, "[shaderrecord] applies only to a struct shader member without static, groupshared, stream or initializer.")));
             return;
         }
 
@@ -817,7 +820,7 @@ public partial class ShaderMethod(
                     else if (anyAttribute.Name == "shader")
                     {
                         if (hasShaderAttribute)
-                            table.AddError(new(anyAttribute.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, "a method can have only one [shader(\"...\")] attribute.")));
+                            table.AddError(new(anyAttribute.Info, string.Format(SDSLErrorMessages.SDSL0331, Name, "a method can have only one [shader(\"...\")] attribute.")));
                         else
                         {
                             hasShaderAttribute = true;
@@ -969,29 +972,29 @@ public partial class ShaderMethod(
         string? stageName = attribute.Parameters.Count == 1 && attribute.Parameters[0] is StringLiteral s ? s.Value : null;
         if (stageName is not ("raygeneration" or "intersection" or "anyhit" or "closesthit" or "miss" or "callable"))
         {
-            table.AddError(new(attribute.Info, string.Format(SDSLErrorMessages.SDSL0328, Name,
+            table.AddError(new(attribute.Info, string.Format(SDSLErrorMessages.SDSL0331, Name,
                 "[shader(\"...\")] expects one of \"raygeneration\", \"intersection\", \"anyhit\", \"closesthit\", \"miss\" or \"callable\".")));
             return;
         }
         if (ReturnTypeName.Type != ScalarType.Void)
         {
-            table.AddError(new(ReturnTypeName.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"[shader(\"{stageName}\")] entry point must return void.")));
+            table.AddError(new(ReturnTypeName.Info, string.Format(SDSLErrorMessages.SDSL0331, Name, $"[shader(\"{stageName}\")] entry point must return void.")));
             return;
         }
         var expectedParams = stageName switch { "raygeneration" or "intersection" => 0, "miss" or "callable" => 1, _ => 2 };
         if (Parameters.Count != expectedParams)
         {
-            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"[shader(\"{stageName}\")] expects {expectedParams} parameter(s), got {Parameters.Count}.")));
+            table.AddError(new(Name.Info, string.Format(SDSLErrorMessages.SDSL0331, Name, $"[shader(\"{stageName}\")] expects {expectedParams} parameter(s), got {Parameters.Count}.")));
             return;
         }
         if (expectedParams >= 1 && (Parameters[0].Type is not StructType || (Parameters[0].Modifiers & ParameterModifiers.InOut) != ParameterModifiers.InOut))
         {
-            table.AddError(new(Parameters[0].Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"first parameter of [shader(\"{stageName}\")] must be an inout struct.")));
+            table.AddError(new(Parameters[0].Info, string.Format(SDSLErrorMessages.SDSL0331, Name, $"first parameter of [shader(\"{stageName}\")] must be an inout struct.")));
             return;
         }
         if (expectedParams == 2 && (Parameters[1].Type is not StructType || (Parameters[1].Modifiers & ParameterModifiers.Out) != 0))
         {
-            table.AddError(new(Parameters[1].Info, string.Format(SDSLErrorMessages.SDSL0328, Name, $"second parameter of [shader(\"{stageName}\")] must be an in struct.")));
+            table.AddError(new(Parameters[1].Info, string.Format(SDSLErrorMessages.SDSL0331, Name, $"second parameter of [shader(\"{stageName}\")] must be an in struct.")));
             return;
         }
         context.Add(new OpDecorateString(function.Id, Specification.Decoration.UserSemantic, "shader:" + stageName));

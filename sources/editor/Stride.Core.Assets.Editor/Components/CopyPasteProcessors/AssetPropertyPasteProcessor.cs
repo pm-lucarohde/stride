@@ -336,95 +336,26 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
             }
             else if (targetNode.Descriptor.Category == DescriptorCategory.Set)
             {
-                var targetSetDescriptor = (SetDescriptor)targetNode.Descriptor;
+                // The items of a set are indexed by their value
                 if (replace)
                 {
-                    // No index, we're replacing the whole collection
-                    if (index.IsEmpty)
+                    // Replace the whole set, or the given item
+                    var itemsToRemove = index.IsEmpty ? ((IEnumerable)targetNode.Retrieve()).Cast<object>().ToList() : [index.Value];
+                    foreach (var item in itemsToRemove)
                     {
-                        // First clear the collection
-                        var count = targetSetDescriptor.GetCollectionCount(targetNode.Retrieve());
-                        for (var j = count - 1; j >= 0; j--)
+                        var itemIndex = new NodeIndex(item);
+                        if (CanRemoveItem(collectionNode, itemIndex))
                         {
-                            var itemIndex = new NodeIndex(j);
-                            if (CanRemoveItem(collectionNode, itemIndex))
-                            {
-                                var itemToRemove = targetNode.Retrieve(itemIndex);
-                                collectionNode.Remove(itemToRemove, itemIndex);
-                            }
-                        }
-
-                        // Then add the new items
-                        var i = 0;
-                        foreach (var item in EnumerateItems(copiedData, copiedDataDescriptor))
-                        {
-                            var itemIndex = new NodeIndex(i);
-                            if (CanInsertItem(collectionNode, itemIndex, item))
-                            {
-                                InsertItem(collectionNode, itemIndex, item);
-                                i++;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // We're replacing a single item with a given index...
-                        var startIndex = index.Int;
-                        var i = 0;
-                        bool firstItemReplaced = false;
-                        foreach (var item in EnumerateItems(copiedData, copiedDataDescriptor))
-                        {
-                            var itemIndex = new NodeIndex(startIndex + i);
-                            if (!firstItemReplaced)
-                            {
-                                // We replace the first item.
-                                if (CanReplaceItem(collectionNode, itemIndex, item))
-                                {
-                                    ReplaceItem(collectionNode, itemIndex, item);
-                                    firstItemReplaced = true;
-                                    i++;
-                                }
-                            }
-                            else if (CanInsertItem(collectionNode, itemIndex, item))
-                            {
-                                // We insert the following items that have no pre-existing counter-part.
-                                InsertItem(collectionNode, itemIndex, item);
-                                i++;
-                            }
+                            collectionNode.Remove(item, itemIndex);
                         }
                     }
                 }
-                else
+                foreach (var item in EnumerateItems(copiedData, copiedDataDescriptor))
                 {
-                    // No index, we're replacing the whole collection
-                    if (index.IsEmpty)
+                    var itemIndex = new NodeIndex(item);
+                    if (CanInsertItem(collectionNode, itemIndex, item))
                     {
-                        // Add the new items
-                        var i = targetSetDescriptor.GetCollectionCount(targetNode.Retrieve());
-                        foreach (var item in EnumerateItems(copiedData, copiedDataDescriptor))
-                        {
-                            var itemIndex = new NodeIndex(i);
-                            if (CanInsertItem(collectionNode, itemIndex, item))
-                            {
-                                InsertItem(collectionNode, itemIndex, item);
-                                i++;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // Handling non-replacing paste
-                        var i = index.Int;
-                        foreach (var item in EnumerateItems(copiedData, copiedDataDescriptor))
-                        {
-                            // We're pasting a collection into the collection, let's add all items at the given index if provided or at the end of the collection.
-                            var itemIndex = new NodeIndex(i);
-                            if (CanInsertItem(collectionNode, itemIndex, item))
-                            {
-                                InsertItem(collectionNode, itemIndex, item);
-                                i++;
-                            }
-                        }
+                        InsertItem(collectionNode, itemIndex, item);
                     }
                 }
             }
@@ -566,6 +497,18 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
             public object Data { get; set; }
         }
 
+        /// <summary>
+        /// Creates the collection that holds the pasted items, which the paste then adds one by one to the target collection:
+        /// of the target type, or of <paramref name="genericFallback"/> when the target type is abstract or has no parameterless constructor.
+        /// </summary>
+        private static object CreatePastedCollection(Type collectionType, Type genericFallback, params Type[] typeArguments)
+        {
+            if (collectionType.IsValueType || (!collectionType.IsAbstract && collectionType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, Type.EmptyTypes) != null))
+                return Activator.CreateInstance(collectionType, true);
+
+            return Activator.CreateInstance(genericFallback.MakeGenericType(typeArguments));
+        }
+
         private static bool ConvertForCollection(CollectionDescriptor collectionDescriptor, [NotNull] ref object data)
         {
             if (CollectionDescriptor.IsCollection(data.GetType()))
@@ -579,7 +522,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                 if (!TypeConverterHelper.TryConvert(data, collectionDescriptor.ElementType, out convertedData))
                     return false;
 
-                var convertedCollection = Activator.CreateInstance(collectionDescriptor.Type, true);
+                var convertedCollection = CreatePastedCollection(collectionDescriptor.Type, typeof(List<>), collectionDescriptor.ElementType);
                 collectionDescriptor.Add(convertedCollection, convertedData);
                 data = convertedCollection;
             }
@@ -599,7 +542,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                 if (!TypeConverterHelper.TryConvert(data, listDescriptor.ElementType, out convertedData))
                     return false;
 
-                var convertedCollection = Activator.CreateInstance(listDescriptor.Type, true);
+                var convertedCollection = CreatePastedCollection(listDescriptor.Type, typeof(List<>), listDescriptor.ElementType);
                 listDescriptor.Add(convertedCollection, convertedData);
                 data = convertedCollection;
             }
@@ -619,7 +562,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                 if (!TypeConverterHelper.TryConvert(data, setDescriptor.ElementType, out convertedData))
                     return false;
 
-                var convertedCollection = Activator.CreateInstance(setDescriptor.Type, true);
+                var convertedCollection = CreatePastedCollection(setDescriptor.Type, typeof(HashSet<>), setDescriptor.ElementType);
                 setDescriptor.Add(convertedCollection, convertedData);
                 data = convertedCollection;
             }
@@ -645,7 +588,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                 if (value == null || !TypeConverterHelper.TryConvert(value, dictionaryDescriptor.ValueType, out value))
                     return false;
 
-                convertedDictionary = Activator.CreateInstance(dictionaryDescriptor.Type, true);
+                convertedDictionary = CreatePastedCollection(dictionaryDescriptor.Type, typeof(Dictionary<,>), dictionaryDescriptor.KeyType, dictionaryDescriptor.ValueType);
                 dictionaryDescriptor.SetValue(convertedDictionary, key, value);
             }
             data = convertedDictionary;
@@ -678,7 +621,15 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
         private static IEnumerable EnumerateItems([NotNull] object collectionOrSingleItem, ITypeDescriptor typeDescriptor)
         {
             var collectionDescriptor = typeDescriptor as CollectionDescriptor;
-            if (collectionDescriptor != null)
+            if (collectionDescriptor is SetDescriptor)
+            {
+                // A set has no index: it is enumerated
+                foreach (var item in (IEnumerable)collectionOrSingleItem)
+                {
+                    yield return item;
+                }
+            }
+            else if (collectionDescriptor != null)
             {
                 var count = collectionDescriptor.GetCollectionCount(collectionOrSingleItem);
                 for (var i = 0; i < count; i++)
@@ -711,7 +662,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                     return true;
                 }
 
-                convertedCollection = Activator.CreateInstance(collectionDescriptor.Type, true);
+                convertedCollection = CreatePastedCollection(collectionDescriptor.Type, typeof(List<>), collectionDescriptor.ElementType);
                 var sourceCollectionDescriptor = (CollectionDescriptor)TypeDescriptorFactory.Default.Find(sourceCollectionType);
                 foreach (var item in EnumerateCollection(sourceCollection, sourceCollectionDescriptor))
                 {
@@ -758,7 +709,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                     return true;
                 }
 
-                convertedList = Activator.CreateInstance(listDescriptor.Type, true);
+                convertedList = CreatePastedCollection(listDescriptor.Type, typeof(List<>), listDescriptor.ElementType);
                 var sourceListDescriptor = (ListDescriptor)TypeDescriptorFactory.Default.Find(sourceListType);
                 foreach (var item in EnumerateList(sourceList, sourceListDescriptor))
                 {
@@ -768,7 +719,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                         // (optimistic) try to convert the remaining items
                         continue;
                     }
-                    listDescriptor.Add(sourceList, obj);
+                    listDescriptor.Add(convertedList, obj);
                 }
                 return listDescriptor.GetCollectionCount(convertedList) > 0;
             }
@@ -805,9 +756,8 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                     return true;
                 }
 
-                convertedSet = Activator.CreateInstance(setDescriptor.Type, true);
-                var sourceSetDescriptor = (ListDescriptor)TypeDescriptorFactory.Default.Find(sourceSetType);
-                foreach (var item in EnumerateList(sourceSet, sourceSetDescriptor))
+                convertedSet = CreatePastedCollection(setDescriptor.Type, typeof(HashSet<>), setDescriptor.ElementType);
+                foreach (var item in EnumerateItems(sourceSet, TypeDescriptorFactory.Default.Find(sourceSetType)))
                 {
                     object obj;
                     if (!TypeConverterHelper.TryConvert(item, setDescriptor.ElementType, out obj))
@@ -815,7 +765,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                         // (optimistic) try to convert the remaining items
                         continue;
                     }
-                    setDescriptor.Add(sourceSet, obj);
+                    setDescriptor.Add(convertedSet, obj);
                 }
                 return setDescriptor.GetCollectionCount(convertedSet) > 0;
             }
@@ -852,7 +802,7 @@ namespace Stride.Core.Assets.Editor.Components.CopyPasteProcessors
                     return true;
                 }
 
-                convertedDictionary = Activator.CreateInstance(dictionaryDescriptor.Type, true);
+                convertedDictionary = CreatePastedCollection(dictionaryDescriptor.Type, typeof(Dictionary<,>), dictionaryDescriptor.KeyType, dictionaryDescriptor.ValueType);
                 var sourceDictionaryDescriptor = (DictionaryDescriptor)TypeDescriptorFactory.Default.Find(sourceDictionaryType);
                 foreach (var k in sourceDictionaryDescriptor.GetKeys(sourceDictionary))
                 {

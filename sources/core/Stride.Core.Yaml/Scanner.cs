@@ -895,7 +895,7 @@ namespace Stride.Core.Yaml
         /// </summary>
         private void DecreaseFlowLevel()
         {
-            Debug.Assert(flowLevel > 0, "Could flowLevel be zero when this method is called?");
+            // A stray ] or } comes here at level 0: the parser then reports it with a YamlException.
             if (flowLevel > 0)
             {
                 --flowLevel;
@@ -1688,7 +1688,7 @@ namespace Stride.Core.Yaml
                                 throw new SyntaxErrorException(start, mark, "While parsing a quoted scalar, find invalid Unicode character escape code.");
                             }
 
-                            scanScalarValue.Append((char) character);
+                            scanScalarValue.Append(char.ConvertFromUtf32((int) character));
 
                             // Advance the pointer.
 

@@ -292,6 +292,13 @@ namespace Stride.Rendering.Compositing
                     renderOutputValidator.Add<SpecularColorRoughnessTargetSemantic>(PixelFormat.R8G8B8A8_UNorm);
                 }
 
+                if (PostEffects.RequiresEnvironmentSpecularBuffer)
+                {
+                    renderOutputValidator.Add<EnvironmentSpecularTargetSemantic>(Platform.Type == PlatformType.Android || Platform.Type == PlatformType.iOS
+                        ? PixelFormat.R16G16B16A16_Float
+                        : PixelFormat.R11G11B10_Float);
+                }
+
                 if (PostEffects.RequiresVelocityBuffer)
                 {
                     renderOutputValidator.Add<VelocityTargetSemantic>(PixelFormat.R16G16_Float);
@@ -668,6 +675,8 @@ namespace Stride.Rendering.Compositing
                 drawDepthStencilFormat = DepthBufferFormat;
             }
 
+            var callerDepthStencil = drawContext.CommandList.DepthStencilBuffer;
+
             using (drawContext.PushRenderTargetsAndRestore())
             {
                 // Render Shadow maps
@@ -712,6 +721,14 @@ namespace Stride.Rendering.Compositing
 
                             for (var i = 0; i < 2; i++)
                             {
+                                // The first eye leaves the targets it resolved or sampled (MSAA, depth) as shader resources
+                                if (i > 0)
+                                {
+                                    foreach (var renderTarget in currentRenderTargets)
+                                        drawContext.CommandList.ResourceBarrierTransition(renderTarget, BarrierLayout.RenderTarget);
+                                    drawContext.CommandList.ResourceBarrierTransition(currentDepthStencil, BarrierLayout.DepthStencilWrite);
+                                }
+
                                 drawContext.CommandList.SetRenderTargets(currentDepthStencil, CollectionsMarshal.AsSpan(currentRenderTargets));
 
                                 if (!hasPostEffects) // need to change the viewport between each eye
@@ -768,6 +785,10 @@ namespace Stride.Rendering.Compositing
                     }
                 }
             }
+
+            // The caller's depth buffer is bound again: the transparent stage left it read-only, the post effects as a shader resource
+            if (callerDepthStencil != null)
+                drawContext.CommandList.ResourceBarrierTransition(callerDepthStencil, BarrierLayout.DepthStencilWrite);
 
             // Clear intermediate results
             currentRenderTargets.Clear();

@@ -50,6 +50,7 @@ and, for the whole run:
 | `CorpusEntriesRoundTrip` | always | the permutation files read back with the same hashes |
 | `SaveBaseline` | explicit | compiles the corpus into the baseline folder (`STRIDE_SHADER_CORPUS_BASELINE`, default `ShaderCorpus.baseline/` next to the test assembly) |
 | `MatchesBaseline` | explicit | compiles the corpus into the output folder (`STRIDE_SHADER_CORPUS_OUTPUT`, default `ShaderCorpus/` next to the test assembly), compares with the baseline, and fails on a difference |
+| `ShaderCorpusMslTests` | explicit (SPIRV-Cross on Windows) | compiles every permutation for Vulkan and translates each stage to Metal (MSL) with SPIRV-Cross, as MoltenVK does on macOS and iOS, and fails on a stage that doesn't translate. It takes every core: from 15 s on a desktop to 2.5 min on a CI runner |
 
 Explicit tests run when selected in the IDE, or from the command line with `-- xUnit.Explicit=on`.
 
@@ -110,7 +111,8 @@ The `Shader corpus (Direct3D11)` (Windows) and `Shader corpus (Vulkan)` (Linux) 
 (`.github/workflows/test-shader-corpus.yml`) run on every PR and master push that touches the engine, the shaders or
 the compiler. Each one runs `SaveBaseline` with the parent commit (for a PR, the master commit its merge commit is
 based on) and `MatchesBaseline` with the commit itself, both on the commit's `corpus.json`. The job summary shows
-`summary.md`; the `shader-corpus-<platform>` artifact has the whole report and `diff.txt`.
+`summary.md`; the `shader-corpus-<platform>` artifact has the whole report and `diff.txt`. The Direct3D11 job then runs
+`ShaderCorpusMslTests`.
 
 Results are cached per commit, platform and `corpus.json`: a master push saves its own, so a PR usually reuses the
 result of its base and compiles only itself.
@@ -203,6 +205,9 @@ branch that has the file: **Run workflow** on its page (needs write access), or
 Game tests, end-user sample tests and Game Studio opt in at startup. Set `STRIDE_SHADER_CORPUS_CAPTURE=<folder>`
 before launching one of these hosts to record its effect permutations. `STRIDE_SHADER_CORPUS_TAG=<source name>`
 can label the entries. The default tag is the test suite for a game test and the entry assembly name for other hosts.
+A host that runs several applications in one process, each with a game of its own, tags each one with the
+`ShaderCorpusSource` of its effect compiler (`EffectSystem.Compiler`). Each tag gets its own file for a permutation
+that several applications compile, and reading the folder merges them into one entry with every tag as a source.
 
 Games opt in from their own code. In a diagnostic build, call
 `Stride.Shaders.Compiler.ShaderCorpusCapture.Enable("shader-corpus")` before starting the game, or call

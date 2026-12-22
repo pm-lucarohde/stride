@@ -41,7 +41,6 @@ using Stride.Editor.Build;
 using Stride.Editor.Preview;
 using Stride.GameStudio.Helpers;
 using Stride.GameStudio.Layout;
-using Stride.GameStudio.Logs;
 using Stride.GameStudio.Plugin;
 using Stride.GameStudio.Services;
 using Stride.GameStudio.View;
@@ -145,6 +144,8 @@ public static partial class Program
         // The managed handlers above can't see a native access violation (native interop, GPU drivers) — it kills
         // the process first. Arm the native handler so such a crash is captured and offered to the reporter too.
         Stride.CrashReport.NativeCrashReporting.Install("GameStudio");
+        // The errors Game Studio recovers from are offered to the reporter too; it marks those the code of the project threw
+        NonFatalErrorReporting.Initialize("GameStudio", StrideVersion.NuGetVersion, Stride.Core.Reflection.AssemblyContainer.IsLoadedByContainer);
         // Sweep crash-routing dirs left by previous sessions.
         CompilerCrashRouting.PruneStaleSessions();
         // Lets the launcher see us during uninstall even when we run as a dotnet process (see HostInstanceMutex).
@@ -260,7 +261,7 @@ public static partial class Program
                 }
             }
 
-            // The session, or the .NET SDK that dotnet uses here, may need another .NET major than we run on: re-execute on
+            // The session, or the .NET SDK it must use here, may need another .NET major than we run on: re-execute on
             // it before any window. The AutoTesting host stays put.
             if (appHosted == null)
             {
@@ -422,7 +423,7 @@ public static partial class Program
 
             try
             {
-                // The SDK that dotnet uses for the session, as the host decision did
+                // The SDK of the session that this process's major loads, as the host decision expected
                 PackageSessionPublicHelper.FindAndSetMSBuildVersion(UPath.IsNullOrEmpty(initialSessionPath)
                     ? Environment.CurrentDirectory
                     : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(initialSessionPath.ToOSPath())));

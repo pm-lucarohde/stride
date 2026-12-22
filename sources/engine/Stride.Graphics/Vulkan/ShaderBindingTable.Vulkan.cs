@@ -70,19 +70,19 @@ public partial class ShaderBindingTable
                 size = (ulong)sizeInBytes,
                 usage = VkBufferUsageFlags.ShaderBindingTableKHR | VkBufferUsageFlags.ShaderDeviceAddress | VkBufferUsageFlags.TransferDst,
             };
-            device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(device.NativeDevice, &bufferCreateInfo, null, out NativeBuffer));
+            device.CheckResult(device.NativeDeviceApi.vkCreateBuffer(&bufferCreateInfo, null, out NativeBuffer));
             SetDebugName();
 
-            device.NativeDeviceApi.vkGetBufferMemoryRequirements(device.NativeDevice, NativeBuffer, out var memReq);
+            device.NativeDeviceApi.vkGetBufferMemoryRequirements(NativeBuffer, out var memReq);
             AllocateMemory(VkMemoryPropertyFlags.DeviceLocal, memReq, deviceAddress: true);
-            device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(device.NativeDevice, NativeBuffer, NativeMemory, 0));
+            device.CheckResult(device.NativeDeviceApi.vkBindBufferMemory(NativeBuffer, NativeMemory, 0));
             device.RegisterBufferMemoryUsage(sizeInBytes);
             memoryUsageRegistered = true;
 
             UploadToBuffer(hostData);
 
             var addressInfo = new VkBufferDeviceAddressInfo { sType = VkStructureType.BufferDeviceAddressInfo, buffer = NativeBuffer };
-            var baseAddress = device.NativeDeviceApi.vkGetBufferDeviceAddress(device.NativeDevice, &addressInfo);
+            var baseAddress = device.NativeDeviceApi.vkGetBufferDeviceAddress(&addressInfo);
 
             RayGenRegion = new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + rayGenOffset, stride = rayGenSize, size = rayGenSize };
             MissRegion = missSize > 0 ? new VkStridedDeviceAddressRegionKHR { deviceAddress = baseAddress + missOffset, stride = missStride, size = missSize } : default;
@@ -149,10 +149,9 @@ public partial class ShaderBindingTable
                 PipelineBarriers.Record(device.NativeDeviceApi, commandBuffer, bufferBarriers: [
                     PipelineBarriers.BufferBarrier(NativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, VkPipelineStageFlags.RayTracingShaderKHR, VkAccessFlags.ShaderRead)]);
 
-                device.CheckResult(device.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
                 submitted = true;
-                var copyFenceValue = device.ExecuteAndWaitCopyQueueGPU(commandBuffer);
-                device.NativeCopyCommandPools.Value.RecycleObject(copyFenceValue, commandBuffer);
+                var copySyncPoint = device.ExecuteAndWaitCopyQueueGPU(commandBuffer, this);
+                device.NativeCopyCommandPools.Value.RecycleObject(copySyncPoint.Value, commandBuffer);
             }
             finally
             {

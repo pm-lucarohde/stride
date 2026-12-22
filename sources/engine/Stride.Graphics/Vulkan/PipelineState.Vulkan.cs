@@ -80,7 +80,7 @@ namespace Stride.Graphics
             finally
             {
                 // Cleanup shader modules (since module is shared between each stage, cleaning first stage is enough)
-                GraphicsDevice.NativeDeviceApi.vkDestroyShaderModule(GraphicsDevice.NativeDevice, stages[0].module, allocator: null);
+                GraphicsDevice.NativeDeviceApi.vkDestroyShaderModule(stages[0].module, allocator: null);
                 FreeShaderStages(stages);
             }
         }
@@ -100,7 +100,7 @@ namespace Stride.Graphics
                     };
 
                     fixed (VkPipeline* nativePipelinePtr = &NativePipeline)
-                        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateComputePipelines(GraphicsDevice.NativeDevice, GraphicsDevice.NativePipelineCache, 1, &createInfo, allocator: null, nativePipelinePtr));
+                        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateComputePipelines(GraphicsDevice.NativePipelineCache, 1, &createInfo, allocator: null, nativePipelinePtr));
                 }
             }
             else
@@ -276,7 +276,7 @@ namespace Stride.Graphics
                         pTessellationState = &tessellationState,
                     };
                     fixed (VkPipeline* nativePipelinePtr = &NativePipeline)
-                        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateGraphicsPipelines(GraphicsDevice.NativeDevice, GraphicsDevice.NativePipelineCache, createInfoCount: 1, &createInfo, allocator: null, nativePipelinePtr));
+                        GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateGraphicsPipelines(GraphicsDevice.NativePipelineCache, createInfoCount: 1, &createInfo, allocator: null, nativePipelinePtr));
                 }
             }
         }
@@ -412,11 +412,11 @@ namespace Stride.Graphics
                     setLayoutCount = usesBindlessResources ? 3u : 1u,
                     pSetLayouts = setLayouts
                 };
-                device.CheckResult(device.NativeDeviceApi.vkCreatePipelineLayout(device.NativeDevice, &pipelineLayoutCreateInfo, allocator: null, out nativeLayout));
+                device.CheckResult(device.NativeDeviceApi.vkCreatePipelineLayout(&pipelineLayoutCreateInfo, allocator: null, out nativeLayout));
             }
             catch
             {
-                device.NativeDeviceApi.vkDestroyDescriptorSetLayout(device.NativeDevice, nativeDescriptorSetLayout, allocator: null);
+                device.NativeDeviceApi.vkDestroyDescriptorSetLayout(nativeDescriptorSetLayout, allocator: null);
                 nativeDescriptorSetLayout = VkDescriptorSetLayout.Null;
                 throw;
             }
@@ -436,11 +436,9 @@ namespace Stride.Graphics
 
             // Create shader module (shared by all stages)
             var shaderBytecode = stages[0].Data;
-            if (!device.SupportsScalarBlockLayout && GraphicsDevice.TightStructuredBuffers(shaderBytecode) is { } tightBuffers)
-                throw new NotSupportedException($"Vulkan: structured buffer(s) {tightBuffers} use Direct3D's tight layout (float3 elements, or a size that is not a multiple of 16), which needs the Vulkan scalarBlockLayout feature; this device doesn't support it.");
             if (device.MissingShaderCapability(shaderBytecode) is { } capability)
                 throw new NotSupportedException($"Vulkan: the shader uses {capability}, which Stride doesn't enable on this device ({device.Adapter?.Description}).");
-            device.CheckResult(device.NativeDeviceApi.vkCreateShaderModule(device.NativeDevice, shaderBytecode, allocator: null, out var shaderModule));
+            device.CheckResult(device.NativeDeviceApi.vkCreateShaderModule(shaderBytecode, allocator: null, out var shaderModule));
             try
             {
                 for (int i = 0; i < stages.Length; i++)
@@ -469,7 +467,7 @@ namespace Stride.Graphics
             catch
             {
                 FreeShaderStages(nativeStages);
-                device.NativeDeviceApi.vkDestroyShaderModule(device.NativeDevice, shaderModule, allocator: null);
+                device.NativeDeviceApi.vkDestroyShaderModule(shaderModule, allocator: null);
                 throw;
             }
 

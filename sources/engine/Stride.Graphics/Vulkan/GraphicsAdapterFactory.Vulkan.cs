@@ -21,6 +21,32 @@ namespace Stride.Graphics
         private static GraphicsAdapterFactoryInstance debugInstance;
 
         /// <summary>
+        ///   Gets the hook that creates the Vulkan instances and devices, or <see langword="null"/> when Stride creates them.
+        /// </summary>
+        internal static VulkanCreationHook CreationHook { get; private set; }
+
+        /// <summary>
+        ///   Sets the hook that creates the Vulkan instances and devices, or removes it with <see langword="null"/>.
+        /// </summary>
+        /// <remarks>
+        ///   Set it before a device is created. When the adapters were already listed, their instance was created without
+        ///   it: they are listed again. Removing it leaves the instances as they are: each keeps the hook that created it,
+        ///   which creates its devices.
+        /// </remarks>
+        internal static void SetVulkanCreationHook(VulkanCreationHook hook)
+        {
+            lock (StaticLock)
+            {
+                if (CreationHook == hook)
+                    return;
+
+                CreationHook = hook;
+                if (hook is not null && isInitialized)
+                    Dispose();
+            }
+        }
+
+        /// <summary>
         /// Initializes all adapters with the specified factory.
         /// </summary>
         internal static unsafe void InitializeInternal()
@@ -38,15 +64,15 @@ namespace Stride.Graphics
             result.CheckResult();
 
             // Create the default instance to enumerate physical devices
-            defaultInstance = new GraphicsAdapterFactoryInstance(false);
+            defaultInstance = new GraphicsAdapterFactoryInstance(false, CreationHook);
             uint physicalDevicesCount = 0;
-            defaultInstance.NativeInstanceApi.vkEnumeratePhysicalDevices(defaultInstance.NativeInstance, &physicalDevicesCount, null).CheckResult();
+            defaultInstance.NativeInstanceApi.vkEnumeratePhysicalDevices(&physicalDevicesCount, null).CheckResult();
 
             if (physicalDevicesCount == 0)
                 throw new Exception("Vulkan: Failed to find GPUs with Vulkan support");
 
             Span<VkPhysicalDevice> nativePhysicalDevices = stackalloc VkPhysicalDevice[(int)physicalDevicesCount];
-            defaultInstance.NativeInstanceApi.vkEnumeratePhysicalDevices(defaultInstance.NativeInstance, nativePhysicalDevices).CheckResult();
+            defaultInstance.NativeInstanceApi.vkEnumeratePhysicalDevices(nativePhysicalDevices).CheckResult();
             
             var physicalDevices = new List<(VkPhysicalDevice Device, VkPhysicalDeviceProperties Properties, VkPhysicalDeviceDriverProperties DriverProperties, long AdapterUid, int EnumerationIndex, bool HasValidLuid)>();
             for (int index = 0; index < nativePhysicalDevices.Length; index++)
@@ -138,7 +164,7 @@ namespace Stride.Graphics
 
                 if (enableValidation)
                 {
-                    return debugInstance ?? (debugInstance = new GraphicsAdapterFactoryInstance(true));
+                    return debugInstance ?? (debugInstance = new GraphicsAdapterFactoryInstance(true, CreationHook));
                 }
                 else
                 {
@@ -154,6 +180,11 @@ namespace Stride.Graphics
 
         internal VkInstance NativeInstance;
         internal VkInstanceApi NativeInstanceApi;
+
+        /// <summary>
+        ///   The hook that created this instance and creates its devices, or <see langword="null"/>.
+        /// </summary>
+        internal readonly VulkanCreationHook CreationHook;
         internal bool HasXlibSurfaceSupport;
         internal bool HasSurfaceSupport;
         internal bool HasDebugUtilsSupport;
@@ -176,15 +207,20 @@ namespace Stride.Graphics
         ///   Creates the Vulkan instance and, when requested, its validation layer and debug messenger.
         /// </summary>
         /// <param name="enableValidation">Enable the Khronos validation layer.</param>
+        /// <param name="creationHook">The hook that creates the instance and its devices, or <see langword="null"/> for Vulkan's functions.</param>
         /// <remarks>
         ///   <c>STRIDE_VULKAN_SYNC_VALIDATION=1</c> adds synchronization validation. The validation layer
         ///   provides its extension, so the ICD's instance extension list does not include it.
         ///   On layers that have it, the <c>syncval_shader_accesses_heuristic</c> setting is turned on too:
         ///   without it, synchronization validation ignores every buffer and image a shader reads or
         ///   writes through a descriptor.
+        ///   <c>STRIDE_VULKAN_GPU_VALIDATION=1</c> adds GPU-assisted validation, which instruments the shaders to check
+        ///   their descriptor and buffer accesses on the GPU, like GPU-based validation does on Direct3D 12.
         /// </remarks>
-        public unsafe GraphicsAdapterFactoryInstance(bool enableValidation)
+        public unsafe GraphicsAdapterFactoryInstance(bool enableValidation, VulkanCreationHook creationHook = null)
         {
+            CreationHook = creationHook;
+
             var pEngineName = new VkUtf8ReadOnlyString("Stride"u8);
             var applicationInfo = new VkApplicationInfo
             {
@@ -267,14 +303,16 @@ namespace Stride.Graphics
             if (enablePortabilityEnumeration)
                 desiredExtensionNames.Add(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
 
-            bool enableDebugUtils = enableValidation && availableExtensionNames.Contains(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            // Also without validation: this instance is created before a device asks for GPU markers
+            bool enableDebugUtils = availableExtensionNames.Contains(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
             if (enableDebugUtils)
                 desiredExtensionNames.Add(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-            HasDebugUtilsSupport = enableDebugUtils;
 
             bool enableSyncValidation = enableValidation
                 && Environment.GetEnvironmentVariable("STRIDE_VULKAN_SYNC_VALIDATION") == "1";
-            if (enableSyncValidation)
+            bool enableGpuValidation = enableValidation
+                && Environment.GetEnvironmentVariable("STRIDE_VULKAN_GPU_VALIDATION") == "1";
+            if (enableSyncValidation || enableGpuValidation)
                 desiredExtensionNames.Add(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
 
             using VkStringArray ppEnabledLayerNames = new(enabledLayerNames);
@@ -291,14 +329,19 @@ namespace Stride.Graphics
                 ppEnabledExtensionNames = ppEnabledExtensionNames,
             };
 
-            var syncValidationFeature = VkValidationFeatureEnableEXT.SynchronizationValidation;
+            var enabledValidationFeatures = stackalloc VkValidationFeatureEnableEXT[2];
+            uint enabledValidationFeatureCount = 0;
+            if (enableSyncValidation)
+                enabledValidationFeatures[enabledValidationFeatureCount++] = VkValidationFeatureEnableEXT.SynchronizationValidation;
+            if (enableGpuValidation)
+                enabledValidationFeatures[enabledValidationFeatureCount++] = VkValidationFeatureEnableEXT.GpuAssisted;
             var validationFeatures = new VkValidationFeaturesEXT
             {
                 sType = VkStructureType.ValidationFeaturesEXT,
-                enabledValidationFeatureCount = 1,
-                pEnabledValidationFeatures = &syncValidationFeature,
+                enabledValidationFeatureCount = enabledValidationFeatureCount,
+                pEnabledValidationFeatures = enabledValidationFeatures,
             };
-            if (enableSyncValidation)
+            if (enabledValidationFeatureCount > 0)
                 instanceCreateInfo.pNext = &validationFeatures;
 
             // Silence MoltenVK's per-instance info dump (153-line extension list, device banner).
@@ -351,7 +394,9 @@ namespace Stride.Graphics
                 if (layerSettingCount > 0)
                     instanceCreateInfo.pNext = &layerSettings;
 
-                result = vkCreateInstance(&instanceCreateInfo, out NativeInstance);
+                result = creationHook is not null
+                    ? creationHook.CreateInstance(&instanceCreateInfo, out NativeInstance)
+                    : vkCreateInstance(&instanceCreateInfo, out NativeInstance);
             }
             if (result != VK_SUCCESS)
                 throw new InvalidOperationException($"Failed to create vulkan instance: {result}");
@@ -363,13 +408,20 @@ namespace Stride.Graphics
                     ? "Vulkan synchronization validation enabled, shader accesses included"
                     : $"Vulkan synchronization validation enabled, shader accesses not checked (validation layer {validationLayerVersion} is older than {ShaderAccessesHeuristicMinimumLayerVersion})");
             }
+            if (enableGpuValidation)
+                Log.Info("Vulkan GPU-assisted validation enabled");
 
-            NativeInstanceApi = GetApi(NativeInstance);
+            NativeInstanceApi = new VkInstanceApi(NativeInstance);
 
-            // Create debug messenger only if the extension was actually enabled and the function is available.
+            HasDebugUtilsSupport = enableDebugUtils
+                && NativeInstanceApi.vkCmdBeginDebugUtilsLabelEXT_ptr != default
+                && NativeInstanceApi.vkCmdEndDebugUtilsLabelEXT_ptr != default
+                && NativeInstanceApi.vkSetDebugUtilsObjectNameEXT_ptr != default;
+
+            // Create debug messenger only with the validation layer, and if the extension was actually enabled and the function is available.
             // The Vulkan loader may advertise VK_EXT_debug_utils but fail to provide the function
             // if no validation layers are installed.
-            if (enableDebugUtils && NativeInstanceApi.vkCreateDebugUtilsMessengerEXT_ptr != default)
+            if (enableValidation && enableDebugUtils && NativeInstanceApi.vkCreateDebugUtilsMessengerEXT_ptr != default)
             {
                 var createInfo = new VkDebugUtilsMessengerCreateInfoEXT
                 {
@@ -379,7 +431,7 @@ namespace Stride.Graphics
                     pfnUserCallback = &DebugReport
                 };
 
-                NativeInstanceApi.vkCreateDebugUtilsMessengerEXT(NativeInstance, &createInfo, null, out debugReportCallback).CheckResult();
+                NativeInstanceApi.vkCreateDebugUtilsMessengerEXT(&createInfo, null, out debugReportCallback).CheckResult();
             }
         }
 
@@ -526,11 +578,11 @@ namespace Stride.Graphics
         {
             if (debugReportCallback != VkDebugUtilsMessengerEXT.Null)
             {
-                NativeInstanceApi.vkDestroyDebugUtilsMessengerEXT(NativeInstance, debugReportCallback, null);
+                NativeInstanceApi.vkDestroyDebugUtilsMessengerEXT(debugReportCallback, null);
                 debugReportCallback = VkDebugUtilsMessengerEXT.Null;
             }
 
-            NativeInstanceApi.vkDestroyInstance(NativeInstance, null);
+            NativeInstanceApi.vkDestroyInstance(null);
         }
     }
 }
