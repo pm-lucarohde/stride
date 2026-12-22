@@ -35,7 +35,8 @@ internal sealed class RayTracingScene : IDisposable
     private readonly Dictionary<MaterialKey, SceneMaterial> materials = [];
     private readonly Dictionary<GraphicsResource, BindlessEntry> bindlessEntries = [];
     private readonly ConditionalWeakTable<Model, Matrix[]> proxyNodeMatrices = [];
-    private readonly HashSet<MeshDraw> unsupportedDraws = [];
+    private readonly Dictionary<MeshDraw, RejectedDraw> unsupportedDraws = [];
+    private readonly List<MeshDraw> releasedUnsupportedDraws = [];
     private readonly Dictionary<RenderMesh, DeformedLayout> unsupportedDeformed = [];
     private readonly List<RenderMesh> releasedUnsupportedDeformed = [];
     private readonly Slots geometrySlots = new();
@@ -405,15 +406,19 @@ internal sealed class RayTracingScene : IDisposable
             ReleaseGeometry(geometry);
             geometries.Remove(key);
         }
-        else if (unsupportedDraws.Contains(draw))
+        else if (unsupportedDraws.TryGetValue(draw, out var rejected))
         {
-            return null;
+            rejected.LastUsedFrame = frame;
+            if (rejected.Matches(draw))
+                return null;
+            unsupportedDraws.Remove(draw);
         }
 
         geometry = CreateGeometry(draw, name, alphaTested);
         if (geometry is null)
         {
-            unsupportedDraws.Add(draw);
+            // Warned once: tried again only when the draw gets another layout
+            unsupportedDraws[draw] = new RejectedDraw(draw) { LastUsedFrame = frame };
             return null;
         }
         geometry.LastUsedFrame = frame;
@@ -697,6 +702,15 @@ internal sealed class RayTracingScene : IDisposable
             deformedGeometries.Remove(mesh);
         }
         releasedDeformed.Clear();
+
+        foreach (var (draw, rejected) in unsupportedDraws)
+        {
+            if (frame - rejected.LastUsedFrame > FramesBeforeRelease)
+                releasedUnsupportedDraws.Add(draw);
+        }
+        foreach (var draw in releasedUnsupportedDraws)
+            unsupportedDraws.Remove(draw);
+        releasedUnsupportedDraws.Clear();
 
         foreach (var (mesh, rejected) in unsupportedDeformed)
         {
@@ -1114,12 +1128,14 @@ internal sealed class RayTracingScene : IDisposable
         private readonly int indexOffset = draw.IndexBuffer?.Offset ?? 0;
         private readonly int drawCount = draw.DrawCount;
         private readonly int startLocation = draw.StartLocation;
+        private readonly PrimitiveType primitiveType = draw.PrimitiveType;
 
         public bool Matches(MeshDraw current)
         {
             if (current.VertexBuffers.Length != vertexBuffers.Length || current.IndexBuffer?.Buffer != indexBuffer
                 || (current.IndexBuffer?.Is32Bit ?? false) != indexIs32Bit || (current.IndexBuffer?.Offset ?? 0) != indexOffset
-                || current.DrawCount != drawCount || current.StartLocation != startLocation)
+                || current.DrawCount != drawCount || current.StartLocation != startLocation
+                || current.PrimitiveType != primitiveType)
                 return false;
             for (int i = 0; i < vertexBuffers.Length; i++)
             {
@@ -1131,6 +1147,15 @@ internal sealed class RayTracingScene : IDisposable
 
         public static bool SameBinding(in VertexBufferBinding a, in VertexBufferBinding b)
             => a.Buffer == b.Buffer && a.Offset == b.Offset && a.Stride == b.Stride && a.Count == b.Count && Equals(a.Declaration, b.Declaration);
+    }
+
+    private sealed class RejectedDraw(MeshDraw draw)
+    {
+        private readonly DrawLayout layout = new(draw);
+
+        public int LastUsedFrame;
+
+        public bool Matches(MeshDraw current) => layout.Matches(current);
     }
 
     private sealed class Geometry(MeshDraw draw)
