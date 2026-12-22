@@ -27,6 +27,29 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             return SurfelRaySpread(radius) <= 0.0 || Rand01(rng) < CenterShare;
         }
 
+        /// <summary>Finds the surface below a point, and its height over the plane that lies SupportHeight below the point.</summary>
+        bool FindSupport(float3 above, float3 normal, out float height)
+        {
+            RayDesc ray;
+            ray.Origin = above;
+            ray.Direction = -normal;
+            ray.TMin = 0.001;
+            ray.TMax = 2.0 * SupportHeight;
+            RayQuery<RAY_FLAG_NONE> query;
+            query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+            while (query.Proceed())
+            {
+                if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                {
+                    if (TestAlphaHit(query.CandidateInstanceID(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+                        query.CommitNonOpaqueTriangleHit();
+                }
+            }
+            bool found = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+            height = found ? SupportHeight - query.CommittedRayT() : 0.0;
+            return found;
+        }
+
         /// <summary>Gets a start point on the surfel's disc that lies on the same surface, or else its center.</summary>
         float3 SurfelRayOrigin(float3 pos, float3 normal, float radius, uint seed)
         {
@@ -44,8 +67,9 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             // Past an edge or behind a wall, the opposite side of the disc is tried before the center
             for (int i = 0; i < 2; i++)
             {
-                if (IsVisible(above, side, distance) && !IsVisible(above + side * distance, -normal, 2.0 * SupportHeight))
-                    return pos + side * distance + lift;
+                float height;
+                if (IsVisible(above, side, distance) && FindSupport(above + side * distance, normal, height))
+                    return pos + side * distance + normal * height + lift;
                 side = -side;
             }
             return pos + lift;
