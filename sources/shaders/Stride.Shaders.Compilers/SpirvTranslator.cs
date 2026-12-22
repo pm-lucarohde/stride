@@ -259,7 +259,7 @@ public unsafe partial record struct SpirvTranslator(ReadOnlyMemory<uint> Words)
     /// <summary>The register space of the shader record constants on Direct3D 12, as the local root signature of a ray tracing pipeline declares it.</summary>
     internal const uint ShaderRecordRegisterSpace = 30;
 
-    // SPVC_HLSL_SHADER_RECORD_DESC_SET, from the patch of deps/spirv-cross
+    // SPVC_HLSL_SHADER_RECORD_DESC_SET, from the ray tracing patch of the SPIRV-Cross build in stride3d/stride-deps
     const uint ShaderRecordDescriptorSet = ~1u;
 
     // SPVC_COMPILER_OPTION_HLSL_TESS_INPUT_CONTROL_POINTS, which Silk.NET's CompilerOption doesn't have yet.
