@@ -4,6 +4,8 @@
 using System.Linq;
 using Stride.Core.Mathematics;
 using Stride.Engine;
+using Stride.Rendering.Compositing;
+using Stride.Rendering.Images;
 using Stride.Rendering.Materials.ComputeColors;
 using Stride.Rendering.RayTracing.SurfelGI;
 using Xunit;
@@ -17,15 +19,19 @@ public class LightSurfelGITest : RayTracingGameTestBase
     private static readonly Vector3 Offset = new(-3.5f, -3.5f, 0);
 
     private readonly bool withLight;
+    private readonly bool withReflections;
 
     public LightSurfelGITest() : this(true)
     {
     }
 
-    private LightSurfelGITest(bool withLight)
+    private LightSurfelGITest(bool withLight, bool withReflections = false)
     {
         this.withLight = withLight;
+        this.withReflections = withReflections;
     }
+
+    protected override bool UsesPostEffects => withReflections;
 
     protected override void SetUpScene()
     {
@@ -35,6 +41,11 @@ public class LightSurfelGITest : RayTracingGameTestBase
         settings.ProbeLevels = 1;
         settings.ProbesPerFrame = 192;
         settings.ProbeHysteresis = 0;
+        if (Renderer.PostEffects is PostProcessingEffects effects)
+        {
+            effects.DisableAll();
+            effects.LocalReflections.Enabled = true;
+        }
         AddAmbientLight(Sky);
         // Camera and plane move to negative x and y, so every probe around the plane has negative cells
         TestScene.Entities.First(e => e.Get<CameraComponent>() is not null).Transform.Position += Offset;
@@ -58,5 +69,19 @@ public class LightSurfelGITest : RayTracingGameTestBase
         // Light colors are sRGB and the game renders in linear space
         Assert.Equal(Sky.ToLinear().R, plain.R, 0.01f);
         Assert.InRange(lit.R / plain.R, 1.8f, 2.1f);
+    }
+
+    // Local reflections take the environment specular light off the color, and the GI light has none
+    [SkippableFact]
+    public void LocalReflectionsKeepTheSurfelGILight()
+    {
+        var plain = new LightSurfelGITest();
+        RunGameTest(plain);
+        Skip.If(plain.Renderer is null, "The device cannot trace rays inline with bindless tables.");
+        var reflected = new LightSurfelGITest(withLight: true, withReflections: true);
+        RunGameTest(reflected);
+
+        Assert.True(reflected.Renderer.OpaqueRenderStage.OutputValidator.Find<EnvironmentSpecularTargetSemantic>() >= 0);
+        Assert.Equal(plain.Pixel(Size / 2, Size / 2).R, reflected.Pixel(Size / 2, Size / 2).R, 0.01f);
     }
 }
