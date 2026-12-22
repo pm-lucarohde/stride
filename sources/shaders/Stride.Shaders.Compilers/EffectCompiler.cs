@@ -368,7 +368,7 @@ namespace Stride.Shaders.Compiler
                     if (OperatingSystem.IsWindows())
                     {
                         var (hasRayTracingLibrary, needsDxc) = NeedsDxcRoute(spirvBytecode, entryPoints);
-                        if (needsDxc)
+                        if (needsDxc || shaderMixinSource.Macros.Any(x => x.Name == UseDxcMacro))
                         {
                             if (!CompileD3D12WithDxc(spirvBytecode, entryPoints, hasRayTracingLibrary, effectParameters, fullEffectName, mixinObjectId, shaderStageBytecodes, log))
                                 return BackendFailed();
@@ -640,6 +640,9 @@ namespace Stride.Shaders.Compiler
             }
             return stages.ToArray();
         }
+
+        // Set by StrideEffectBase for StrideEffectBaseKeys.UseDxc
+        private const string UseDxcMacro = "STRIDE_USE_DXC";
 
         /// <summary>Decides whether a Direct3D 12 effect must route through SPIRV-Cross + DXC instead of spirv_to_dxil.</summary>
         internal static (bool HasRayTracingLibrary, bool NeedsDxc) NeedsDxcRoute(
