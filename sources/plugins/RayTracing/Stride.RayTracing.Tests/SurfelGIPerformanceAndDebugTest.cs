@@ -257,7 +257,7 @@ public class SurfelGIPerformanceAndDebugTest : RayTracingGameTestBase
         public Vector4 BlendWeights;
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(RayTracingDebugView.Surfels)]
     [InlineData(RayTracingDebugView.GridHeatmap)]
     [InlineData(RayTracingDebugView.Variance)]
@@ -268,11 +268,10 @@ public class SurfelGIPerformanceAndDebugTest : RayTracingGameTestBase
     {
         var game = new SurfelGIPerformanceAndDebugTest(output, view, benchmark1440p: false);
         RunGameTest(game);
-        if (game.Renderer is null)
-            return;
+        Skip.If(game.Renderer is null, "The device cannot trace rays inline with bindless tables.");
 
         var center = game.Pixel(Size / 2, Size / 2);
-        Assert.True(center.R + center.G + center.B > 0.01f, $"Expected non-black debug view {view}, got {center}");
+        Assert.True(center.R + center.G + center.B > 0.05f, $"Expected non-black debug view {view}, got {center}");
         Assert.True(game.memoryReport.TotalFixedBytes > 0);
     }
 

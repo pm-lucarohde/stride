@@ -587,17 +587,17 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         Assert.True(oblique.WallBlotchRms < 2.0f, $"Oblique wall blotch RMS too high: {oblique.WallBlotchRms:F2}");
         Assert.True(oblique.IndirectWallRms < 2.0f, $"Oblique wall indirect RMS too high: {oblique.IndirectWallRms:F2}");
         Assert.True(oblique.BandMedLumaP99 < 0.60f, $"Oblique wall med-band P99 too high: {oblique.BandMedLumaP99:F2}");
-        Assert.True(oblique.BandCellLumaP99 < 1.40f, $"Oblique wall cell-band luma P99 too high: {oblique.BandCellLumaP99:F2}");
-        Assert.True(oblique.BandCellIndChromaP99 < 1.40f, $"Oblique wall indirect cell-band chroma P99 too high: {oblique.BandCellIndChromaP99:F2}");
+        Assert.True(oblique.BandCellLumaP99 < 1.00f, $"Oblique wall cell-band luma P99 too high: {oblique.BandCellLumaP99:F2}");
+        Assert.True(oblique.BandCellIndChromaP99 < 1.20f, $"Oblique wall indirect cell-band chroma P99 too high: {oblique.BandCellIndChromaP99:F2}");
         Assert.True(oblique.CreaseMaxDip < 6.0f, $"Oblique wall-floor crease dip too high: {oblique.CreaseMaxDip:F2}");
         Assert.Equal(0, oblique.CreaseDarkPixels);
 
         var upper = game.Metrics["UpperWallCeiling"];
-        Assert.True(upper.WallBlotchRms < 2.5f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
-        Assert.True(upper.IndirectWallRms < 2.5f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
-        Assert.True(upper.BandCellLumaP99 < 1.10f, $"Upper wall cell-band luma P99 too high: {upper.BandCellLumaP99:F2}");
+        Assert.True(upper.WallBlotchRms < 1.8f, $"Upper wall blotch RMS too high: {upper.WallBlotchRms:F2}");
+        Assert.True(upper.IndirectWallRms < 2.0f, $"Upper wall indirect RMS too high: {upper.IndirectWallRms:F2}");
+        Assert.True(upper.BandCellLumaP99 < 0.80f, $"Upper wall cell-band luma P99 too high: {upper.BandCellLumaP99:F2}");
         Assert.True(upper.BandCellIndLumaP99 < 1.45f, $"Upper wall indirect cell-band luma P99 too high: {upper.BandCellIndLumaP99:F2}");
-        Assert.True(upper.BandCellIndChromaP99 < 1.95f, $"Upper wall indirect cell-band chroma P99 too high: {upper.BandCellIndChromaP99:F2}");
+        Assert.True(upper.BandCellIndChromaP99 < 1.60f, $"Upper wall indirect cell-band chroma P99 too high: {upper.BandCellIndChromaP99:F2}");
         Assert.True(upper.CreaseMaxDip < 6.0f, $"Upper wall-ceiling seam dip too high: {upper.CreaseMaxDip:F2}");
         Assert.Equal(0, upper.CreaseDarkPixels);
 
@@ -650,7 +650,7 @@ public class SurfelSpatialQualityTest : RayTracingGameTestBase
         }
         float minWall = game.FarResults.Min(r => r.WallIndirectLuma);
         float maxWall = game.FarResults.Max(r => r.WallIndirectLuma);
-        Assert.True(maxWall - minWall < 28f, $"Upper back wall indirect brightness shifted too much across distances: {minWall:F1}..{maxWall:F1}.");
+        Assert.True(maxWall - minWall < 6f, $"Upper back wall indirect brightness shifted too much across distances: {minWall:F1}..{maxWall:F1}.");
     }
 
     // Walks close inside the atrium to spawn dense surfels, then retreats to 24..36 m to verify octave thinning and lighting stability
