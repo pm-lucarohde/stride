@@ -17,29 +17,17 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         {
             uint packed = GridCellCounts[cell];
             uint ownTotal = packed >> 16u;
-            uint ownCap = min(ownTotal, CellScanLimit);
-            uint offset = GridHeaders[cell].x;
-            if (isOwnCell)
-            {
-                // Deterministically thin overflowing own-cell lists below CellScanLimit so atomic scatter never drops random surfels
-                if (ownTotal > CellReadLimit && SkipInFullCell(surfelIndex, ownTotal, CellReadLimit, 13u))
-                    return;
-                uint prev;
-                InterlockedAdd(GridHeaders[cell].y, 0x10000u, prev);
-                uint local = prev >> 16u;
-                if (local < ownCap && offset + local < MaxGridEntries)
-                    GridSurfels[offset + local] = surfelIndex;
-                return;
-            }
             uint neighborTotal = packed & 0xFFFFu;
-            uint neighborLimit = CellReadLimit > ownCap ? (CellReadLimit - ownCap) : 0u;
-            if (neighborLimit == 0u || SkipInFullCell(surfelIndex, neighborTotal, neighborLimit, 7u))
+            // Own surfels and neighbor copies thin alike, so the light has no seam where two full cells meet
+            if (SkipInFullCell(surfelIndex, ownTotal + neighborTotal, CellReadLimit, 13u))
                 return;
+            uint pivot = GridHeaders[cell].x;
             uint prev;
-            InterlockedAdd(GridHeaders[cell].y, 1u, prev);
-            uint local = ownCap + (prev & 0xFFFFu);
-            if (local < CellScanLimit && offset + local < MaxGridEntries)
-                GridSurfels[offset + local] = surfelIndex;
+            InterlockedAdd(GridHeaders[cell].y, isOwnCell ? 0x10000u : 1u, prev);
+            uint local = isOwnCell ? prev >> 16u : prev & 0xFFFFu;
+            uint slot = isOwnCell ? pivot + local : pivot - 1u - local;
+            if (local < CellScanLimit && slot < MaxGridEntries)
+                GridSurfels[slot] = surfelIndex;
         }
 
         override void Compute()

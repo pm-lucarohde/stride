@@ -29,14 +29,23 @@ namespace Stride.Rendering.RayTracing.SurfelGI
         {
             return min((header.y >> 16u) + (header.y & 0xFFFFu), CellScanLimit);
         }
+
+        // GridSurfels slot of a cell's i-th surfel: own ones go up from header.x, neighbor copies go down from it
+        uint GridCellSlot(uint2 header, uint i)
+        {
+            uint own = header.y >> 16u;
+            return i < own ? header.x + i : header.x - 1u - (i - own);
+        }
+
         static const int RadialDepthSize = 4;
         static const int GuidingSize = 6;
         static const int CenterGridDim = 32;
         static const int CenterGridHalf = 16;
         static const int CenterCellCount = 32768;
-        static const int OuterGridDim = 16;
-        static const int OuterFaceCells = 4096;
-        static const int TotalGridCells = 57344;
+        static const int OuterGridDim = 24;
+        static const int OuterGridRings = 32;
+        static const int OuterFaceCells = 18432;
+        static const int TotalGridCells = 143360;
         static const uint RayBinCount = 256;
         static const float SurfelPi = 3.14159265;
 
@@ -158,8 +167,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             }
 
             float ratio = max(major / max(halfExtent, 1e-4), 1.0);
-            int ring = (int)floor(log2(ratio) * 3.0);
-            if (ring < 0 || ring >= OuterGridDim)
+            int ring = (int)floor(log2(ratio) * 6.0);
+            if (ring < 0 || ring >= OuterGridRings)
                 return -1;
 
             float2 uv = saturate((minor / max(major, 1e-4)) * 0.5 + 0.5);

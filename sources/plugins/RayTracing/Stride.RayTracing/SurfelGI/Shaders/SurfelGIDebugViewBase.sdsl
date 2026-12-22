@@ -116,7 +116,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             uint count = GridCellTotalCount(header);
             for (uint i = 0u; i < count; i++)
             {
-                uint listPos = header.x + i;
+                uint listPos = GridCellSlot(header, i);
                 if (listPos >= MaxGridEntries)
                     break;
                 uint sIdx = GridSurfels[listPos];

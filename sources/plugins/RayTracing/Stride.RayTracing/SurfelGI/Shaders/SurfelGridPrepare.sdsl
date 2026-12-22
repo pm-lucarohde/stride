@@ -26,7 +26,8 @@ namespace Stride.Rendering.RayTracing.SurfelGI
 
             uint ownCount = GridHeaders[cell].x;
             uint neighborCount = GridHeaders[cell].y;
-            uint count = min(ownCount + neighborCount, CellScanLimit);
+            uint neighborCap = min(neighborCount, CellScanLimit);
+            uint count = min(ownCount, CellScanLimit) + neighborCap;
             uint offset = 0u;
             if (count > 0u)
             {
@@ -34,7 +35,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
                 if (offset >= MaxGridEntries)
                     offset = MaxGridEntries;
             }
-            GridHeaders[cell] = uint2(offset, 0u);
+            GridHeaders[cell] = uint2(offset + neighborCap, 0u);
             GridCellCounts[cell] = (min(ownCount, 0xFFFFu) << 16u) | min(neighborCount, 0xFFFFu);
         }
     };

@@ -17,7 +17,7 @@ internal sealed class SurfelGIPipeline : IDisposable
     private const int SurfelsPerRow = 512;
     private const int RadialDepthSize = 4;
     private const int GuidingSize = 6;
-    private const int TotalGridCells = 57344;
+    private const int TotalGridCells = 143360;
     private const int RayBinCount = 256;
     private const int AliveIndirectOffset = 0;
     private const int RaysIndirectOffset = 16;

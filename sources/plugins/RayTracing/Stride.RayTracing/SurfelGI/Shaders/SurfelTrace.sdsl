@@ -30,7 +30,7 @@ namespace Stride.Rendering.RayTracing.SurfelGI
             float weightSum = 0;
             for (uint i = 0u; i < count; i++)
             {
-                uint slot = header.x + i;
+                uint slot = GridCellSlot(header, i);
                 if (slot >= MaxGridEntries)
                     break;
                 uint sIdx = GridSurfels[slot];
