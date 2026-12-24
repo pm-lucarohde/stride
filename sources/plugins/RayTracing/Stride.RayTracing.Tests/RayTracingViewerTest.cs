@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Engine.Processors;
@@ -65,6 +66,16 @@ public class RayTracingViewerTest : RayTracingGameTestBase
     protected override bool UsesPostEffects => true;
 
     protected override int CheckedFrame => FirstCaptureFrame + CaptureCount * FramesPerCapture;
+
+    protected override async Task LoadContent()
+    {
+        await base.LoadContent();
+        if (ForceInteractiveMode && !RayTracingScene.IsSupported(GraphicsDevice, out var reason))
+        {
+            Console.Error.WriteLine($"The viewer needs hardware ray tracing: {reason}");
+            Exit();
+        }
+    }
 
     protected override void SetUpScene()
     {
@@ -327,7 +338,7 @@ public class RayTracingViewerTest : RayTracingGameTestBase
         Assert.True(giOn > giOff * 1.02f, $"GI adds no light: {giOff:F3} without, {giOn:F3} with.");
     }
 
-    internal static void Main()
+    internal static void RunInteractive()
     {
         ForceInteractiveMode = true;
         using var game = new RayTracingViewerTest();

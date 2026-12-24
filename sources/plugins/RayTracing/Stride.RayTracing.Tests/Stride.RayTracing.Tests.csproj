@@ -11,6 +11,11 @@
     <!-- Force msbuild to check to rebuild this assembly instead of letting VS IDE guess -->
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
   </PropertyGroup>
+  <!-- dotnet run -p:RayTracingViewer=true opens the viewer instead of running the tests; the constant forces a recompile -->
+  <PropertyGroup Condition="'$(RayTracingViewer)' == 'true'">
+    <StartupObject>Stride.Rendering.RayTracing.Tests.RayTracingViewer</StartupObject>
+    <DefineConstants>$(DefineConstants);RAY_TRACING_VIEWER</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\..\tests\Stride.XunitRunner\Stride.XunitRunner.csproj" />
     <ProjectReference Include="..\..\..\engine\Stride.Engine\Stride.Engine.csproj" />
